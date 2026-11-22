@@ -16,7 +16,7 @@ federation work.
 - Audit every doc, ADR and test for "several wikis / no authority" assumptions;
   separate what is Mode A from what is Mode C.
 - Add `mode: 'shared' | 'protected' | 'federated'` to configuration, defaulting to `shared`.
-- Add `inbound.mode: proposals-only | federated-apply`; `shared` refuses `federated-apply`.
+- Add `inbound.mode: proposals-only | federated-apply`; non-federated modes (`shared`, `protected`) refuse `federated-apply`.
 - Keep the P0–P4 code paths intact and reachable only through `mode: federated`.
 - Preserve the historical PoC evidence and label it by claim, not by aspiration.
 
@@ -77,7 +77,7 @@ wizard against fakes; Compose is smoke-tested. **Status: Proposed.**
 
 ## Milestone E — Protected Shared Wiki (Mode B)
 
-**Objective:** survive losing the host.
+**Objective:** survive losing the host. Enabled by `mode: protected`.
 
 - Back up PostgreSQL (Wiki.js content, users, page rules), Wiki.js config
   (`config.yml`, keys, uploads config), assets directory, and the bridge SQLite

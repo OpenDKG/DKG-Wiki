@@ -47,7 +47,8 @@ run it.
   `inbound.mode: proposals-only` is enforced — a verified remote revision is retained
   and reported as `SHARED_MODE_PROPOSAL_REQUIRED`, never written to a page. The
   configuration, guard and CLI surface are **Implemented** and **tested with mocks**;
-  `mode: shared` + `inbound.mode: federated-apply` is refused at startup.
+  a non-federated mode (`shared` or `protected`) with `inbound.mode:
+  federated-apply` is refused at startup.
 - **Pending for Mode A**: proposal routing into Wiki.js suggestions, native `/_mcp`
   reuse and the bridge MCP surface are **Proposed** (Milestone C). Backup/restore is
   **Proposed** (Milestone E).

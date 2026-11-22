@@ -45,7 +45,7 @@ recovery 2 and 4 serve from.
 6. `readyz` goes green only after one successful capture **or** one verified no-op,
    plus a successful inbound scan.
 
-In `mode: shared` a failed inbound scan is not a readiness blocker for export, but it
+In a shared or protected workspace a failed inbound scan is not a readiness blocker for export, but it
 is reported: proposals may be delayed.
 
 ## 3. Mode B — backup and disaster recovery
@@ -86,7 +86,7 @@ without a manifest is treated as absent.
 3. Restore `config.yml` and the asset directory with their original ownership.
 4. Start Wiki.js; confirm login, page read, search and one asset render.
 5. Restore bridge SQLite into `BRIDGE_DATA_DIR`.
-6. Start the bridge in `mode: shared`; run `doctor`.
+6. Start the bridge in `mode: protected`; run `doctor`.
 7. Verify: allowlisted page content hashes match the last exported revision's
    `contentHash`; `revisions` ids recompute; no outbox row is `inflight`.
 8. Run one capture cycle. Expect zero new revisions for unchanged pages; any

@@ -26,7 +26,8 @@ peer missed a revision". Mode B must be a first-class, tested workflow.
 
 ## Decision
 
-1. **Mode B backs up four artefacts, separately and with checksums:**
+1. **Mode B backs up four artefacts, separately and with checksums** (`mode:
+   protected`):
    - PostgreSQL (pages, revisions, users, groups, page rules, comments, approvals);
    - Wiki.js configuration (`config.yml` and referenced secrets/settings);
    - the assets/upload directory;

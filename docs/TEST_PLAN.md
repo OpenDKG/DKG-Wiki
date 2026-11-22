@@ -100,7 +100,8 @@ shapes**, never copied Wiki.js source or prompts.
 18. **Delivery honesty** — local share succeeds, peer answers `503`; status shows
     `local-shared` and **not** `peer-delivered`; the revision remains readable on the
     local node and by the bridge.
-19. **Config refusal** — `mode: shared` + `inbound.mode: federated-apply` exits at startup with
+19. **Config refusal** — a non-federated mode (`shared` or `protected`) +
+    `inbound.mode: federated-apply` exits at startup with
     a message naming both fields.
 20. **Mode isolation** — the same code with `mode: federated` still applies revisions
     and passes the Mode C suite; a shared workspace never enters the apply path.
@@ -265,7 +266,7 @@ so references in issues do not shift.
 | ID | Requirement | Test |
 | --- | --- | --- |
 | S1 | In `mode: shared`, the bridge issues no `PATCH` and no page create outside a delegated draft prefix, on any path (webhook, poll, SSE, CLI, MCP). | Fake Wiki.js route assertion; process-level test for each trigger |
-| S2 | `mode: shared` + `inbound.mode: federated-apply` is refused at startup, with both field names in the message. | Config unit test + CLI exit-code test |
+| S2 | A non-federated mode (`shared` or `protected`) + `inbound.mode: federated-apply` is refused at startup, with both field names in the message. | Config unit test + CLI exit-code test |
 | S3 | No surface can approve a suggestion, publish a draft, or clear an edit lock. | Source grep + MCP tool inventory + refusal test |
 | S4 | The bridge MCP binds loopback only and refuses a forwarded non-loopback request. | Integration test with spoofed `X-Forwarded-For` |
 | S5 | Every proposal, note and status response is wrapped as untrusted data; no page content appears in an error message or tool description. | Envelope schema test + log capture |

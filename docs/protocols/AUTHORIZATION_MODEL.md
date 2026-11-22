@@ -258,8 +258,9 @@ without storing a body or a token. No bodies, no tokens. Retention default 90 da
 13. No page body in any unencrypted surface. Coordination manifests are body-free;
     a body-bearing `/api/chat` message is a ≤64 KiB fragment, E2E encrypted by the
     node, `contentHash`-verified on receipt, and audited once per revision.
-14. **`mode: shared` with `inbound.mode: federated-apply` → refused at startup.** A shared
-    workspace has no path to `PATCH` a page.
+14. **A non-federated mode (`shared` or `protected`) with `inbound.mode:
+    federated-apply` → refused at startup.** Only a federated workspace has a path to
+    `PATCH` a page.
 15. **In `mode: shared`, any attempt to call the apply path (CLI, MCP or inbound
     event) is refused and audited**, not silently downgraded.
 16. **`local-shared` without a peer ACK is reported as not delivered**, including in
