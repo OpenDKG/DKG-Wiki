@@ -3,6 +3,7 @@ import { activeTipIds, mergeParentIds } from '../domain/revisions/dag.js'
 import type { Chunk } from '../canonical/chunker.js'
 import { pageKeyFor, revisionKaName, revisionShort } from '../adapters/dkg/quads.js'
 import { WikiJsClient, WikiJsError } from '../adapters/wikijs/client.js'
+import { normalizePath } from '../domain/workspaces/policy.js'
 import type { PageStateRow, RevisionRow, Store } from '../storage/store.js'
 import { enqueueRevisionExport } from './outbox.js'
 import { recordEcho, clearEcho } from './echo.js'
@@ -24,13 +25,25 @@ export function collectActiveTips(
   return activeTipIds(store.listRevisionsByPage(pageId), head)
 }
 
-/** `proposed -> superseded` is the only transition a resolved branch may take. */
+/**
+ * `proposed -> superseded` is the only transition a resolved branch may take.
+ * A merge resolves the whole chain it cites: every `proposed` ancestor reachable
+ * from its parents is superseded too, so an intermediate hop never lingers as a
+ * branch that a later scan reads as divergent.
+ */
 export function markProposedSuperseded(store: Store, revisionIds: readonly string[]): number {
   let superseded = 0
-  for (const revisionId of revisionIds) {
-    if (store.getRevision(revisionId)?.acceptance !== 'proposed') continue
+  const queue = [...revisionIds]
+  const visited = new Set<string>()
+  while (queue.length > 0) {
+    const revisionId = queue.shift()!
+    if (visited.has(revisionId)) continue
+    visited.add(revisionId)
+    const row = store.getRevision(revisionId)
+    if (row?.acceptance !== 'proposed') continue
     store.setAcceptance(revisionId, 'superseded')
     superseded += 1
+    queue.push(...(JSON.parse(row.parents_json) as string[]))
   }
   return superseded
 }
@@ -188,9 +201,10 @@ export async function buildAndEnqueueMergeRevision(
 ): Promise<BranchResolution> {
   const { store } = options
   const state = store.getPageState(options.workspace.contextGraphId, options.pageId)
+  const path = normalizePath(options.path)
   const held = [
     globalLockKey(options.workspace.contextGraphId, options.pageId),
-    pathLockKey(options.workspace.wikijs.siteId, options.locale, options.path),
+    pathLockKey(options.workspace.wikijs.siteId, options.locale, path),
     ...(state?.wiki_page_id
       ? [wikiLockKey(options.workspace.wikijs.siteId, state.wiki_page_id)]
       : [])
@@ -213,9 +227,10 @@ async function buildMergeLocked(
   const { store, workspace } = options
   const state = store.getPageState(workspace.contextGraphId, options.pageId)
   if (!state) return { kind: 'done', result: { ok: false, code: 'BRANCH_MISSING' } }
+  const path = normalizePath(options.path)
   const missing = [
     globalLockKey(workspace.contextGraphId, options.pageId),
-    pathLockKey(workspace.wikijs.siteId, options.locale, options.path),
+    pathLockKey(workspace.wikijs.siteId, options.locale, path),
     ...(state.wiki_page_id ? [wikiLockKey(workspace.wikijs.siteId, state.wiki_page_id)] : [])
   ].filter((key) => !held.has(key))
   if (missing.length > 0) return { kind: 'expand', missing }
@@ -226,13 +241,18 @@ async function buildMergeLocked(
   if (tips.some((revisionId) => store.getRevision(revisionId) === undefined)) {
     return { kind: 'done', result: { ok: false, code: 'MERGE_MISSING_TIP' } }
   }
+  // Two global ids may never share a path; refuse before writing the wiki.
+  const pathConflict = store.getPageStateByPath(workspace.wikijs.siteId, path, options.locale)
+  if (pathConflict && pathConflict.global_page_id !== options.pageId) {
+    return { kind: 'done', result: { ok: false, code: 'PATH_CONFLICT' } }
+  }
   const deleted = options.deleted === true
   const input: MergeRevisionInput = {
     workspaceId: workspace.workspaceId,
     contextGraphId: workspace.contextGraphId,
     pageId: options.pageId,
     content: deleted ? '' : options.content,
-    path: options.path,
+    path,
     locale: options.locale,
     title: options.title,
     authorIdentity: options.authorIdentity,
@@ -263,7 +283,7 @@ async function buildMergeLocked(
     } else {
       // `null` after a tombstone, or a page never written here: restore via create.
       const created = await options.wiki.createPage({
-        path: options.path,
+        path,
         locale: options.locale,
         title: options.title,
         content: options.content,

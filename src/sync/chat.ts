@@ -9,7 +9,19 @@ import { collectActiveTips } from './merge.js'
 
 /** Confirmed `POST /api/chat` request-body cap (API_COMPATIBILITY §Agent surface). */
 export const CHAT_BODY_LIMIT_BYTES = 256 * 1024
-const CHAT_PAGE_LIMIT_BYTES = CHAT_BODY_LIMIT_BYTES - 4 * 1024
+/** Longest peer identifier the request envelope has to carry (a peer id or a DID). */
+const MAX_PEER_ID_BYTES = 128
+
+/**
+ * Bytes of the body `DkgClient.sendChat` posts. The message is re-serialised
+ * inside `text`, so JSON escaping, the digest and the envelope all count.
+ */
+function chatBodyBytes(text: string, contextGraphId: string): number {
+  return Buffer.byteLength(
+    JSON.stringify({ to: 'x'.repeat(MAX_PEER_ID_BYTES), text, contextGraphId }),
+    'utf8'
+  )
+}
 
 export interface RevisionAvailableMessage {
   kind: 'revision-available'
@@ -196,27 +208,31 @@ export function buildInventoryMessages(input: {
 
   const messages: WorkspaceInventoryMessage[] = []
   let current: InventoryPage[] = []
-  const flush = (): void => {
-    if (current.length === 0) return
+  const build = (pages: InventoryPage[]): WorkspaceInventoryMessage => {
     const payload = inventoryPayload({
       kind: 'workspace-inventory',
       contextGraphId: input.contextGraphId,
       workspaceId: input.workspaceId,
       generatedAt: input.generatedAt,
-      pages: current
+      pages
     })
     const message: WorkspaceInventoryMessage = { ...payload, digest: inventoryDigest(payload) }
     assertBodyFree(message)
-    messages.push(message)
+    return message
+  }
+  const flush = (): void => {
+    if (current.length === 0) return
+    messages.push(build(current))
     current = []
   }
   for (const page of sorted) {
-    const candidate = [...current, page]
-    const size = Buffer.byteLength(
-      JSON.stringify({ ...input, pages: candidate, kind: 'workspace-inventory' }),
-      'utf8'
-    )
-    if (current.length > 0 && size >= CHAT_PAGE_LIMIT_BYTES) flush()
+    if (current.length > 0) {
+      const body = chatBodyBytes(
+        JSON.stringify(build([...current, page])),
+        input.contextGraphId
+      )
+      if (body >= CHAT_BODY_LIMIT_BYTES) flush()
+    }
     current.push(page)
   }
   flush()

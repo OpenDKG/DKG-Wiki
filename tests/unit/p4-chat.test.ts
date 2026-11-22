@@ -46,6 +46,39 @@ describe('P4 chat coordination', () => {
     expect(verifyInventoryDigest(tampered)).toBe(false)
   })
 
+  it('keeps a heavily escaped inventory below the serialised chat body cap', () => {
+    const nested = `"${'\\"'.repeat(12)}`
+    const pages = Array.from({ length: 80 }, (_, index) => ({
+      pageId: `urn:uuid:${String(index).padStart(8, '0')}${nested}`,
+      tips: Array.from(
+        { length: 40 },
+        (_, tip) => `sha256:${String(index * 100 + tip).padStart(32, 'a')}${nested}`
+      ),
+      revisionCount: index
+    }))
+    const messages = buildInventoryMessages({
+      contextGraphId: 'docs',
+      workspaceId,
+      generatedAt: '2026-11-21T10:00:00.000Z',
+      pages
+    })
+    expect(messages.length).toBeGreaterThan(1)
+    for (const message of messages) {
+      // The size that matters is the body `POST /api/chat` carries, escaping included.
+      const body = Buffer.byteLength(
+        JSON.stringify({
+          to: 'did:dkg:agent:' + '0'.repeat(64),
+          text: JSON.stringify(message),
+          contextGraphId: 'docs'
+        }),
+        'utf8'
+      )
+      expect(body).toBeLessThanOrEqual(CHAT_BODY_LIMIT_BYTES)
+      expect(verifyInventoryDigest(message)).toBe(true)
+    }
+    expect(messages.flatMap((message) => message.pages)).toHaveLength(pages.length)
+  })
+
   it('computes the digest over JCS of the payload without the digest', () => {
     const payload = {
       kind: 'workspace-inventory' as const,

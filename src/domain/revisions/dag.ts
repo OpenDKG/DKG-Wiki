@@ -33,15 +33,62 @@ export interface PlacedRevision extends RevisionRef {
   acceptance: string
 }
 
+interface LocalRevisionRow {
+  revision_id: string
+  parents_json: string
+  acceptance: string
+}
+
+/**
+ * Local rows whose whole ancestry is present, so they can be trusted as parents.
+ * `accepted`/`superseded` rows are verified; a `proposed` row only once every
+ * parent is. A retained gap and everything below it stay unverified (SYNC_PROTOCOL §5).
+ */
+export function verifiedReachableRevisionIds(rows: readonly LocalRevisionRow[]): Set<string> {
+  const ids = new Set(rows.map((row) => row.revision_id))
+  const verified = new Set(
+    rows.filter((row) => row.acceptance !== 'proposed').map((row) => row.revision_id)
+  )
+  const dependents = new Map<string, string[]>()
+  const remaining = new Map<string, number>()
+  for (const row of rows) {
+    if (verified.has(row.revision_id)) continue
+    const parents = JSON.parse(row.parents_json) as string[]
+    // A parent missing from the page is a hole no arrival here can close.
+    if (parents.some((parentId) => !ids.has(parentId))) continue
+    const unresolved = parents.filter((parentId) => !verified.has(parentId))
+    remaining.set(row.revision_id, unresolved.length)
+    for (const parentId of unresolved) {
+      dependents.set(parentId, [...(dependents.get(parentId) ?? []), row.revision_id])
+    }
+  }
+  const stack = rows
+    .filter((row) => remaining.get(row.revision_id) === 0)
+    .map((row) => row.revision_id)
+  for (const revisionId of stack) verified.add(revisionId)
+  while (stack.length > 0) {
+    const revisionId = stack.pop()!
+    for (const child of dependents.get(revisionId) ?? []) {
+      const left = (remaining.get(child) ?? 1) - 1
+      remaining.set(child, left)
+      if (left === 0 && !verified.has(child)) {
+        verified.add(child)
+        stack.push(child)
+      }
+    }
+  }
+  return verified
+}
+
 /**
  * A revision whose parent is not local has unverified history. It is a gap to
  * recover, never a diverged branch, so it must not become an active tip.
  */
 export function activeTipIds(
-  rows: readonly { revision_id: string; parents_json: string; acceptance: string }[],
+  rows: readonly LocalRevisionRow[],
   acceptedHeadIds: readonly string[]
 ): string[] {
-  const known = new Set([...rows.map((row) => row.revision_id), ...acceptedHeadIds])
+  const known = new Set([...verifiedReachableRevisionIds(rows), ...acceptedHeadIds])
   const cited = new Set(rows.flatMap((row) => JSON.parse(row.parents_json) as string[]))
   const ids = new Set(acceptedHeadIds)
   for (const row of rows) {

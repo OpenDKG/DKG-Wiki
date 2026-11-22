@@ -16,6 +16,7 @@ import {
   drainOutbox,
   enqueueRevisionExport,
   headCursorKey,
+  nextHeadGeneration,
   repairHeads,
   type OutboxWorkerOptions
 } from '../../src/sync/outbox.js'
@@ -516,6 +517,33 @@ describe('outbox worker', () => {
     }
     expect(payload.acceptedHead).toEqual([accepted])
     expect(payload.proposedTip).toEqual([proposed.revision_id])
+  })
+
+  it('advances the head generation past a head row awaiting recovery', () => {
+    expect(
+      store.enqueueOutbox({
+        id: 'out-head-awaiting',
+        idempotency_key: 'head-awaiting-recovery',
+        context_graph_id: 'docs',
+        global_page_id: pageId,
+        kind: 'head',
+        payload_json: JSON.stringify({ generation: 4 }),
+        state: 'awaiting_recovery',
+        attempts: 1,
+        next_attempt_at: null,
+        recovery_job_id: 'job-1',
+        last_error: null,
+        created_at: '2026-11-21T10:00:30.000Z',
+        updated_at: '2026-11-21T10:00:30.000Z'
+      })
+    ).toBe(true)
+
+    // A stale generation would collide with, and wipe, the polled recovery job.
+    expect(nextHeadGeneration(store, 'docs', pageId)).toBe(5)
+    expect(store.getOutboxByKey('head-awaiting-recovery')).toMatchObject({
+      state: 'awaiting_recovery',
+      recovery_job_id: 'job-1'
+    })
   })
 })
 

@@ -878,6 +878,217 @@ describe('P4 DAG and replica ACKs', () => {
     ).toMatchObject({ kind: 'tombstone' })
     store.close()
   })
+
+  it('supersedes every proposed hop a merge resolves, not just the cited leaf', async () => {
+    const directory = temporaryDirectory()
+    const wiki = await startFakeWikijs({ siteId, pages: [fakePage('# base\n')] })
+    const dkg = await startFakeDkg({ participants: { docs: [foreignAuthor, peerId] } })
+    servers.push(wiki, dkg)
+    const base = seedRevision(dkg, {
+      pageId: pageA,
+      content: '# base\n',
+      path: '/docs/onboarding',
+      operation: 'create',
+      createdAt: stamp(-6000)
+    })
+    const hopOne = seedRevision(dkg, {
+      pageId: pageA,
+      content: '# hop one\n',
+      path: '/docs/onboarding',
+      parentRevisionIds: [base.revision.revisionId],
+      createdAt: stamp(-5000)
+    })
+    const hopTwo = seedRevision(dkg, {
+      pageId: pageA,
+      content: '# hop two\n',
+      path: '/docs/onboarding',
+      parentRevisionIds: [hopOne.revision.revisionId],
+      createdAt: stamp(-4000)
+    })
+    const store = storeAt(directory)
+    store.appendRevision(localRevisionRow(base.revision, base.chunks))
+    store.appendRevision(localRevisionRow(hopOne.revision, hopOne.chunks, 'proposed'))
+    store.appendRevision(localRevisionRow(hopTwo.revision, hopTwo.chunks, 'proposed'))
+    store.upsertPageState({
+      context_graph_id: 'docs',
+      global_page_id: pageA,
+      wiki_site_id: siteId,
+      wiki_page_id: wikiPageA,
+      path: '/docs/onboarding',
+      locale: 'en',
+      is_private_flag: 0,
+      accepted_head_ids_json: JSON.stringify([base.revision.revisionId]),
+      last_applied_rev_id: base.revision.revisionId,
+      last_exported_rev_id: base.revision.revisionId,
+      wiki_version_id: null,
+      state: 'divergent',
+      last_error: 'DIVERGENT',
+      updated_at: stamp(-3000)
+    })
+
+    const resolution = await buildAndEnqueueMergeRevision({
+      store,
+      wiki: new WikiJsClient({ baseUrl: wiki.url, siteId, token }),
+      workspace: { workspaceId, contextGraphId: 'docs', wikijs: { siteId } },
+      pageId: pageA,
+      content: '# resolved\n',
+      path: '/docs/onboarding',
+      locale: 'en',
+      title: 'Onboarding',
+      authorIdentity: 'did:dkg:agent:0xbridge',
+      nodeIdentity: '12D3KooWBridge',
+      chunkBudgetBytes: 48 * 1024,
+      render: (markdown) => `<p>${markdown.trim()}</p>`,
+      now: () => new Date(stamp(-1000))
+    })
+    expect(resolution.ok).toBe(true)
+    // The merge cites `hopTwo`; its `proposed` ancestor must not linger as a branch.
+    expect(store.getRevision(hopTwo.revision.revisionId)?.acceptance).toBe('superseded')
+    expect(store.getRevision(hopOne.revision.revisionId)?.acceptance).toBe('superseded')
+    store.close()
+
+    const followUp = await cli([
+      'sync',
+      '--direction',
+      'inbound',
+      '--config',
+      writeConfig(directory, wiki.url, dkg.url),
+      '--json'
+    ])
+    expect(followUp.code).toBe(0)
+    const items = inboundReport(followUp.out).items
+    expect(items.some((item) => item.code === 'DIVERGENT')).toBe(false)
+    expect(await readWikiPage(wiki)).toBe('# resolved\n')
+    const after = storeAt(directory)
+    expect(after.getPageState('docs', pageA)?.state).toBe('synced')
+    after.close()
+  })
+
+  it('classifies an out-of-order multi-hop child as a gap, not a diverged branch', async () => {
+    const directory = temporaryDirectory()
+    const wiki = await startFakeWikijs({ siteId, pages: [fakePage('# base\n')] })
+    const dkg = await startFakeDkg({ participants: { docs: [foreignAuthor, peerId] } })
+    servers.push(wiki, dkg)
+    const base = seedRevision(dkg, {
+      pageId: pageA,
+      content: '# base\n',
+      path: '/docs/onboarding',
+      operation: 'create',
+      createdAt: stamp(-6000)
+    })
+    // `A -> P` and `B -> A`, while `P` only arrives after both of them.
+    const missingHop = seedRevision(dkg, {
+      pageId: pageA,
+      content: '# later\n',
+      path: '/docs/onboarding',
+      parentRevisionIds: [base.revision.revisionId],
+      createdAt: stamp(-2000)
+    })
+    const middle = seedRevision(dkg, {
+      pageId: pageA,
+      content: '# middle\n',
+      path: '/docs/onboarding',
+      parentRevisionIds: [missingHop.revision.revisionId],
+      createdAt: stamp(-5000)
+    })
+    const tail = seedRevision(dkg, {
+      pageId: pageA,
+      content: '# tail\n',
+      path: '/docs/onboarding',
+      parentRevisionIds: [middle.revision.revisionId],
+      createdAt: stamp(-4000)
+    })
+    seedLocalPage(directory, base)
+
+    const result = await cli([
+      'sync',
+      '--direction',
+      'inbound',
+      '--config',
+      writeConfig(directory, wiki.url, dkg.url),
+      '--json'
+    ])
+    expect(result.code).toBe(0)
+    const report = inboundReport(result.out)
+    const gaps = report.items
+      .filter((item) => item.code === 'MISSING_PARENT')
+      .map((item) => item.revisionId)
+      .sort()
+    expect(gaps).toEqual([middle.revision.revisionId, tail.revision.revisionId].sort())
+    expect(report.items.some((item) => item.code === 'DIVERGENT')).toBe(false)
+    // The chain head still applies in the same pass.
+    expect(report.applied).toBe(1)
+    expect(await readWikiPage(wiki)).toBe('# later\n')
+
+    const store = storeAt(directory)
+    expect(store.getPageState('docs', pageA)?.state).toBe('synced')
+    expect(store.getRevision(tail.revision.revisionId)?.acceptance).toBe('proposed')
+    store.close()
+  })
+
+  it('queues no replica-ack when an apply is blocked or a parent is missing', async () => {
+    const directory = temporaryDirectory()
+    const pageB = 'urn:uuid:99999999-9999-4999-8999-999999999999'
+    const pageC = 'urn:uuid:88888888-8888-4888-8888-888888888888'
+    const wiki = await startFakeWikijs({
+      siteId,
+      pages: [fakePage('# base\n', { isEditLocked: true })]
+    })
+    const dkg = await startFakeDkg({ participants: { docs: [foreignAuthor, peerId] } })
+    servers.push(wiki, dkg)
+    const base = seedRevision(dkg, {
+      pageId: pageA,
+      content: '# base\n',
+      path: '/docs/onboarding',
+      operation: 'create',
+      createdAt: stamp(-7000)
+    })
+    seedRevision(dkg, {
+      pageId: pageA,
+      content: '# locked edit\n',
+      path: '/docs/onboarding',
+      parentRevisionIds: [base.revision.revisionId],
+      createdAt: stamp(-6000)
+    })
+    seedRevision(dkg, {
+      pageId: pageB,
+      content: '# orphan\n',
+      path: '/docs/orphan',
+      parentRevisionIds: [`sha256:${'f'.repeat(64)}`],
+      createdAt: stamp(-5000)
+    })
+    const healthy = seedRevision(dkg, {
+      pageId: pageC,
+      content: '# healthy\n',
+      path: '/docs/healthy',
+      operation: 'create',
+      createdAt: stamp(-4000)
+    })
+    seedLocalPage(directory, base)
+
+    const result = await cli([
+      'sync',
+      '--direction',
+      'inbound',
+      '--config',
+      writeConfig(directory, wiki.url, dkg.url),
+      '--json'
+    ])
+    expect(result.code).toBe(0)
+    const codes = inboundReport(result.out).items.map((item) => item.code)
+    expect(codes).toEqual(expect.arrayContaining(['BLOCKED_LOCKED', 'MISSING_PARENT']))
+    expect(await readWikiPage(wiki)).toBe('# base\n')
+
+    const store = storeAt(directory)
+    expect(store.getPageState('docs', pageA)?.state).toBe('blocked_locked')
+    const acks = store.db
+      .prepare("SELECT payload_json FROM outbox WHERE kind = 'ack'")
+      .all() as Array<{ payload_json: string }>
+    // Only the revision that actually landed on a wiki page is acknowledged.
+    expect(acks).toHaveLength(1)
+    expect(acks[0]!.payload_json).toContain(healthy.revision.revisionId)
+    store.close()
+  })
 })
 
 function captureContext(directory: string, dkg: FakeDkgServer, wikiUrl: string): CaptureContext {

@@ -4,7 +4,13 @@ import { URN_UUID_PATTERN, isForbiddenWikiJsScope } from '../config/index.js'
 import type { DkgClient, DkgQuad } from '../adapters/dkg/client.js'
 import { mergeRevisionKas, parseQuadPayload, parseRevisionQuads, type ParsedRevisionKa, type ReassembledRevision } from '../adapters/dkg/quads.js'
 import { WikiJsClient, WikiJsError, type WikiPage } from '../adapters/wikijs/client.js'
-import { classifyIncomingRevision, activeTipIds, contentEqualAliases, type RevisionRef } from '../domain/revisions/dag.js'
+import {
+  classifyIncomingRevision,
+  activeTipIds,
+  contentEqualAliases,
+  verifiedReachableRevisionIds,
+  type RevisionRef
+} from '../domain/revisions/dag.js'
 import {
   computeContentHash,
   computeRevisionId,
@@ -601,8 +607,12 @@ export async function scanInbound(
         } else {
           const created = retainRevision(context, result.revision)
           if (created) report.retained += 1
-          queueInboundAck(context, result.revision)
           item = await applyRetainedRevision(context, result.revision)
+          // An ACK claims a replica holds the revision: only an applied, or a fully
+          // retained divergent, revision counts; a failed apply must not.
+          if (item.action === 'applied' || item.code === 'DIVERGENT') {
+            queueInboundAck(context, result.revision)
+          }
         }
       }
     } catch (error) {
@@ -822,7 +832,9 @@ async function applyLocked(
   }
 
   const rows = context.store.listRevisionsByPage(envelope.pageId)
-  const knownIds = new Set(rows.map((row) => row.revision_id))
+  // A retained gap is not a known parent: an out-of-order child is missing its
+  // parent, not divergent behind an ancestry nobody verified (SYNC_PROTOCOL §5).
+  const knownIds = verifiedReachableRevisionIds(rows)
   const tips = activeTips(state, rows, envelope.revisionId)
   const classification = classifyIncomingRevision(
     {
@@ -873,6 +885,11 @@ async function applyLocked(
     })
   }
   if (classification.kind === 'content-equal') {
+    // A duplicate of a branch that was never written to the wiki is not applied:
+    // accepting it would claim content this page does not show.
+    if (context.store.getRevision(classification.revisionId)?.acceptance !== 'accepted') {
+      return done({ ...base, action: 'retained', code: 'CONTENT_EQUAL' })
+    }
     context.store.markAccepted(envelope.revisionId, nowIso(context))
     // Nothing was written, so an echo naming the applied tip still describes the page.
     const appliedId = state?.last_applied_rev_id ?? undefined
@@ -1094,6 +1111,9 @@ function activeTips(
     state === undefined ? [] : (JSON.parse(state.accepted_head_ids_json) as string[])
   const ids = new Set(activeTipIds(rows, head))
   ids.delete(incomingRevisionId)
+  // A retained revision that chains onto the incoming one is its own history, not
+  // a branch to cite: applying an earlier hop must not read as divergence.
+  for (const descendantId of descendantIds(rows, incomingRevisionId)) ids.delete(descendantId)
   return [...ids]
     .sort()
     .flatMap((id) => {
@@ -1107,6 +1127,26 @@ function activeTips(
         }
       ]
     })
+}
+
+/** Rows that (transitively) cite `revisionId` as a parent. */
+function descendantIds(rows: readonly RevisionRow[], revisionId: string): Set<string> {
+  const children = new Map<string, string[]>()
+  for (const row of rows) {
+    for (const parentId of JSON.parse(row.parents_json) as string[]) {
+      children.set(parentId, [...(children.get(parentId) ?? []), row.revision_id])
+    }
+  }
+  const found = new Set<string>()
+  const queue = [revisionId]
+  while (queue.length > 0) {
+    for (const child of children.get(queue.shift()!) ?? []) {
+      if (found.has(child)) continue
+      found.add(child)
+      queue.push(child)
+    }
+  }
+  return found
 }
 
 interface StatePatch {

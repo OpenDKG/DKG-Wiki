@@ -131,7 +131,7 @@ export function nextHeadGeneration(store: Store, contextGraphId: string, pageId:
     .prepare(
       `SELECT payload_json FROM outbox
        WHERE context_graph_id = ? AND global_page_id = ? AND kind = 'head'
-         AND state IN ('pending', 'inflight')`
+         AND state IN ('pending', 'inflight', 'awaiting_recovery')`
     )
     .all(contextGraphId, pageId) as Array<{ payload_json: string }>
   for (const row of rows) {
@@ -927,7 +927,13 @@ async function announce(
   const text = JSON.stringify(message)
   await Promise.all(
     peers.map((peer) =>
-      options.dkg.sendChat({ to: peer, text }).catch(() => undefined)
+      options.dkg
+        .sendChat({
+          to: peer,
+          text,
+          contextGraphId: options.workspace.contextGraphId
+        })
+        .catch(() => undefined)
     )
   )
 }
