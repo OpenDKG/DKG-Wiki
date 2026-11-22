@@ -24,8 +24,7 @@ export const wikiPageSchema = z
     isLocked: z.boolean().optional(),
     tags: z.array(z.string()).optional(),
     createdAt: z.iso.datetime().optional(),
-    updatedAt: z.iso.datetime().optional(),
-    versionId: z.uuid().optional()
+    updatedAt: z.iso.datetime().optional()
   })
   .passthrough()
 
@@ -36,9 +35,18 @@ export const pageSearchResultSchema = z
     locale: z.string(),
     title: z.string(),
     description: z.string().nullable().optional(),
+    icon: z.string().nullable().optional(),
     tags: z.array(z.string()).optional(),
     createdAt: z.iso.datetime().optional(),
     updatedAt: z.iso.datetime().optional()
+  })
+  .passthrough()
+
+/** Wiki.js 3.5.0 answers `{ results, totalHits }`, not a bare array. */
+export const pageSearchResponseSchema = z
+  .object({
+    results: z.array(pageSearchResultSchema),
+    totalHits: z.number().int().nonnegative()
   })
   .passthrough()
 
@@ -83,14 +91,35 @@ export const bootstrapSchema = z
   })
   .passthrough()
 
-export const deletedPageSchema = z.record(z.string(), z.unknown())
+export const deletedPageSchema = z
+  .object({
+    versionId: z.uuid(),
+    pageId: z.uuid(),
+    path: z.string(),
+    locale: z.string(),
+    title: z.string(),
+    icon: z.string().optional(),
+    editor: z.string().optional(),
+    deletedAt: z.iso.datetime(),
+    deletedBy: z
+      .object({ id: z.uuid().nullable().optional(), name: z.string() })
+      .passthrough()
+      .optional()
+  })
+  .passthrough()
 
 export const pageWriteResultSchema = z
   .object({
     ok: z.boolean(),
     message: z.string().optional(),
-    page: wikiPageSchema.optional(),
-    versionId: z.uuid().optional()
+    page: wikiPageSchema.optional()
+  })
+  .passthrough()
+
+export const suggestionResultSchema = z
+  .object({
+    ok: z.boolean(),
+    submission: z.object({ id: z.uuid(), updatedAt: z.iso.datetime() }).passthrough()
   })
   .passthrough()
 
@@ -102,6 +131,7 @@ export type WikiPage = z.infer<typeof wikiPageSchema>
 export type PageSearchResult = z.infer<typeof pageSearchResultSchema>
 export type TreePage = z.infer<typeof treePageSchema>
 export type PageHistoryEntry = z.infer<typeof pageHistoryEntrySchema>
+export type DeletedPage = z.infer<typeof deletedPageSchema>
 export type Bootstrap = z.infer<typeof bootstrapSchema>
 export type SiteInfo = z.infer<typeof siteInfoSchema>
 
@@ -167,9 +197,9 @@ export interface CreatePageInput {
   locale: string
   title: string
   content: string
+  editor: string
   description?: string
-  editor?: string
-  isPublished?: boolean
+  publishState?: 'draft' | 'published' | 'scheduled'
   tags?: string[]
 }
 
@@ -197,8 +227,8 @@ export interface RestorePageInput {
 
 export interface SuggestionInput {
   content: string
-  title?: string
-  description?: string
+  guestName?: string
+  guestEmail?: string
 }
 
 const defaultTimeoutMs = 15_000
@@ -224,34 +254,32 @@ export class WikiJsClient {
     return this.#get(`/sites/${this.#siteId}`, siteInfoSchema)
   }
 
-  /** `info.version` from the OpenAPI document; the only version the API exposes publicly. */
+  /** `info.version` from the OpenAPI document at `/_api/json`. */
   async getApiVersion(): Promise<string> {
-    const document = await this.#get('/documentation/json', apiVersionSchema)
+    const document = await this.#get('/json', apiVersionSchema)
     return document.info.version
   }
 
   async getPageById(pageId: string, options: { locale?: string } = {}): Promise<WikiPage> {
-    const page = await this.#get(
-      `/sites/${this.#siteId}/pages/${pageId}`,
-      wikiPageSchema,
-      { withContent: 'true', ...options }
-    )
-    if (page.content === undefined) {
-      throw new WikiJsError({
-        message: 'Wiki.js page response did not include content',
-        status: 200,
-        code: 'INVALID_RESPONSE'
-      })
-    }
-    return page
+    // A password-locked page answers without `content` but with `isLocked: true`; the
+    // caller must evaluate the privacy flags before requiring a body.
+    return this.#get(`/sites/${this.#siteId}/pages/${pageId}`, wikiPageSchema, {
+      withContent: 'true',
+      ...options
+    })
   }
 
   async searchPages(options: SearchPagesOptions = {}): Promise<PageSearchResult[]> {
-    return this.#get(`/sites/${this.#siteId}/pages/search`, z.array(pageSearchResultSchema), {
-      orderBy: options.orderBy ?? 'updatedAt',
-      orderByDirection: options.orderByDirection ?? 'desc',
-      ...options
-    })
+    const response = await this.#get(
+      `/sites/${this.#siteId}/pages/search`,
+      pageSearchResponseSchema,
+      {
+        orderBy: options.orderBy ?? 'updatedAt',
+        orderByDirection: options.orderByDirection ?? 'desc',
+        ...options
+      }
+    )
+    return response.results
   }
 
   async listTreePages(options: ListTreePagesOptions = {}): Promise<TreePage[]> {
@@ -268,12 +296,10 @@ export class WikiJsClient {
     )
   }
 
-  async getDeletedPages(locale: string): Promise<Array<z.infer<typeof deletedPageSchema>>> {
-    return this.#get(
-      `/sites/${this.#siteId}/pages/deleted`,
-      z.array(deletedPageSchema),
-      { locale }
-    )
+  async getDeletedPages(locale: string): Promise<DeletedPage[]> {
+    return this.#get(`/sites/${this.#siteId}/pages/deleted`, z.array(deletedPageSchema), {
+      locale
+    })
   }
 
   async createPage(input: CreatePageInput): Promise<z.infer<typeof pageWriteResultSchema>> {
@@ -324,11 +350,11 @@ export class WikiJsClient {
   async createSuggestion(
     pageId: string,
     input: SuggestionInput
-  ): Promise<z.infer<typeof pageWriteResultSchema>> {
+  ): Promise<z.infer<typeof suggestionResultSchema>> {
     return this.#send(
-      'POST',
+      'PUT',
       `/sites/${this.#siteId}/pages/${pageId}/suggestions/self`,
-      pageWriteResultSchema,
+      suggestionResultSchema,
       compact(input)
     )
   }

@@ -404,13 +404,13 @@ export class DkgClient {
     let buffer = ''
     for await (const chunk of response.body) {
       buffer += decoder.decode(chunk as Uint8Array, { stream: true })
-      let boundary = buffer.indexOf('\n\n')
-      while (boundary >= 0) {
-        const block = buffer.slice(0, boundary)
-        buffer = buffer.slice(boundary + 2)
+      let boundary = nextFrameBoundary(buffer)
+      while (boundary) {
+        const block = buffer.slice(0, boundary.index)
+        buffer = buffer.slice(boundary.index + boundary.length)
         const event = parseSseBlock(block)
         if (event) yield event
-        boundary = buffer.indexOf('\n\n')
+        boundary = nextFrameBoundary(buffer)
       }
     }
   }
@@ -473,6 +473,14 @@ export class DkgClient {
     }
     return result.data
   }
+}
+
+function nextFrameBoundary(buffer: string): { index: number; length: number } | undefined {
+  const crlf = buffer.indexOf('\r\n\r\n')
+  const lf = buffer.indexOf('\n\n')
+  if (crlf >= 0 && (lf < 0 || crlf < lf)) return { index: crlf, length: 4 }
+  if (lf >= 0) return { index: lf, length: 2 }
+  return undefined
 }
 
 function parseSseBlock(block: string): DkgEvent | undefined {

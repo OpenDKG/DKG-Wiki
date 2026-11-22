@@ -101,8 +101,8 @@ Twelve tools, no more. Deny by default. Every tool result is **untrusted data**
 | `wiki_search` | read | local index over verified revisions | graph membership; allowlisted namespaces only |
 | `wiki_read_page` | read | `revisions` (verified hash) | graph membership; `partial` on gaps |
 | `wiki_get_page_history` | read | revision DAG | graph membership; returns `accepted`/`proposed` |
-| `wiki_create_draft` | write (wiki, draft) | `POST .../pages` with `publishState: draft` | `write.enabled` **and** delegated prefix **and** approval rules |
-| `wiki_propose_edit` | write (proposal) | `POST .../suggestions/self` | `proposals.enabled`; returns `submissionId` |
+| `wiki_create_draft` | write (wiki, draft) | `POST .../pages` with `editor` and `publishState: draft` | `write.enabled` **and** delegated prefix **and** approval rules |
+| `wiki_propose_edit` | write (proposal) | `PUT .../suggestions/self` | `proposals.enabled`; returns `submission.id` |
 | `wiki_get_pending_proposals` | read | approvals API + local proposals | own workspace; never approves |
 | `wiki_add_source` | write (bridge note) | bridge-owned note KA | graph membership; size budget; no page body change |
 | `wiki_get_related_knowledge` | read | graph links/citations | graph membership; allowlisted namespaces only |
@@ -154,7 +154,7 @@ goodwill:
 ## 5. Proposal and draft flow
 
 ```
-agent ──wiki_propose_edit──▶ bridge ──POST /_api/sites/{s}/pages/{p}/suggestions/self──▶ Wiki.js
+agent ──wiki_propose_edit──▶ bridge ──PUT /_api/sites/{s}/pages/{p}/suggestions/self──▶ Wiki.js
                                                                      │
 human reviewer ──approve──▶ Wiki.js ──submission:approve webhook──▶ ingest
                                                                      │
@@ -163,7 +163,8 @@ human reviewer ──approve──▶ Wiki.js ──submission:approve webhook�
 
 Properties: the agent cannot approve its own suggestion; the diff is visible in the
 wiki UI; the final write is attributed to the reviewer in Wiki.js; the bridge
-records `submissionId` in the audit log (never in the public envelope).
+records `submission.id` as `submission_id` in the audit log (never in the public
+envelope).
 
 `wiki_create_draft` is the only direct write, is limited to a delegated prefix,
 creates an unpublished page, and still requires approval rules to exist on the
@@ -178,7 +179,10 @@ Every mutating action appends one row to `audit_log` and one structured log line
   kaName?, idempotencyKey, outcome, errorCode? }
 ```
 
-No bodies, no tokens. Retention default 90 days. `GET /status` exposes counts only.
+The persisted row keeps `submission_id`, `ka_name` and `idempotency_key` alongside
+the identifiers, so a proposal, an upstream KA and an outbox retry can be traced
+without storing a body or a token. No bodies, no tokens. Retention default 90 days.
+`GET /status` exposes counts only.
 
 ## 7. Refusal rules (must be tested)
 

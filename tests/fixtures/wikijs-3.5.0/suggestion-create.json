@@ -1,5 +1,7 @@
 {
   "ok": true,
-  "message": "Edit suggestion submitted.",
-  "submissionId": "99999999-9999-4999-8999-999999999999"
+  "submission": {
+    "id": "99999999-9999-4999-8999-999999999999",
+    "updatedAt": "2026-11-21T12:30:00.000Z"
+  }
 }

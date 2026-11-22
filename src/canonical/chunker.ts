@@ -43,6 +43,11 @@ export function rdfLiteralBytes(text: string, datatype = 'xsd:string'): number {
   return mutf8Bytes(escaped) + 2 + 2 + datatype.length
 }
 
+/** Byte cost of one source code point once the literal escaping is applied. */
+function literalBytesFor(char: string): number {
+  return escapes[char] ? 2 : mutf8Bytes(char)
+}
+
 export function sha256Hex(text: string): string {
   return createHash('sha256').update(text, 'utf8').digest('hex')
 }
@@ -81,7 +86,7 @@ export function chunkMarkdown(
 
   while (cursor < markdown.length) {
     const char = String.fromCodePoint(markdown.codePointAt(cursor)!)
-    const charBytes = rdfLiteralBytes(current + char, datatype) - currentBytes
+    const charBytes = literalBytesFor(char)
 
     if (currentBytes + charBytes > budgetBytes) {
       // shortcut: backtrack to the last paragraph break only, not to sentences.

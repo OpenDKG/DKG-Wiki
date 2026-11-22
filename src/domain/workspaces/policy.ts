@@ -13,6 +13,7 @@ export interface PolicyPage {
   /** Unknown privacy is not permission to export. */
   isPrivate?: boolean
   isLocked?: boolean
+  isEditLocked?: boolean
   publishState?: string
 }
 
@@ -21,6 +22,7 @@ export type PolicyReason =
   | 'EXCLUDED_PATH'
   | 'PRIVATE_PAGE'
   | 'DRAFT_PAGE'
+  | 'PATH_CONFLICT'
 
 export type PolicyDecision =
   | { allowed: true; workspace: WorkspacePolicy }
@@ -76,21 +78,36 @@ export function isExcludedPath(path: string, workspace: WorkspacePolicy): boolea
 }
 
 export function isPrivatePage(page: PolicyPage): boolean {
-  return page.isPrivate === true || page.isLocked === true
+  return page.isPrivate === true || page.isLocked === true || page.isEditLocked === true
 }
 
+/**
+ * Namespace/exclusion only, for search and tree items that carry no privacy or
+ * lifecycle fields. Never a permission to export on its own.
+ */
+export function matchPagePath(
+  path: string,
+  workspaces: readonly WorkspacePolicy[]
+): PolicyDecision {
+  const workspace = matchWorkspace(path, workspaces)
+  if (!workspace) return { allowed: false, reason: 'OUTSIDE_NAMESPACE' }
+  if (isExcludedPath(path, workspace)) return { allowed: false, reason: 'EXCLUDED_PATH' }
+  return { allowed: true, workspace }
+}
+
+/**
+ * Full-page eligibility. Fails closed: an unknown publish state is a draft, and a
+ * page that is locked or has edit locks never leaves the wiki.
+ */
 export function evaluatePageForExport(
   page: PolicyPage,
   workspaces: readonly WorkspacePolicy[]
 ): PolicyDecision {
-  const workspace = matchWorkspace(page.path, workspaces)
-  if (!workspace) return { allowed: false, reason: 'OUTSIDE_NAMESPACE' }
-  if (isExcludedPath(page.path, workspace)) return { allowed: false, reason: 'EXCLUDED_PATH' }
+  const pathDecision = matchPagePath(page.path, workspaces)
+  if (!pathDecision.allowed) return pathDecision
   if (isPrivatePage(page)) return { allowed: false, reason: 'PRIVATE_PAGE' }
-  if (page.publishState !== undefined && page.publishState !== 'published') {
-    return { allowed: false, reason: 'DRAFT_PAGE' }
-  }
-  return { allowed: true, workspace }
+  if (page.publishState !== 'published') return { allowed: false, reason: 'DRAFT_PAGE' }
+  return pathDecision
 }
 
 /**

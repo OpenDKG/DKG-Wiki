@@ -1,5 +1,6 @@
 import { readFileSync } from 'node:fs'
 import { z } from 'zod'
+import { normalizePath } from '../domain/workspaces/policy.js'
 
 /**
  * Scopes a bridge token may never hold. `manage:pages` alone would allow
@@ -115,14 +116,15 @@ export const configSchema = z
       }
 
       for (const prefix of workspace.namespaces) {
-        if (prefixes.has(prefix)) {
+        const normalized = normalizePath(prefix)
+        if (prefixes.has(normalized)) {
           ctx.addIssue({
             code: 'custom',
             path: [...at, 'namespaces'],
-            message: `duplicate namespace prefix ${prefix}`
+            message: `duplicate namespace prefix ${normalized}`
           })
         }
-        prefixes.add(prefix)
+        prefixes.add(normalized)
       }
     }
   })
@@ -183,6 +185,11 @@ export function loadConfig(
 
 /** Single-workspace fallback for smoke runs and local one-site deployments. */
 export function loadConfigFromEnv(env: NodeJS.ProcessEnv = process.env): Config {
+  const rawPoll = env.WIKIJS_POLL_INTERVAL_MS
+  const pollIntervalMs = rawPoll === undefined ? undefined : Number(rawPoll)
+  if (pollIntervalMs !== undefined && !Number.isFinite(pollIntervalMs)) {
+    throw new Error('Invalid configuration: WIKIJS_POLL_INTERVAL_MS must be a number')
+  }
   return parseConfig(
     {
       ...(env.BRIDGE_DATA_DIR ? { dataDir: env.BRIDGE_DATA_DIR } : {}),
@@ -193,9 +200,7 @@ export function loadConfigFromEnv(env: NodeJS.ProcessEnv = process.env): Config 
           workspaceId: env.WIKIJS_WORKSPACE_ID,
           contextGraphId: env.DKG_CONTEXT_GRAPH_ID,
           ...(env.WIKIJS_NAMESPACES ? { namespaces: env.WIKIJS_NAMESPACES.split(',') } : {}),
-          ...(env.WIKIJS_POLL_INTERVAL_MS
-            ? { pollIntervalMs: Number(env.WIKIJS_POLL_INTERVAL_MS) }
-            : {}),
+          ...(pollIntervalMs === undefined ? {} : { pollIntervalMs }),
           wikijs: {
             baseUrl: env.WIKIJS_BASE_URL,
             siteId: env.WIKIJS_SITE_ID,

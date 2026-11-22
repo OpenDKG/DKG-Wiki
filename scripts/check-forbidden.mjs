@@ -1,8 +1,8 @@
-// CI gate from docs/TEST_PLAN.md §9: no VM publishing, import-file, or GraphQL in src.
+// CI gate from docs/TEST_PLAN.md §7: no VM publishing, import-file, or GraphQL in src.
 import { readdirSync, readFileSync, statSync } from 'node:fs'
-import { join } from 'node:path'
+import { join, sep } from 'node:path'
 
-const forbidden = ['vm/publish', 'wm/import-file', 'import-artifact', '/graphql']
+const forbidden = ['vm/publish', 'import-file', 'graphql']
 const findings = []
 
 function walk(dir) {
@@ -10,12 +10,14 @@ function walk(dir) {
     const path = join(dir, entry)
     if (statSync(path).isDirectory()) walk(path)
     else if (path.endsWith('.ts')) {
+      const normalized = path.split(sep).join('/')
       const lines = readFileSync(path, 'utf8').split('\n')
       lines.forEach((line, index) => {
+        const lower = line.toLowerCase()
         for (const needle of forbidden) {
-          if (line.includes(needle)) findings.push(`${path}:${index + 1}: ${needle}`)
+          if (lower.includes(needle)) findings.push(`${path}:${index + 1}: ${needle}`)
         }
-        if (line.includes('manage:') && !path.includes('/config/')) {
+        if (line.includes('manage:') && !normalized.includes('/config/')) {
           findings.push(`${path}:${index + 1}: manage: scope outside config validation`)
         }
       })

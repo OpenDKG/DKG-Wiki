@@ -232,6 +232,7 @@ CREATE TABLE page_state (
   updated_at TEXT NOT NULL,
   PRIMARY KEY (context_graph_id, global_page_id)
 );
+CREATE UNIQUE INDEX page_state_path ON page_state(wiki_site_id, path, locale);
 
 CREATE TABLE revisions (
   revision_id TEXT PRIMARY KEY,         -- content-addressed, immutable
@@ -317,8 +318,12 @@ CREATE TABLE audit_log (
   principal TEXT NOT NULL,
   action TEXT NOT NULL,
   context_graph_id TEXT,
+  target_context_graph_id TEXT,         -- CROSS_GRAPH_MOVE_BLOCKED destination
   global_page_id TEXT,
   revision_id TEXT,
+  submission_id TEXT,                   -- approvals proposal, when one exists
+  ka_name TEXT,                         -- Knowledge Asset this action targets
+  idempotency_key TEXT,                 -- outbox key for a retried action
   outcome TEXT NOT NULL,
   error_code TEXT
 );
@@ -330,11 +335,13 @@ Notes that matter:
   `(contextGraphId, global_page_id) ↔ (wiki_site_id, wiki_page_id, path, locale,
   last_applied_rev_id, last_exported_rev_id)`.
 - Two `global_page_id`s may never share one `(wiki_site_id, path, locale)`. A
-  collision is a `path_conflict` requiring a human, not an overwrite.
+  collision is a `path_conflict` requiring a human, not an overwrite; the unique
+  index `page_state_path` enforces it and the scanner detects it before an upsert.
 - `is_private_flag` defaults to **1**: a page whose privacy signal is unknown is
   not exported.
-- `revisions` is append-only. `acceptance` is the only mutable column, and it only
-  moves `proposed → accepted | superseded` (asserted by a trigger or a test).
+- `revisions` is append-only. A trigger allows an `UPDATE` only from
+  `acceptance = 'proposed'` to `accepted` or `superseded`, with every identity and
+  content column unchanged; a second trigger rejects `DELETE`.
 
 ## 6. Why not a single head or a mailbox
 

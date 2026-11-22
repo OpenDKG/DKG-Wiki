@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { loadConfig, parseConfig } from '../../src/config/index.js'
+import { loadConfig, loadConfigFromEnv, parseConfig } from '../../src/config/index.js'
 
 const config = (raw: unknown) => parseConfig(raw, {})
 
@@ -113,5 +113,43 @@ describe('config', () => {
     expect(() => loadConfig({ configPath: '/nonexistent/wikijs-dkg.json' })).toThrow(
       /Configuration file not found/
     )
+  })
+
+  it('loads a single workspace from the environment and rejects a non-numeric poll interval', () => {
+    const env = {
+      WIKIJS_WORKSPACE_ID: 'urn:uuid:33333333-3333-4333-8333-333333333333',
+      DKG_CONTEXT_GRAPH_ID: 'docs',
+      WIKIJS_BASE_URL: 'https://wiki.example.org',
+      WIKIJS_SITE_ID: '0f8fad5b-d9cb-469f-a165-70867728950e',
+      WIKIJS_TOKEN: 'x'.repeat(40),
+      WIKIJS_NAMESPACES: '/docs,/handbook',
+      WIKIJS_POLL_INTERVAL_MS: '5000',
+      DKG_TOKEN: 'dkg-token'
+    }
+
+    const config = loadConfigFromEnv(env)
+    expect(config.workspaces).toHaveLength(1)
+    expect(config.workspaces[0]!.namespaces).toEqual(['/docs', '/handbook'])
+    expect(config.workspaces[0]!.pollIntervalMs).toBe(5000)
+
+    expect(() =>
+      loadConfigFromEnv({ ...env, WIKIJS_POLL_INTERVAL_MS: 'not-a-number' })
+    ).toThrow(/WIKIJS_POLL_INTERVAL_MS must be a number/)
+  })
+
+  it('normalises namespace prefixes before the duplicate check', () => {
+    expect(() =>
+      config({
+        workspaces: [
+          workspace({ namespaces: ['/docs/', 'docs'] }),
+          workspace({
+            workspaceId: 'urn:uuid:44444444-4444-4444-8444-444444444444',
+            contextGraphId: 'other',
+            namespaces: [],
+            excludePaths: []
+          })
+        ]
+      })
+    ).toThrow(/duplicate namespace prefix \/docs/)
   })
 })

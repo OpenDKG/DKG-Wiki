@@ -4,6 +4,7 @@ import { join } from 'node:path'
 import { afterAll, afterEach, beforeAll, describe, expect, it } from 'vitest'
 import { parseConfig } from '../../src/config/index.js'
 import { openStore } from '../../src/storage/store.js'
+import { workspaceStoreFilename } from '../../src/cli/paths.js'
 import { runCli } from '../../src/cli/index.js'
 import { startFakeWikijs, type FakePage, type FakeServer } from '../helpers/fake-wikijs.js'
 import { startFakeDkg } from '../helpers/fake-dkg.js'
@@ -80,31 +81,40 @@ async function cli(args: string[]): Promise<{ code: number; out: string; err: st
   return { code, out: out.join('\n'), err: err.join('\n') }
 }
 
-function writeConfig(directory: string): string {
+function writeJsonConfig(directory: string, config: unknown): string {
   const path = join(directory, 'wikijs-dkg.config.json')
-  writeFileSync(
-    path,
-    `${JSON.stringify(
-      {
-        dataDir: join(directory, 'data'),
-        workspaces: [
-          {
-            workspaceId,
-            contextGraphId: 'docs',
-            namespaces: ['/docs'],
-            excludePaths: ['/docs/private'],
-            wikijs: { baseUrl: wiki.url, siteId, token },
-            dkg: { baseUrl: dkg.url, token: 'dkg-token' }
-          }
-        ]
-      },
-      null,
-      2
-    )}\n`,
-    { mode: 0o600 }
-  )
+  writeFileSync(path, `${JSON.stringify(config, null, 2)}\n`, { mode: 0o600 })
   chmodSync(path, 0o600)
   return path
+}
+
+function writeConfig(directory: string): string {
+  return writeJsonConfig(directory, {
+    dataDir: join(directory, 'data'),
+    workspaces: [
+      {
+        workspaceId,
+        contextGraphId: 'docs',
+        namespaces: ['/docs'],
+        excludePaths: ['/docs/private'],
+        wikijs: { baseUrl: wiki.url, siteId, token },
+        dkg: { baseUrl: dkg.url, token: 'dkg-token' }
+      }
+    ]
+  })
+}
+
+function fakePage(overrides: Partial<FakePage> & Pick<FakePage, 'id' | 'path'>): FakePage {
+  return {
+    locale: 'en',
+    title: overrides.path,
+    description: '',
+    content: `# ${overrides.path}\n`,
+    tags: [],
+    publishState: 'published',
+    updatedAt: '2026-11-21T10:00:00.000Z',
+    ...overrides
+  }
 }
 
 function forbiddenDkgRequests(): string[] {
@@ -214,14 +224,13 @@ describe('CLI integration against fake Wiki.js and DKG', () => {
       }>
     }
     expect(plan.dryRun).toBe(true)
-    expect(plan.totals).toEqual({ workspaces: 1, planned: 1, skipped: 2, errors: 0, chunks: 1 })
+    expect(plan.totals).toEqual({ workspaces: 1, planned: 1, skipped: 1, errors: 0, chunks: 1 })
     expect(plan.workspaces[0]!.pages[0]).toMatchObject({
       path: '/docs/onboarding',
       chunks: 1
     })
     expect(plan.workspaces[0]!.skipped.map((entry) => entry.reason).sort()).toEqual([
-      'EXCLUDED_PATH',
-      'OUTSIDE_NAMESPACE'
+      'EXCLUDED_PATH'
     ])
     expect(first.out).not.toContain(bodySentinel)
     expect(dkg.requests.every((request) => request.method === 'GET')).toBe(true)
@@ -284,5 +293,381 @@ describe('CLI integration against fake Wiki.js and DKG', () => {
     expect(result.code).toBe(1)
     expect(result.err).toContain('--dry-run')
     expect(dkg.requests).toHaveLength(0)
+  })
+
+  it('keeps the urn:uuid identity across a path rename', async () => {
+    const directory = temporaryDirectory()
+    const page = fakePage({
+      id: 'aaaaaaa1-1111-4111-8111-111111111111',
+      path: 'docs/onboarding'
+    })
+    const firstWiki = await startFakeWikijs({ siteId, pages: [page] })
+    let secondWiki: FakeServer | undefined
+    try {
+      const configPath = writeJsonConfig(directory, {
+        dataDir: join(directory, 'data'),
+        workspaces: [
+          {
+            workspaceId,
+            contextGraphId: 'docs',
+            namespaces: ['/docs'],
+            wikijs: { baseUrl: firstWiki.url, siteId, token },
+            dkg: { baseUrl: dkg.url, token: 'dkg-token' }
+          }
+        ]
+      })
+
+      const first = await cli(['sync', '--dry-run', '--config', configPath, '--json'])
+      expect(first.code).toBe(0)
+      const firstPlan = JSON.parse(first.out) as {
+        workspaces: Array<{ pages: Array<{ pageId: string }> }>
+      }
+      const globalId = firstPlan.workspaces[0]!.pages[0]!.pageId
+
+      secondWiki = await startFakeWikijs({
+        siteId,
+        pages: [{ ...page, path: 'docs/renamed', updatedAt: '2026-11-21T11:00:00.000Z' }]
+      })
+      const renamedPath = writeJsonConfig(directory, {
+        dataDir: join(directory, 'data'),
+        workspaces: [
+          {
+            workspaceId,
+            contextGraphId: 'docs',
+            namespaces: ['/docs'],
+            wikijs: { baseUrl: secondWiki.url, siteId, token },
+            dkg: { baseUrl: dkg.url, token: 'dkg-token' }
+          }
+        ]
+      })
+
+      const second = await cli(['sync', '--dry-run', '--config', renamedPath, '--json'])
+      expect(second.code).toBe(0)
+      const secondPlan = JSON.parse(second.out) as {
+        workspaces: Array<{ pages: Array<{ pageId: string; path: string }> }>
+      }
+      expect(secondPlan.workspaces[0]!.pages[0]).toMatchObject({
+        pageId: globalId,
+        path: '/docs/renamed'
+      })
+
+      const store = openStore({
+        dataDir: join(directory, 'data'),
+        filename: workspaceStoreFilename(workspaceId)
+      })
+      expect(store.getPageState('docs', globalId)?.path).toBe('/docs/renamed')
+      store.close()
+    } finally {
+      await firstWiki.close()
+      if (secondWiki) await secondWiki.close()
+    }
+  })
+
+  it('resumes a partial full-site scan from the saved cursor', async () => {
+    const directory = temporaryDirectory()
+    const local = await startFakeWikijs({
+      siteId,
+      pages: [
+        fakePage({ id: 'bbbbbbb1-1111-4111-8111-111111111111', path: 'docs/a', updatedAt: '2026-11-21T10:03:00.000Z' }),
+        fakePage({ id: 'bbbbbbb2-2222-4222-8222-222222222222', path: 'docs/b', updatedAt: '2026-11-21T10:02:00.000Z' }),
+        fakePage({ id: 'bbbbbbb3-3333-4333-8333-333333333333', path: 'docs/c', updatedAt: '2026-11-21T10:01:00.000Z' })
+      ]
+    })
+    try {
+      const configPath = writeJsonConfig(directory, {
+        dataDir: join(directory, 'data'),
+        workspaces: [
+          {
+            workspaceId,
+            contextGraphId: 'docs',
+            namespaces: ['/docs'],
+            wikijs: { baseUrl: local.url, siteId, token },
+            dkg: { baseUrl: dkg.url, token: 'dkg-token' }
+          }
+        ]
+      })
+
+      const dataDir = join(directory, 'data')
+      const filename = workspaceStoreFilename(workspaceId)
+      const store = openStore({ dataDir, filename })
+      store.setCursor(`scan:${workspaceId}`, '1')
+      store.close()
+
+      const resumed = await cli(['sync', '--dry-run', '--config', configPath, '--json'])
+      const resumedPlan = JSON.parse(resumed.out) as {
+        totals: { planned: number }
+        workspaces: Array<{ pages: Array<{ path: string }> }>
+      }
+      expect(resumedPlan.totals.planned).toBe(2)
+      expect(resumedPlan.workspaces[0]!.pages.map((page) => page.path)).toEqual([
+        '/docs/b',
+        '/docs/c'
+      ])
+
+      const afterCursor = openStore({ dataDir, filename })
+      expect(afterCursor.getCursor(`scan:${workspaceId}`)).toBe('0')
+      afterCursor.close()
+
+      const full = await cli(['sync', '--dry-run', '--config', configPath, '--json'])
+      const fullPlan = JSON.parse(full.out) as { totals: { planned: number } }
+      expect(fullPlan.totals.planned).toBe(3)
+    } finally {
+      await local.close()
+    }
+  })
+
+  it('skips edit-locked, password-locked and draft pages', async () => {
+    const directory = temporaryDirectory()
+    const local = await startFakeWikijs({
+      siteId,
+      pages: [
+        fakePage({ id: 'ccccccc1-1111-4111-8111-111111111111', path: 'docs/open' }),
+        fakePage({
+          id: 'ccccccc2-2222-4222-8222-222222222222',
+          path: 'docs/edit-locked',
+          isEditLocked: true
+        }),
+        fakePage({
+          id: 'ccccccc3-3333-4333-8333-333333333333',
+          path: 'docs/password-locked',
+          isLocked: true
+        }),
+        fakePage({
+          id: 'ccccccc4-4444-4444-8444-444444444444',
+          path: 'docs/draft',
+          publishState: 'draft'
+        })
+      ]
+    })
+    try {
+      const configPath = writeJsonConfig(directory, {
+        dataDir: join(directory, 'data'),
+        workspaces: [
+          {
+            workspaceId,
+            contextGraphId: 'docs',
+            namespaces: ['/docs'],
+            wikijs: { baseUrl: local.url, siteId, token },
+            dkg: { baseUrl: dkg.url, token: 'dkg-token' }
+          }
+        ]
+      })
+      const result = await cli(['sync', '--dry-run', '--config', configPath, '--json'])
+      const plan = JSON.parse(result.out) as {
+        totals: { planned: number }
+        workspaces: Array<{ skipped: Array<{ reason: string }> }>
+      }
+      expect(plan.totals.planned).toBe(1)
+      expect(plan.workspaces[0]!.skipped.map((entry) => entry.reason).sort()).toEqual([
+        'DRAFT_PAGE',
+        'PRIVATE_PAGE',
+        'PRIVATE_PAGE'
+      ])
+    } finally {
+      await local.close()
+    }
+  })
+
+  it('blocks a cross-graph move and honours allowCrossGraphMove', async () => {
+    const directory = temporaryDirectory()
+    const pageId = 'ddddddd1-1111-4111-8111-111111111111'
+    const firstWiki = await startFakeWikijs({ siteId, pages: [fakePage({ id: pageId, path: 'docs/guide' })] })
+    let secondWiki: FakeServer | undefined
+    try {
+      const handbookId = 'urn:uuid:55555555-5555-4555-8555-555555555555'
+      const config = (wikiUrl: string, allowCrossGraphMove: string[] = []) => ({
+        dataDir: join(directory, 'data'),
+        workspaces: [
+          {
+            workspaceId,
+            contextGraphId: 'docs',
+            namespaces: ['/docs'],
+            allowCrossGraphMove,
+            wikijs: { baseUrl: wikiUrl, siteId, token },
+            dkg: { baseUrl: dkg.url, token: 'dkg-token' }
+          },
+          {
+            workspaceId: handbookId,
+            contextGraphId: 'handbook',
+            namespaces: ['/handbook'],
+            wikijs: { baseUrl: wikiUrl, siteId, token },
+            dkg: { baseUrl: dkg.url, token: 'dkg-token' }
+          }
+        ]
+      })
+
+      const configPath = writeJsonConfig(directory, config(firstWiki.url))
+      await cli(['sync', '--dry-run', '--config', configPath, '--json'])
+
+      secondWiki = await startFakeWikijs({
+        siteId,
+        pages: [{ ...fakePage({ id: pageId, path: 'handbook/guide' }), updatedAt: '2026-11-21T11:00:00.000Z' }]
+      })
+      const movedPath = writeJsonConfig(directory, config(secondWiki.url))
+
+      const blocked = await cli(['sync', '--dry-run', '--config', movedPath, '--json'])
+      const blockedPlan = JSON.parse(blocked.out) as {
+        workspaces: Array<{
+          contextGraphId: string
+          pages: unknown[]
+          skipped: Array<{ reason: string; fromContextGraphId?: string; toContextGraphId?: string }>
+        }>
+      }
+      const handbookPlan = blockedPlan.workspaces.find(
+        (workspace) => workspace.contextGraphId === 'handbook'
+      )!
+      expect(handbookPlan.pages).toHaveLength(0)
+      expect(handbookPlan.skipped[0]).toMatchObject({
+        reason: 'CROSS_GRAPH_MOVE_BLOCKED',
+        fromContextGraphId: 'docs',
+        toContextGraphId: 'handbook'
+      })
+
+      const handbookStore = openStore({
+        dataDir: join(directory, 'data'),
+        filename: workspaceStoreFilename(handbookId)
+      })
+      expect(
+        handbookStore.db
+          .prepare(
+            `SELECT context_graph_id, target_context_graph_id FROM audit_log
+             WHERE error_code = 'CROSS_GRAPH_MOVE_BLOCKED'`
+          )
+          .get()
+      ).toMatchObject({ context_graph_id: 'docs', target_context_graph_id: 'handbook' })
+      handbookStore.close()
+
+      const allowedPath = writeJsonConfig(directory, config(secondWiki.url, ['/handbook']))
+      const allowed = await cli(['sync', '--dry-run', '--config', allowedPath, '--json'])
+      const allowedPlan = JSON.parse(allowed.out) as {
+        workspaces: Array<{ contextGraphId: string; pages: Array<{ path: string }>; skipped: unknown[] }>
+      }
+      const allowedHandbook = allowedPlan.workspaces.find(
+        (workspace) => workspace.contextGraphId === 'handbook'
+      )!
+      expect(allowedHandbook.pages.map((entry) => entry.path)).toEqual(['/handbook/guide'])
+      expect(allowedHandbook.skipped).toHaveLength(0)
+    } finally {
+      await firstWiki.close()
+      if (secondWiki) await secondWiki.close()
+    }
+  })
+
+  it('detects a path conflict for a different wiki page at an already-mapped path', async () => {
+    const directory = temporaryDirectory()
+    const firstWiki = await startFakeWikijs({
+      siteId,
+      pages: [fakePage({ id: 'eeeeeee1-1111-4111-8111-111111111111', path: 'docs/guide' })]
+    })
+    let secondWiki: FakeServer | undefined
+    try {
+      const config = (wikiUrl: string) => ({
+        dataDir: join(directory, 'data'),
+        workspaces: [
+          {
+            workspaceId,
+            contextGraphId: 'docs',
+            namespaces: ['/docs'],
+            wikijs: { baseUrl: wikiUrl, siteId, token },
+            dkg: { baseUrl: dkg.url, token: 'dkg-token' }
+          }
+        ]
+      })
+      const configPath = writeJsonConfig(directory, config(firstWiki.url))
+      await cli(['sync', '--dry-run', '--config', configPath, '--json'])
+
+      secondWiki = await startFakeWikijs({
+        siteId,
+        pages: [fakePage({ id: 'eeeeeee2-2222-4222-8222-222222222222', path: 'docs/guide' })]
+      })
+      const conflictPath = writeJsonConfig(directory, config(secondWiki.url))
+      const result = await cli(['sync', '--dry-run', '--config', conflictPath, '--json'])
+      const plan = JSON.parse(result.out) as {
+        workspaces: Array<{ pages: unknown[]; skipped: Array<{ reason: string }> }>
+      }
+      expect(plan.workspaces[0]!.pages).toHaveLength(0)
+      expect(plan.workspaces[0]!.skipped).toEqual([{ workspaceId, path: '/docs/guide', reason: 'PATH_CONFLICT' }])
+
+      const store = openStore({
+        dataDir: join(directory, 'data'),
+        filename: workspaceStoreFilename(workspaceId)
+      })
+      expect(
+        store.db
+          .prepare(`SELECT error_code FROM audit_log WHERE error_code = 'PATH_CONFLICT'`)
+          .get()
+      ).toMatchObject({ error_code: 'PATH_CONFLICT' })
+      store.close()
+    } finally {
+      await firstWiki.close()
+      if (secondWiki) await secondWiki.close()
+    }
+  })
+
+  it('refuses a dry-run whose bootstrap permissions include manage:* or use:mcp', async () => {
+    const directory = temporaryDirectory()
+    const local = await startFakeWikijs({
+      siteId,
+      pages: [],
+      permissions: ['read:pages', 'manage:pages', 'use:mcp']
+    })
+    try {
+      const configPath = writeJsonConfig(directory, {
+        dataDir: join(directory, 'data'),
+        workspaces: [
+          {
+            workspaceId,
+            contextGraphId: 'docs',
+            namespaces: ['/docs'],
+            wikijs: { baseUrl: local.url, siteId, token },
+            dkg: { baseUrl: dkg.url, token: 'dkg-token' }
+          }
+        ]
+      })
+      dkg.requests.length = 0
+      const result = await cli(['sync', '--dry-run', '--config', configPath, '--json'])
+      expect(result.code).toBe(1)
+      expect(result.err).toMatch(/forbidden permission\(s\): .*manage:pages/)
+      expect(dkg.requests).toHaveLength(0)
+    } finally {
+      await local.close()
+    }
+  })
+
+  it('refuses a non-loopback DKG url before issuing any HTTP request', async () => {
+    const directory = temporaryDirectory()
+    const local = await startFakeWikijs({ siteId, pages: [] })
+    try {
+      const configPath = join(directory, 'wikijs-dkg.config.json')
+      const result = await cli([
+        'init',
+        '--config',
+        configPath,
+        '--wikijs-url',
+        local.url,
+        '--site-id',
+        siteId,
+        '--token',
+        token,
+        '--dkg-url',
+        'http://203.0.113.10:9200',
+        '--dkg-token',
+        'dkg-token',
+        '--context-graph',
+        'docs',
+        '--namespace',
+        '/docs',
+        '--workspace-id',
+        workspaceId,
+        '--data-dir',
+        join(directory, 'data')
+      ])
+      expect(result.code).toBe(1)
+      expect(result.err).toMatch(/dkg\.baseUrl: must be loopback/)
+      expect(local.requests).toHaveLength(0)
+      expect(existsSync(configPath)).toBe(false)
+    } finally {
+      await local.close()
+    }
   })
 })

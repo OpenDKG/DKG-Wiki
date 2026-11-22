@@ -1,5 +1,6 @@
 import { chmodSync, mkdirSync } from 'node:fs'
 import { join } from 'node:path'
+import { deflateSync, inflateSync } from 'node:zlib'
 import Database from 'better-sqlite3'
 import { SCHEMA_SQL, SCHEMA_VERSION } from './schema.js'
 
@@ -70,8 +71,12 @@ export interface AuditEntry {
   principal: string
   action: string
   context_graph_id: string | null
+  target_context_graph_id?: string | null
   global_page_id: string | null
   revision_id: string | null
+  submission_id: string | null
+  ka_name: string | null
+  idempotency_key: string | null
   outcome: string
   error_code: string | null
 }
@@ -95,6 +100,11 @@ export interface Store {
     contextGraphId: string,
     wikiSiteId: string,
     wikiPageId: string
+  ): PageStateRow | undefined
+  getPageStateByPath(
+    wikiSiteId: string,
+    path: string,
+    locale: string
   ): PageStateRow | undefined
   listPageStates(): PageStateRow[]
   upsertPageState(row: PageStateRow): void
@@ -202,6 +212,11 @@ export function openStore(options: OpenStoreOptions): Store {
         )
         .get(contextGraphId, wikiSiteId, wikiPageId) as PageStateRow | undefined
     },
+    getPageStateByPath(wikiSiteId, path, locale) {
+      return db
+        .prepare('SELECT * FROM page_state WHERE wiki_site_id = ? AND path = ? AND locale = ?')
+        .get(wikiSiteId, path, locale) as PageStateRow | undefined
+    },
     listPageStates() {
       return db.prepare('SELECT * FROM page_state').all() as PageStateRow[]
     },
@@ -242,13 +257,19 @@ export function openStore(options: OpenStoreOptions): Store {
               @schema_version, @path, @locale, @title, @deleted, @content_hash, @body,
               @chunk_hashes_json, @ka_name, @acceptance, @received_at, @applied_at)`
         )
-        .run(row)
+        .run({
+          ...row,
+          // Store the durable body compressed; tombstones keep NULL.
+          body: row.body === null ? null : deflateSync(row.body)
+        })
       return result.changes > 0
     },
     getRevision(revisionId) {
-      return db.prepare('SELECT * FROM revisions WHERE revision_id = ?').get(revisionId) as
+      const row = db.prepare('SELECT * FROM revisions WHERE revision_id = ?').get(revisionId) as
         | RevisionRow
         | undefined
+      if (!row) return undefined
+      return { ...row, body: row.body === null ? null : inflateSync(row.body) }
     },
     setAcceptance(revisionId, acceptance) {
       db.prepare('UPDATE revisions SET acceptance = ? WHERE revision_id = ?').run(
@@ -291,11 +312,12 @@ export function openStore(options: OpenStoreOptions): Store {
     writeAudit(entry) {
       db.prepare(
         `INSERT INTO audit_log
-           (ts, principal, action, context_graph_id, global_page_id, revision_id, outcome, error_code)
+           (ts, principal, action, context_graph_id, target_context_graph_id, global_page_id,
+            revision_id, submission_id, ka_name, idempotency_key, outcome, error_code)
          VALUES
-           (@ts, @principal, @action, @context_graph_id, @global_page_id, @revision_id, @outcome,
-            @error_code)`
-      ).run(entry)
+           (@ts, @principal, @action, @context_graph_id, @target_context_graph_id, @global_page_id,
+            @revision_id, @submission_id, @ka_name, @idempotency_key, @outcome, @error_code)`
+      ).run({ ...entry, target_context_graph_id: entry.target_context_graph_id ?? null })
     }
   }
 }

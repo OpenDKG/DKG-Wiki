@@ -151,6 +151,21 @@ describe('DKG v10.0.27 contract', () => {
     expect(events[1]!.data).toMatchObject({ contextGraphId: 'docs', layers: ['swm'] })
   })
 
+  it('parses CRLF SSE frame separators', async () => {
+    stub(
+      () =>
+        new Response(
+          'event: connected\r\ndata: {}\r\n\r\nevent: memory_graph_changed\r\ndata: {"contextGraphId":"docs"}\r\n\r\n',
+          { status: 200, headers: { 'Content-Type': 'text/event-stream' } }
+        )
+    )
+    const events: DkgEvent[] = []
+    for await (const event of client().connectEventsSse()) events.push(event)
+
+    expect(events.map((event) => event.event)).toEqual(['connected', 'memory_graph_changed'])
+    expect(events[1]!.data).toEqual({ contextGraphId: 'docs' })
+  })
+
   it('reads messages and maps the chat body limit', async () => {
     stub((request) => {
       if (request.url.pathname === '/api/messages') return jsonResponse(fixture('dkg-10.0.27', 'messages.json'))

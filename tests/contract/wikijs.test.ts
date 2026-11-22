@@ -34,7 +34,7 @@ describe('Wiki.js 3.5.0 contract', () => {
     const calls = stub((request) => {
       if (request.url.pathname === '/_api/bootstrap') return jsonResponse(fixture('wikijs-3.5.0', 'bootstrap.json'))
       if (request.url.pathname === `/_api/sites/${siteId}`) return jsonResponse(fixture('wikijs-3.5.0', 'site-info.json'))
-      if (request.url.pathname === '/_api/documentation/json') return jsonResponse(fixture('wikijs-3.5.0', 'openapi.json'))
+      if (request.url.pathname === '/_api/json') return jsonResponse(fixture('wikijs-3.5.0', 'openapi.json'))
       return jsonResponse({ message: 'unexpected' }, 404)
     })
 
@@ -42,6 +42,7 @@ describe('Wiki.js 3.5.0 contract', () => {
     expect((await wiki.getBootstrap()).site.hostname).toBe('wiki.example.org')
     expect((await wiki.getSiteInfo()).id).toBe(siteId)
     expect(await wiki.getApiVersion()).toBe('3.5.0')
+    expect(calls.some((call) => call.url.pathname === '/_api/json')).toBe(true)
     expect(calls.every((call) => call.method === 'GET')).toBe(true)
   })
 
@@ -80,7 +81,14 @@ describe('Wiki.js 3.5.0 contract', () => {
     const wiki = client()
     expect(await wiki.listTreePages({ depth: 1 })).toHaveLength(1)
     expect(await wiki.getPageHistory(pageId)).toHaveLength(1)
-    expect(await wiki.getDeletedPages('en')).toHaveLength(1)
+    const deleted = await wiki.getDeletedPages('en')
+    expect(deleted).toHaveLength(1)
+    expect(deleted[0]).toMatchObject({
+      pageId,
+      versionId: '88888888-8888-4888-8888-888888888888',
+      icon: '',
+      editor: 'markdown'
+    })
     expect(calls[0]!.url.searchParams.get('types')).toBe('page')
     expect(calls[2]!.url.searchParams.get('locale')).toBe('en')
   })
@@ -94,7 +102,7 @@ describe('Wiki.js 3.5.0 contract', () => {
       if (request.method === 'POST' && request.url.pathname.endsWith('/restore')) {
         return jsonResponse(fixture('wikijs-3.5.0', 'page-patch-200.json'))
       }
-      if (request.method === 'POST' && request.url.pathname.endsWith('/suggestions/self')) {
+      if (request.method === 'PUT' && request.url.pathname.endsWith('/suggestions/self')) {
         return jsonResponse(fixture('wikijs-3.5.0', 'suggestion-create.json'))
       }
       if (request.method === 'PUT' && request.url.pathname.endsWith('/path')) {
@@ -105,18 +113,25 @@ describe('Wiki.js 3.5.0 contract', () => {
 
     const wiki = client()
     await wiki.updatePage(pageId, { content: '# New' })
-    await wiki.createPage({ path: 'docs/new', locale: 'en', title: 'New', content: '# New' })
+    await wiki.createPage({
+      path: 'docs/new',
+      locale: 'en',
+      title: 'New',
+      content: '# New',
+      editor: 'markdown'
+    })
     await wiki.movePage(pageId, { path: 'docs/moved' })
     await wiki.restorePage(pageId, { versionId: '88888888-8888-4888-8888-888888888888' })
     const suggestion = await wiki.createSuggestion(pageId, { content: '# Edit' })
 
-    expect(calls.map((call) => call.method)).toEqual(['PATCH', 'POST', 'PUT', 'POST', 'POST'])
+    expect(calls.map((call) => call.method)).toEqual(['PATCH', 'POST', 'PUT', 'POST', 'PUT'])
     expect(calls[0]!.url.pathname).toBe(`/_api/sites/${siteId}/pages/${pageId}`)
     expect(calls[1]!.url.pathname).toBe(`/_api/sites/${siteId}/pages`)
     expect(calls[2]!.url.pathname).toBe(`/_api/sites/${siteId}/pages/${pageId}/path`)
     expect(calls[3]!.url.pathname).toBe(`/_api/sites/${siteId}/pages/${pageId}/restore`)
     expect(calls[4]!.url.pathname).toBe(`/_api/sites/${siteId}/pages/${pageId}/suggestions/self`)
-    expect(suggestion).toHaveProperty('submissionId')
+    expect(suggestion.submission.id).toBe('99999999-9999-4999-8999-999999999999')
+    expect(calls[4]!.body).toEqual({ content: '# Edit' })
     expect(calls[0]!.body).toEqual({ content: '# New' })
   })
 
@@ -145,5 +160,10 @@ describe('Wiki.js 3.5.0 contract', () => {
   it('rejects an unexpected response shape', async () => {
     stub(() => jsonResponse({ unexpected: true }))
     await expect(client().getSiteInfo()).rejects.toMatchObject({ code: 'INVALID_RESPONSE' })
+  })
+
+  it('rejects a bare search array instead of the 3.5.0 envelope', async () => {
+    stub(() => jsonResponse([]))
+    await expect(client().searchPages()).rejects.toMatchObject({ code: 'INVALID_RESPONSE' })
   })
 })

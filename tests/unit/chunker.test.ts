@@ -51,4 +51,13 @@ describe('chunkMarkdown', () => {
     expect(() => chunkMarkdown('x', 0)).toThrow(RangeError)
     expect(() => chunkMarkdown('x', DKG_RDF_LITERAL_SAFE_MUTF8_BYTES + 1)).toThrow(RangeError)
   })
+
+  it('chunks a large input in linear time', () => {
+    const large = 'a'.repeat(256 * 1024)
+    const started = performance.now()
+    const chunks = chunkMarkdown(large, 48 * 1024)
+    const elapsed = performance.now() - started
+    expect(chunks.map((chunk) => chunk.text).join('')).toBe(large)
+    expect(elapsed).toBeLessThan(2_000)
+  })
 })

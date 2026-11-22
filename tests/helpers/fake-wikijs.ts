@@ -10,6 +10,8 @@ export interface FakePage {
   tags: string[]
   publishState: 'published' | 'draft' | 'scheduled'
   updatedAt: string
+  isLocked?: boolean
+  isEditLocked?: boolean
 }
 
 export interface RecordedRequest {
@@ -84,8 +86,12 @@ export async function startFakeWikijs(options: FakeWikiOptions): Promise<FakeSer
       })
       return
     }
-    if (url.pathname === '/_api/documentation/json') {
+    if (url.pathname === '/_api/json') {
       send(response, 200, { openapi: '3.1.0', info: { title: 'Wiki.js API', version } })
+      return
+    }
+    if (url.pathname === '/_api/documentation/json') {
+      send(response, 404, { message: 'Not Found' })
       return
     }
     if (url.pathname === `/_api/sites/${siteId}`) {
@@ -95,10 +101,8 @@ export async function startFakeWikijs(options: FakeWikiOptions): Promise<FakeSer
     if (url.pathname === `/_api/sites/${siteId}/pages/search`) {
       const limit = Number(url.searchParams.get('limit') ?? 10)
       const offset = Number(url.searchParams.get('offset') ?? 0)
-      send(
-        response,
-        200,
-        pages.slice(offset, offset + limit).map((page) => ({
+      send(response, 200, {
+        results: pages.slice(offset, offset + limit).map((page) => ({
           id: page.id,
           path: page.path,
           locale: page.locale,
@@ -106,8 +110,9 @@ export async function startFakeWikijs(options: FakeWikiOptions): Promise<FakeSer
           description: page.description,
           tags: page.tags,
           updatedAt: page.updatedAt
-        }))
-      )
+        })),
+        totalHits: pages.length
+      })
       return
     }
     if (url.pathname === `/_api/sites/${siteId}/pages/deleted`) {
@@ -131,6 +136,20 @@ export async function startFakeWikijs(options: FakeWikiOptions): Promise<FakeSer
       return
     }
 
+    const suggestionMatch = url.pathname.match(
+      new RegExp(`^/_api/sites/${siteId}/pages/([^/]+)/suggestions/self$`)
+    )
+    if (suggestionMatch && request.method === 'PUT') {
+      send(response, 200, {
+        ok: true,
+        submission: {
+          id: '99999999-9999-4999-8999-999999999999',
+          updatedAt: '2026-11-21T12:30:00.000Z'
+        }
+      })
+      return
+    }
+
     const pageMatch = url.pathname.match(
       new RegExp(`^/_api/sites/${siteId}/pages/([^/]+)$`)
     )
@@ -140,7 +159,13 @@ export async function startFakeWikijs(options: FakeWikiOptions): Promise<FakeSer
         send(response, 404, { statusCode: 404, error: 'Not Found', message: 'No such page' })
         return
       }
-      send(response, 200, { ...page, isLocked: false, isEditLocked: false })
+      const { content, ...rest } = page
+      send(response, 200, {
+        ...rest,
+        ...(page.isLocked === true ? {} : { content }),
+        isLocked: page.isLocked ?? false,
+        isEditLocked: page.isEditLocked ?? false
+      })
       return
     }
 

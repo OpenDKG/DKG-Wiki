@@ -3,6 +3,7 @@ import {
   detectCrossGraphMove,
   evaluatePageForExport,
   isExcludedPath,
+  matchPagePath,
   matchWorkspace,
   normalizePath,
   type WorkspacePolicy
@@ -42,8 +43,11 @@ describe('workspace policy', () => {
     expect(isExcludedPath('/docs/public', docs)).toBe(false)
   })
 
-  it('skips pages outside the allowlist, excluded, private or draft', () => {
-    const allowed = evaluatePageForExport({ path: '/docs/guide' }, workspaces)
+  it('skips pages outside the allowlist, excluded, private, locked or not published', () => {
+    const allowed = evaluatePageForExport(
+      { path: '/docs/guide', publishState: 'published' },
+      workspaces
+    )
     expect(allowed).toEqual({ allowed: true, workspace: docs })
 
     expect(evaluatePageForExport({ path: '/hr/salaries' }, workspaces)).toEqual({
@@ -55,14 +59,36 @@ describe('workspace policy', () => {
       reason: 'EXCLUDED_PATH'
     })
     expect(
-      evaluatePageForExport({ path: '/docs/guide', isPrivate: true }, workspaces)
+      evaluatePageForExport({ path: '/docs/guide', isPrivate: true, publishState: 'published' }, workspaces)
     ).toEqual({ allowed: false, reason: 'PRIVATE_PAGE' })
     expect(
-      evaluatePageForExport({ path: '/docs/guide', isLocked: true }, workspaces)
+      evaluatePageForExport({ path: '/docs/guide', isLocked: true, publishState: 'published' }, workspaces)
     ).toEqual({ allowed: false, reason: 'PRIVATE_PAGE' })
     expect(
-      evaluatePageForExport({ path: '/docs/guide', publishState: 'draft' }, workspaces)
-    ).toEqual({ allowed: false, reason: 'DRAFT_PAGE' })
+      evaluatePageForExport({ path: '/docs/guide', isEditLocked: true, publishState: 'published' }, workspaces)
+    ).toEqual({ allowed: false, reason: 'PRIVATE_PAGE' })
+    expect(evaluatePageForExport({ path: '/docs/guide' }, workspaces)).toEqual({
+      allowed: false,
+      reason: 'DRAFT_PAGE'
+    })
+    for (const publishState of ['draft', 'scheduled', 'unknown']) {
+      expect(evaluatePageForExport({ path: '/docs/guide', publishState }, workspaces)).toEqual({
+        allowed: false,
+        reason: 'DRAFT_PAGE'
+      })
+    }
+  })
+
+  it('prefilters paths without granting export permission', () => {
+    expect(matchPagePath('/docs/guide', workspaces)).toEqual({ allowed: true, workspace: docs })
+    expect(matchPagePath('/hr/salaries', workspaces)).toEqual({
+      allowed: false,
+      reason: 'OUTSIDE_NAMESPACE'
+    })
+    expect(matchPagePath('/docs/private/x', workspaces)).toEqual({
+      allowed: false,
+      reason: 'EXCLUDED_PATH'
+    })
   })
 
   it('blocks a move between two mapped context graphs', () => {

@@ -35,12 +35,13 @@ host, not in CI.
 
 Recorded once from the pinned versions, committed as JSON, replayed in CI:
 
-- `fixtures/wikijs/page-get.json` — page response (P1, gate G4)
-- `fixtures/wikijs/page-patch-200.json` — update response with `versionId`
+- `fixtures/wikijs/page-get.json` — page response (P1, gate G4; no `versionId`)
+- `fixtures/wikijs/page-patch-200.json` — update response (`{ ok, message, page }`)
 - `fixtures/wikijs/page-patch-423.json` — `pageEditLocked`
 - `fixtures/wikijs/page-create-200.json`
-- `fixtures/wikijs/page-search.json`
-- `fixtures/wikijs/suggestion-create.json` (P6, gate G3)
+- `fixtures/wikijs/page-search.json` — `{ results, totalHits }`
+- `fixtures/wikijs/page-deleted.json` — recycle-bin entry with `pageId`, `icon`, `editor`, `deletedBy`
+- `fixtures/wikijs/suggestion-create.json` (P6, gate G3; `{ ok, submission: { id, updatedAt } }`)
 - `fixtures/dkg/ka-create.json`, `ka-swm-share-503.json`, `ka-state.json`
 - `fixtures/dkg/oversized-literal-400.json`
 - `fixtures/dkg/sse-memory-graph-changed.txt`, `sse-project-synced.txt`

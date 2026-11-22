@@ -29,19 +29,35 @@ non-administrator service account.
 
 | Purpose | Endpoint | Status |
 | --- | --- | --- |
-| Read one page | `GET /_api/sites/:siteId/pages/:pageIdOrHash` | C (path); U (response fields) |
-| Search | `GET /_api/sites/:siteId/pages/search?query=…` | C (path); U (parameters) |
+| API version | `GET /_api/json` | C; OpenAPI 3.1 document, `info.version` |
+| Read one page | `GET /_api/sites/:siteId/pages/:pageIdOrHash?withContent=true` | C; `Page` schema, no `versionId` field |
+| Search | `GET /_api/sites/:siteId/pages/search?query=…` | C; response `{ results: [...], totalHits }`, not a bare array |
 | Page history | `GET /_api/sites/:siteId/pages/:pageId/history` | C (path) |
 | One version | `GET /_api/sites/:siteId/pages/:pageId/history/:versionId` | C (path) |
 | Recently updated | `GET /_api/pages/recent` | C (path) |
-| Deleted pages | `GET /_api/sites/:siteId/pages/deleted` | C (path) |
+| Deleted pages | `GET /_api/sites/:siteId/pages/deleted?locale=…` | C; items carry `versionId`, `pageId`, `path`, `locale`, `title`, `icon`, `editor`, `deletedAt`, `deletedBy` |
 | Restore | `POST /_api/sites/:siteId/pages/:pageId/restore` | C (path) |
-| Edit suggestion | `POST /_api/sites/:siteId/pages/:pageId/suggestions/self` | C (path at 3.5.0); U at 3.2.x |
+| Edit suggestion | `PUT /_api/sites/:siteId/pages/:pageId/suggestions/self` | C; body `{ content, guestName?, guestEmail? }`, response `{ ok, submission: { id, updatedAt } }` |
 | Submission status | `GET /_api/sites/:siteId/approvals/submissions/:submissionId` | C |
-| Create page | `POST /_api/sites/:siteId/pages` | C (path, body: source + render) |
+| Create page | `POST /_api/sites/:siteId/pages` | C; body requires `path`, `title`, `editor`, `content`; `publishState` is `draft \| published \| scheduled` |
 | Update page | `PATCH /_api/sites/:siteId/pages/:pageId` | C (`app.patch`, body is any subset of `PageInput`) |
 | Lock/unlock page edits | `PUT /_api/sites/:siteId/pages/:pageId/edit-lock` | C; needs `manage:pages` — **not** granted to the bridge |
 | Locked-page save | any save on a page with `isEditLocked` | C: HTTP `423`, code `pageEditLocked` (`backend/models/pages.ts:2491-2493`) |
+
+Response shapes that matter, confirmed in `backend/api/schemas/page.ts` at the pin:
+
+- `Page` has `id`, `path`, `hash`, `title`, `description`, `icon`, `locale`,
+  `editor`, `contentType`, `publishState`, `isBrowsable`, `isSearchable`,
+  `isLocked`, `isEditLocked`, `tags`, `createdAt`, `updatedAt`, and `content`
+  only when requested. It has **no `versionId`**; a version id comes from the
+  history or recycle-bin listing.
+- `POST /pages` and `PATCH /pages/:pageId` answer `{ ok, message, page }`; any
+  `versionId` is internal and is not part of the route response.
+- `PUT …/suggestions/self` is a `PUT`, not a `POST`, and the submission identity
+  is `submission.id`, not a top-level `submissionId`.
+- `searchPages` validates the envelope: a bare array is an invalid response.
+- `GET /_api/json` replaces any OpenAPI path used in earlier drafts; the API
+  exposes its version there and nowhere else.
 
 Version floor implications:
 
@@ -100,10 +116,20 @@ re-reads the page, so ordering, replay, and body tampering cannot corrupt state
 
 ### Memory layers and retention
 
-- SWM is TTL-bounded and replicated by gossip; retention is node policy. The
-  tested deployment uses 30 days. A client that needs a revision to survive longer
-  must keep its own copy — this bridge keeps every revision in local SQLite
+- SWM is TTL-bounded; retention is node policy. Gossip replication is gated on a
+  verified chain authority, so on a zero-chain graph it does not cross peers (next
+  bullet). The tested deployment uses 30 days, and `ttlDays: 0` means "never
+  expire" on `10.0.27`. A client that needs a revision to survive longer must keep
+  its own copy — this bridge keeps every revision in local SQLite
   (`docs/architecture/DATA_MODEL.md` §5).
+- **Cross-node Sender-Key SWM is not a usable transport without chain
+  authority.** On `10.0.27` a zero-chain `swm/share` reports success on the
+  writer (`201 swm-shared` on mock, `207 wm-sealed` on a read-only EVM RPC) while
+  members answer `503 CONTEXT_GRAPH_AUTHORITY_UNAVAILABLE` and read `0` bindings.
+  The bridge therefore treats a local `swm/share` response as a **local write
+  only**, requires peer ACKs over `/api/chat`, and keeps the per-node SWM +
+  encrypted-chat recovery path available by default (ADR-0006,
+  `docs/research/FEASIBILITY_REPORT.md` §3).
 - `GET /api/events` is a **hint** stream: it names the Context Graph and the layer
   that changed, not the Knowledge Asset. Discovery of which revision changed is a
   SPARQL read plus hash verification (`docs/protocols/SYNC_PROTOCOL.md` §4).

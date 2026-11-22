@@ -50,10 +50,35 @@ export async function runInit(args: InitArgs, io: CliIo): Promise<number> {
     return 0
   }
 
+  // Validate every input, including the DKG loopback rule, before the first HTTP
+  // request: a dkgToken must never leave the host without --allow-remote.
+  const workspaceId = args.workspaceId ?? `urn:uuid:${randomUUID()}`
+  const config: Config = parseConfig({
+    dataDir: args.dataDir,
+    ...(args.chunkBudgetBytes === undefined ? {} : { chunkBudgetBytes: args.chunkBudgetBytes }),
+    ...(args.maxKaBytes === undefined ? {} : { maxKaBytes: args.maxKaBytes }),
+    allowRemote: args.allowRemote,
+    workspaces: [
+      {
+        workspaceId,
+        contextGraphId: args.contextGraphId,
+        namespaces: args.namespaces,
+        excludePaths: args.excludePaths,
+        wikijs: {
+          baseUrl: args.wikijsUrl,
+          siteId: args.siteId,
+          token: args.token
+        },
+        dkg: { baseUrl: args.dkgUrl, token: args.dkgToken }
+      }
+    ]
+  })
+  const configured = config.workspaces[0]!
+
   const wiki = new WikiJsClient({
-    baseUrl: args.wikijsUrl,
-    siteId: args.siteId,
-    token: args.token
+    baseUrl: configured.wikijs.baseUrl,
+    siteId: configured.wikijs.siteId,
+    token: configured.wikijs.token
   })
   const site = await wiki.getSiteInfo()
   if (site.id !== args.siteId) throw new Error(`Wiki.js reports site ${site.id}, not ${args.siteId}`)
@@ -71,7 +96,10 @@ export async function runInit(args: InitArgs, io: CliIo): Promise<number> {
   }
   await wiki.searchPages({ limit: 1 })
 
-  const dkg = new DkgClient({ baseUrl: args.dkgUrl, token: args.dkgToken })
+  const dkg = new DkgClient({
+    baseUrl: configured.dkg.baseUrl,
+    token: configured.dkg.token
+  })
   const status = await dkg.getStatus()
   if (compareVersions(status.version, DKG_MIN_VERSION) < 0) {
     throw new Error(`DKG ${status.version} is below ${DKG_MIN_VERSION}`)
@@ -107,28 +135,6 @@ export async function runInit(args: InitArgs, io: CliIo): Promise<number> {
       member = false
     }
   }
-
-  const workspaceId = args.workspaceId ?? `urn:uuid:${randomUUID()}`
-  const config: Config = parseConfig({
-    dataDir: args.dataDir,
-    ...(args.chunkBudgetBytes === undefined ? {} : { chunkBudgetBytes: args.chunkBudgetBytes }),
-    ...(args.maxKaBytes === undefined ? {} : { maxKaBytes: args.maxKaBytes }),
-    allowRemote: args.allowRemote,
-    workspaces: [
-      {
-        workspaceId,
-        contextGraphId: args.contextGraphId,
-        namespaces: args.namespaces,
-        excludePaths: args.excludePaths,
-        wikijs: {
-          baseUrl: args.wikijsUrl,
-          siteId: args.siteId,
-          token: args.token
-        },
-        dkg: { baseUrl: args.dkgUrl, token: args.dkgToken }
-      }
-    ]
-  })
 
   const configDirectory = dirname(args.configPath)
   if (configDirectory !== '.') mkdirSync(configDirectory, { recursive: true })

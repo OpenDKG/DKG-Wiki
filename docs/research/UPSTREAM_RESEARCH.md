@@ -53,14 +53,19 @@ Pinned: tag `3.5.0` → commit `860f83ac861fc14db3778e404dd6eafefeb4c502`
 - AGPL-3.0 means no code may be copied into this Apache-2.0 project; HTTP-only
   integration avoids derivative-work ambiguity (ADR-0001, ADR-0010).
 
-### UNVERIFIED at the pinned commit
+### Verified in the 3-node PoC
 
-- Minimum supported patch (`>=3.2.0`) is an operator decision. The endpoints used
-  here were verified at `3.5.0`; `/suggestions/self` in particular must be
-  re-checked against `3.2.x` before claiming it as an MVP floor (P1 task).
-- Exact response schema for `GET /sites/:siteId/pages/:pageIdOrHash` (fields such
-  as `versionId`, `updatedAt`, `contentType`) — read the route schema in P1 and
-  record it as a fixture.
+- `GET /_api/json` serves the OpenAPI document; `info.version` is the API version.
+- `GET /sites/:siteId/pages/:pageIdOrHash?withContent=true` returns `Page` with
+  `id`, `path`, `hash`, `title`, `description`, `icon`, `locale`, `editor`,
+  `contentType`, `publishState`, `isBrowsable`, `isSearchable`, `isLocked`,
+  `isEditLocked`, `tags`, `createdAt`, `updatedAt`, and `content`. It has **no
+  `versionId`**.
+- `GET .../pages/search` returns `{ results, totalHits }`.
+- `PUT .../pages/:pageId/suggestions/self` returns `{ ok, submission: { id, updatedAt } }`.
+- `GET .../pages/deleted?locale=` returns entries with `versionId`, `pageId`,
+  `path`, `locale`, `title`, `icon`, `editor`, `deletedAt`, `deletedBy`.
+- Deleting a page answers `204`; the recycle bin requires `?locale=`.
 
 ## 2. OriginTrail DKG V10
 

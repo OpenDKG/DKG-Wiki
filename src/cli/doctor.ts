@@ -3,6 +3,7 @@ import { isForbiddenWikiJsScope, type Config } from '../config/index.js'
 import { checkDkgVersion, compareVersions, DkgClient } from '../adapters/dkg/client.js'
 import { WikiJsClient } from '../adapters/wikijs/client.js'
 import { openStore, ensureDataDir } from '../storage/store.js'
+import { workspaceStoreFilename } from './paths.js'
 import { table, type CliIo } from './io.js'
 
 const NODE_MIN_VERSION = '22.13.0'
@@ -32,13 +33,17 @@ export async function runDoctor(config: Config, io: CliIo, json: boolean): Promi
   try {
     ensureDataDir(config.dataDir)
     const mode = statSync(config.dataDir).mode & 0o777
-    const store = openStore({ dataDir: ':memory:' })
+    const store = openStore({
+      dataDir: config.dataDir,
+      filename: workspaceStoreFilename(config.workspaces[0]!.workspaceId)
+    })
     const integrity = store.integrityCheck()
+    const dbMode = statSync(store.dbPath).mode & 0o777
     store.close()
     checks.push({
       name: 'sqlite',
-      status: mode === 0o700 && integrity === 'ok' ? 'ok' : 'fail',
-      detail: `${config.dataDir} mode ${mode.toString(8)}; integrity ${integrity}`
+      status: mode === 0o700 && dbMode === 0o600 && integrity === 'ok' ? 'ok' : 'fail',
+      detail: `${config.dataDir} mode ${mode.toString(8)}; db mode ${dbMode.toString(8)}; integrity ${integrity}`
     })
   } catch (error) {
     checks.push({
@@ -191,13 +196,16 @@ async function checkDkg(baseUrl: string, token: string): Promise<DoctorCheck[]> 
 
 async function checkDkgMembership(config: Config): Promise<DoctorCheck[]> {
   const checks: DoctorCheck[] = []
-  const byEndpoint = new Map<string, string>()
+  const byEndpoint = new Map<string, { baseUrl: string; token: string }>()
 
   for (const workspace of config.workspaces) {
-    byEndpoint.set(workspace.dkg.baseUrl, workspace.dkg.token)
+    byEndpoint.set(`${workspace.dkg.baseUrl}\u0000${workspace.dkg.token}`, {
+      baseUrl: workspace.dkg.baseUrl,
+      token: workspace.dkg.token
+    })
   }
 
-  for (const [baseUrl, token] of byEndpoint) {
+  for (const { baseUrl, token } of byEndpoint.values()) {
     const client = new DkgClient({ baseUrl, token })
     let identityAddress: string | undefined
     let graphs
@@ -207,7 +215,9 @@ async function checkDkgMembership(config: Config): Promise<DoctorCheck[]> {
     } catch {
       continue
     }
-    for (const workspace of config.workspaces.filter((item) => item.dkg.baseUrl === baseUrl)) {
+    for (const workspace of config.workspaces.filter(
+      (item) => item.dkg.baseUrl === baseUrl && item.dkg.token === token
+    )) {
       const graph = graphs.find((entry) => entry.id === workspace.contextGraphId)
       if (!graph) {
         checks.push({

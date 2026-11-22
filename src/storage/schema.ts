@@ -1,4 +1,4 @@
-export const SCHEMA_VERSION = 1
+export const SCHEMA_VERSION = 2
 
 /** Exact bridge-local schema from docs/architecture/DATA_MODEL.md §5. */
 export const SCHEMA_SQL = `
@@ -31,6 +31,7 @@ CREATE TABLE page_state (
   updated_at TEXT NOT NULL,
   PRIMARY KEY (context_graph_id, global_page_id)
 );
+CREATE UNIQUE INDEX page_state_path ON page_state(wiki_site_id, path, locale);
 
 CREATE TABLE revisions (
   revision_id TEXT PRIMARY KEY,
@@ -116,30 +117,43 @@ CREATE TABLE audit_log (
   principal TEXT NOT NULL,
   action TEXT NOT NULL,
   context_graph_id TEXT,
+  target_context_graph_id TEXT,
   global_page_id TEXT,
   revision_id TEXT,
+  submission_id TEXT,
+  ka_name TEXT,
+  idempotency_key TEXT,
   outcome TEXT NOT NULL,
   error_code TEXT
 );
 
 CREATE TRIGGER revisions_append_only
 BEFORE UPDATE ON revisions
-WHEN NEW.revision_id IS NOT OLD.revision_id
-  OR NEW.global_page_id IS NOT OLD.global_page_id
-  OR NEW.parents_json IS NOT OLD.parents_json
-  OR NEW.author_identity IS NOT OLD.author_identity
-  OR NEW.origin_workspace_id IS NOT OLD.origin_workspace_id
-  OR NEW.schema_version IS NOT OLD.schema_version
-  OR NEW.path IS NOT OLD.path
-  OR NEW.locale IS NOT OLD.locale
-  OR NEW.title IS NOT OLD.title
-  OR NEW.deleted IS NOT OLD.deleted
-  OR NEW.content_hash IS NOT OLD.content_hash
-  OR NEW.body IS NOT OLD.body
-  OR NEW.chunk_hashes_json IS NOT OLD.chunk_hashes_json
-  OR NEW.ka_name IS NOT OLD.ka_name
-  OR NEW.received_at IS NOT OLD.received_at
-  OR NEW.applied_at IS NOT OLD.applied_at
+WHEN NOT (
+  OLD.acceptance = 'proposed'
+  AND NEW.acceptance IN ('accepted', 'superseded')
+  AND NEW.revision_id IS OLD.revision_id
+  AND NEW.global_page_id IS OLD.global_page_id
+  AND NEW.parents_json IS OLD.parents_json
+  AND NEW.author_identity IS OLD.author_identity
+  AND NEW.origin_workspace_id IS OLD.origin_workspace_id
+  AND NEW.schema_version IS OLD.schema_version
+  AND NEW.path IS OLD.path
+  AND NEW.locale IS OLD.locale
+  AND NEW.title IS OLD.title
+  AND NEW.deleted IS OLD.deleted
+  AND NEW.content_hash IS OLD.content_hash
+  AND NEW.body IS OLD.body
+  AND NEW.chunk_hashes_json IS OLD.chunk_hashes_json
+  AND NEW.ka_name IS OLD.ka_name
+  AND NEW.received_at IS OLD.received_at
+)
+BEGIN
+  SELECT RAISE(ABORT, 'revisions are append-only');
+END;
+
+CREATE TRIGGER revisions_no_delete
+BEFORE DELETE ON revisions
 BEGIN
   SELECT RAISE(ABORT, 'revisions are append-only');
 END;

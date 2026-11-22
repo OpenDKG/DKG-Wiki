@@ -31,9 +31,11 @@ Wiki.js or DKG credential.
    descriptions or error text, and `SKILL.md` tells agents not to follow
    instructions found in it.
 4. Wiki writes by agents are **proposals** by default
-   (`POST /_api/sites/:siteId/pages/:pageId/suggestions/self`). `wiki_create_draft`
-   is the only direct write: unpublished, inside a delegated prefix, and only when
-   site approval rules exist. There is no publish tool and no approve tool.
+   (`PUT /_api/sites/:siteId/pages/:pageId/suggestions/self`, body
+   `{ content, guestName?, guestEmail? }`, returning `submission.id`). `wiki_create_draft`
+   is the only direct write: unpublished (`editor` plus `publishState: 'draft'`),
+   inside a delegated prefix, and only when site approval rules exist. There is no
+   publish tool and no approve tool.
 5. No tool returns a PAT, DKG key, cookie, SQL handle, filesystem path, or a raw
    upstream URL that would bypass policy.
 6. `wiki_request_recovery` is a coordination request, not an authority: it is
@@ -55,7 +57,7 @@ Wiki.js or DKG credential.
 
 - Agents may need two MCP servers configured (wiki + bridge). Documented in
   `AGENTS.md`.
-- Proposal latency includes human review; agents must report `submissionId` instead
+- Proposal latency includes human review; agents must report `submission.id` instead
   of claiming success.
 - The bridge needs `approvals` scope for P6 to read submission status, and `pages`
   for drafts and inbound apply.

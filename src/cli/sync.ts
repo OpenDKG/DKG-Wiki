@@ -1,7 +1,11 @@
 import { randomUUID } from 'node:crypto'
-import type { Config, WorkspaceConfig } from '../config/index.js'
+import { isForbiddenWikiJsScope, type Config, type WorkspaceConfig } from '../config/index.js'
 import { DkgClient } from '../adapters/dkg/client.js'
-import { WikiJsClient, WikiJsError, type PageSearchResult, type WikiPage } from '../adapters/wikijs/client.js'
+import {
+  WikiJsClient,
+  type PageSearchResult,
+  type WikiPage
+} from '../adapters/wikijs/client.js'
 import {
   REVISION_SCHEMA_VERSION,
   chunkRevision,
@@ -11,6 +15,9 @@ import {
 import {
   detectCrossGraphMove,
   evaluatePageForExport,
+  isExcludedPath,
+  matchPagePath,
+  matchWorkspace,
   normalizePath,
   type PolicyReason,
   type WorkspacePolicy
@@ -43,7 +50,9 @@ interface PlannedPage {
 interface SkippedPage {
   workspaceId: string
   path: string
-  reason: PolicyReason | 'CROSS_GRAPH_MOVE_BLOCKED' | 'PAGE_LOCKED'
+  reason: PolicyReason | 'CROSS_GRAPH_MOVE_BLOCKED'
+  fromContextGraphId?: string
+  toContextGraphId?: string
 }
 
 interface WorkspacePlan {
@@ -143,7 +152,6 @@ export async function runSync(config: Config, args: SyncArgs, io: CliIo): Promis
 }
 
 interface KnownPage {
-  contextGraphId: string
   globalPageId: string
   path: string
 }
@@ -164,7 +172,6 @@ function collectKnownPages(config: Config): Map<string, KnownPage> {
       for (const row of store.listPageStates()) {
         if (!row.wiki_page_id) continue
         pages.set(pageKey(row.wiki_site_id, row.wiki_page_id), {
-          contextGraphId: row.context_graph_id,
           globalPageId: row.global_page_id,
           path: row.path
         })
@@ -195,6 +202,14 @@ async function scanWorkspace(
     siteId: workspace.wikijs.siteId,
     token: workspace.wikijs.token
   })
+
+  const bootstrap = await wiki.getBootstrap()
+  const forbidden = (bootstrap.user?.permissions ?? []).filter(isForbiddenWikiJsScope)
+  if (forbidden.length > 0) {
+    throw new Error(
+      `Wiki.js token for workspace ${workspace.workspaceId} holds forbidden permission(s): ${forbidden.join(', ')}`
+    )
+  }
 
   const identityKey = `${workspace.dkg.baseUrl}\u0000${workspace.dkg.token}`
   const cachedIdentity = identities.get(identityKey)
@@ -227,7 +242,9 @@ async function scanWorkspace(
 
     const seen = new Set<string>()
     const limit = 50
-    let offset = 0
+    const scanCursorKey = `scan:${workspace.workspaceId}`
+    const savedOffset = Number.parseInt(store.getCursor(scanCursorKey) ?? '0', 10)
+    let offset = Number.isFinite(savedOffset) && savedOffset >= 0 ? savedOffset : 0
 
     while (true) {
       const batch = await wiki.searchPages({
@@ -236,94 +253,110 @@ async function scanWorkspace(
         orderBy: 'updatedAt',
         orderByDirection: 'desc'
       })
-      if (batch.length === 0) break
+      if (batch.length === 0) {
+        store.setCursor(scanCursorKey, '0')
+        break
+      }
       offset += batch.length
+      store.setCursor(scanCursorKey, String(offset))
 
       for (const result of batch) {
         if (seen.has(result.id)) continue
         seen.add(result.id)
         await planPage(result)
       }
-      if (batch.length < limit) break
+      if (batch.length < limit) {
+        store.setCursor(scanCursorKey, '0')
+        break
+      }
     }
 
     async function planPage(result: PageSearchResult): Promise<void> {
-      let decision = evaluatePageForExport(
-        { path: result.path, locale: result.locale },
-        policies
-      )
-      if (!decision.allowed) {
-        plan.skipped.push({
-          workspaceId: workspace.workspaceId,
-          path: result.path,
-          reason: decision.reason
-        })
+      const prefilter = matchPagePath(result.path, policies)
+      if (!prefilter.allowed) {
+        if (prefilter.reason === 'EXCLUDED_PATH') {
+          const owner = matchWorkspace(result.path, policies)
+          if (
+            owner?.workspaceId === workspace.workspaceId &&
+            isExcludedPath(result.path, owner)
+          ) {
+            plan.skipped.push({
+              workspaceId: workspace.workspaceId,
+              path: result.path,
+              reason: prefilter.reason
+            })
+          }
+        }
         return
       }
-      if (decision.workspace.workspaceId !== workspace.workspaceId) return
+      if (prefilter.workspace.workspaceId !== workspace.workspaceId) return
 
       const known = knownPages.get(pageKey(workspace.wikijs.siteId, result.id))
-      if (known && known.contextGraphId !== decision.workspace.contextGraphId) {
-        store.writeAudit({
-          ts: new Date().toISOString(),
-          principal: 'bridge',
-          action: 'capture',
-          context_graph_id: known.contextGraphId,
-          global_page_id: known.globalPageId,
-          revision_id: null,
-          outcome: 'blocked',
-          error_code: 'CROSS_GRAPH_MOVE_BLOCKED'
-        })
-        plan.skipped.push({
-          workspaceId: workspace.workspaceId,
-          path: result.path,
-          reason: 'CROSS_GRAPH_MOVE_BLOCKED'
-        })
-        return
+      if (known) {
+        const move = detectCrossGraphMove(known.path, result.path, policies)
+        if (!move.allowed) {
+          store.writeAudit({
+            ts: new Date().toISOString(),
+            principal: 'bridge',
+            action: 'capture',
+            context_graph_id: move.fromContextGraphId,
+            target_context_graph_id: move.toContextGraphId,
+            global_page_id: known.globalPageId,
+            revision_id: null,
+            submission_id: null,
+            ka_name: null,
+            idempotency_key: null,
+            outcome: 'blocked',
+            error_code: move.code
+          })
+          plan.skipped.push({
+            workspaceId: workspace.workspaceId,
+            path: result.path,
+            reason: move.code,
+            fromContextGraphId: move.fromContextGraphId,
+            toContextGraphId: move.toContextGraphId
+          })
+          return
+        }
       }
 
       let page: WikiPage
       try {
         page = await wiki.getPageById(result.id, { locale: result.locale })
       } catch (error) {
-        if (error instanceof WikiJsError && error.code === 'PAGE_EDIT_LOCKED') {
-          plan.skipped.push({
-            workspaceId: workspace.workspaceId,
-            path: result.path,
-            reason: 'PAGE_LOCKED'
-          })
-          return
-        }
-        if (error instanceof WikiJsError && error.code === 'INVALID_RESPONSE') {
-          plan.skipped.push({
-            workspaceId: workspace.workspaceId,
-            path: result.path,
-            reason: 'PRIVATE_PAGE'
-          })
-          return
-        }
         plan.errors.push({ path: result.path, message: (error as Error).message })
         return
       }
 
-      decision = evaluatePageForExport(
+      const decision = evaluatePageForExport(
         {
           path: page.path,
           locale: page.locale,
           ...(page.isLocked === undefined ? {} : { isLocked: page.isLocked }),
+          ...(page.isEditLocked === undefined ? {} : { isEditLocked: page.isEditLocked }),
           ...(page.publishState === undefined ? {} : { publishState: page.publishState })
         },
         policies
       )
       if (!decision.allowed) {
-        plan.skipped.push({
-          workspaceId: workspace.workspaceId,
-          path: page.path,
-          reason: decision.reason
-        })
+        if (matchWorkspace(page.path, policies)?.workspaceId === workspace.workspaceId) {
+          plan.skipped.push({
+            workspaceId: workspace.workspaceId,
+            path: page.path,
+            reason: decision.reason
+          })
+        }
         return
       }
       if (decision.workspace.workspaceId !== workspace.workspaceId) return
+      if (page.content === undefined) {
+        plan.skipped.push({
+          workspaceId: workspace.workspaceId,
+          path: page.path,
+          reason: 'PRIVATE_PAGE'
+        })
+        return
+      }
 
       const existing = store.getPageStateByWikiPage(
         workspace.contextGraphId,
@@ -337,19 +370,53 @@ async function scanWorkspace(
             ts: new Date().toISOString(),
             principal: 'bridge',
             action: 'capture',
-            context_graph_id: workspace.contextGraphId,
+            context_graph_id: move.fromContextGraphId,
+            target_context_graph_id: move.toContextGraphId,
             global_page_id: existing.global_page_id,
             revision_id: null,
+            submission_id: null,
+            ka_name: null,
+            idempotency_key: null,
             outcome: 'blocked',
             error_code: move.code
           })
           plan.skipped.push({
             workspaceId: workspace.workspaceId,
             path: page.path,
-            reason: move.code
+            reason: move.code,
+            fromContextGraphId: move.fromContextGraphId,
+            toContextGraphId: move.toContextGraphId
           })
           return
         }
+      }
+
+      const path = normalizePath(page.path)
+      const pathConflict = store.getPageStateByPath(
+        workspace.wikijs.siteId,
+        path,
+        page.locale
+      )
+      if (pathConflict && pathConflict.wiki_page_id !== page.id) {
+        store.writeAudit({
+          ts: new Date().toISOString(),
+          principal: 'bridge',
+          action: 'capture',
+          context_graph_id: workspace.contextGraphId,
+          global_page_id: pathConflict.global_page_id,
+          revision_id: null,
+          submission_id: null,
+          ka_name: null,
+          idempotency_key: null,
+          outcome: 'blocked',
+          error_code: 'PATH_CONFLICT'
+        })
+        plan.skipped.push({
+          workspaceId: workspace.workspaceId,
+          path,
+          reason: 'PATH_CONFLICT'
+        })
+        return
       }
 
       const now = new Date().toISOString()
@@ -358,7 +425,7 @@ async function scanWorkspace(
         ? (JSON.parse(existing.accepted_head_ids_json) as string[])
         : []
       const operation: RevisionOperation = existing?.last_exported_rev_id
-        ? normalizePath(existing.path) === normalizePath(page.path)
+        ? normalizePath(existing.path) === path
           ? 'update'
           : 'rename'
         : 'create'
@@ -370,12 +437,12 @@ async function scanWorkspace(
         pageId: globalPageId,
         parentRevisionIds: parents,
         operation,
-        path: normalizePath(page.path),
+        path,
         locale: page.locale,
         title: page.title,
         description: page.description ?? '',
         format: 'markdown',
-        content: page.content ?? '',
+        content: page.content,
         authorIdentity: identity.authorIdentity,
         authorType: 'agent',
         originNodeIdentity: identity.nodeIdentity,
@@ -394,13 +461,13 @@ async function scanWorkspace(
         global_page_id: globalPageId,
         wiki_site_id: workspace.wikijs.siteId,
         wiki_page_id: page.id,
-        path: normalizePath(page.path),
+        path,
         locale: page.locale,
         is_private_flag: 0,
         accepted_head_ids_json: existing?.accepted_head_ids_json ?? '[]',
         last_applied_rev_id: existing?.last_applied_rev_id ?? null,
         last_exported_rev_id: existing?.last_exported_rev_id ?? null,
-        wiki_version_id: page.versionId ?? null,
+        wiki_version_id: null,
         state: existing?.state ?? 'pending',
         last_error: null,
         updated_at: now

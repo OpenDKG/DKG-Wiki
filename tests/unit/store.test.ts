@@ -104,9 +104,9 @@ describe('sqlite store', () => {
     store.close()
   })
 
-  it('keeps revision bodies append-only but allows acceptance to move', () => {
+  it('keeps revision bodies append-only but allows only forward acceptance moves', () => {
     const store = openStore({ dataDir: dataDir() })
-    const row = revision('2')
+    const row = { ...revision('2'), acceptance: 'proposed' as const }
     store.appendRevision(row)
 
     expect(() =>
@@ -115,9 +115,31 @@ describe('sqlite store', () => {
         .run(Buffer.from('tampered'), row.revision_id)
     ).toThrow(/append-only/)
 
-    store.setAcceptance(row.revision_id, 'proposed')
     store.setAcceptance(row.revision_id, 'accepted')
     expect(store.getRevision(row.revision_id)?.acceptance).toBe('accepted')
+    expect(() => store.setAcceptance(row.revision_id, 'proposed')).toThrow(/append-only/)
+    expect(() => store.setAcceptance(row.revision_id, 'superseded')).toThrow(/append-only/)
+    expect(() =>
+      store.db.prepare('DELETE FROM revisions WHERE revision_id = ?').run(row.revision_id)
+    ).toThrow(/append-only/)
+    store.close()
+  })
+
+  it('round-trips compressed revision bodies and tombstones', () => {
+    const store = openStore({ dataDir: dataDir() })
+    const body = Buffer.from('compress me '.repeat(10_000))
+    const row = { ...revision('3'), body }
+    store.appendRevision(row)
+
+    const stored = store.db
+      .prepare('SELECT body FROM revisions WHERE revision_id = ?')
+      .get(row.revision_id) as { body: Buffer }
+    expect(stored.body.length).toBeLessThan(body.length)
+    expect(store.getRevision(row.revision_id)?.body?.equals(body)).toBe(true)
+
+    const tombstone = { ...revision('4'), body: null, deleted: 1 }
+    store.appendRevision(tombstone)
+    expect(store.getRevision(tombstone.revision_id)?.body).toBeNull()
     store.close()
   })
 
@@ -159,6 +181,31 @@ describe('sqlite store', () => {
 
     store.setCursor('outbound:recent', '2026-11-21T10:00:00.000Z')
     expect(store.getCursor('outbound:recent')).toBe('2026-11-21T10:00:00.000Z')
+    store.close()
+  })
+
+  it('stores audit entries with submission, KA and idempotency keys', () => {
+    const store = openStore({ dataDir: dataDir() })
+    store.writeAudit({
+      ts: '2026-11-21T10:00:00.000Z',
+      principal: 'bridge',
+      action: 'capture',
+      context_graph_id: 'docs',
+      global_page_id: 'urn:uuid:11111111-1111-4111-8111-111111111111',
+      revision_id: null,
+      submission_id: '99999999-9999-4999-8999-999999999999',
+      ka_name: 'wj-rev-abc',
+      idempotency_key: 'key-1',
+      outcome: 'blocked',
+      error_code: 'CROSS_GRAPH_MOVE_BLOCKED'
+    })
+    expect(store.db.prepare('SELECT * FROM audit_log').get()).toMatchObject({
+      target_context_graph_id: null,
+      submission_id: '99999999-9999-4999-8999-999999999999',
+      ka_name: 'wj-rev-abc',
+      idempotency_key: 'key-1',
+      error_code: 'CROSS_GRAPH_MOVE_BLOCKED'
+    })
     store.close()
   })
 

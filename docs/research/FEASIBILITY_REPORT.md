@@ -1,7 +1,12 @@
 # Feasibility report
 
-Verdict: **GO**, with four gated unknowns and one scope exclusion (VM publishing).
-Evidence base: `docs/research/UPSTREAM_RESEARCH.md` at the pinned commits.
+Verdict: **GO**, with a revised replication design. The 3-node PoC resolves the
+Wiki.js gates and proves the bridge primitive, but it also shows that zero-chain
+cross-node Sender-Key SWM is **not** a delivery channel on DKG `10.0.27`; P2–P5
+must require peer ACKs over `/api/chat` and keep a per-node SWM + encrypted-chat
+transport/recovery path. Evidence:
+`/tmp/antigravity/poc-3node/RESULTS.md` (Wiki.js `3.5.0`, 63/63 checks) and
+`/tmp/antigravity/poc-3node-swm/{RESULTS.md,SWM_FINDINGS.md}` (DKG `10.0.27`).
 
 ## 1. Is the integration possible at all?
 
@@ -37,30 +42,36 @@ REST read or a hash-verified SWM read; revisions dedupe on a content-addressed
 `revisionId`. Risk is **eliminated** for correctness (worst case is redundant
 reads), **accepted** for work amplification.
 
-### R3 — Durable share failures
+### R3 — Durable share failures, and success-looking local shares
 
 `swm/share` can return `503` with `recoveryJobId` and requires observation, not
-retry. Mitigation: outbox state machine that follows the node's recovery
-objectives, and never resubmits a share that owns a recovery job. Risk is
-**managed**; the exact `10.0.23` behaviour is unverified (gate G2).
+retry. The PoC adds a sharper failure: on a zero-chain multi-node graph the writer
+gets `201 swm-shared` (mock) or `207 wm-sealed` (EVM read-only) while peers answer
+`503` and read nothing. Mitigation: outbox state machine that follows the node's
+recovery objectives, **peer acknowledgement as the success condition**, and never
+treating a local share response as replication. Risk is **managed**; the exact
+`10.0.23` behaviour remains unverified (gate G2).
 
 ### R4 — Confidentiality of private wiki content
 
 Bodies must not land on unencrypted surfaces. Mitigation: SWM-only, private Context
 Graph, bodies as chunk literals, no VM publish, body-free chat by default, explicit
-namespace allowlist, private-by-default. Risk is **managed, with a residual**:
-correctness depends on the node's member-key encryption, and a revision already
-shared cannot be recalled from a peer (R6). Gate G1.
+namespace allowlist, private-by-default. The PoC confirms fail-closed reads: an
+unapproved fourth agent gets zero bindings or a denial, and anonymous query gets
+`401`. Risk is **managed, with a residual**: correctness depends on the node's
+member-key encryption, and a revision already shared cannot be recalled from a peer
+(R6).
 
 ### R5 — SWM expires; the author may be gone
 
-SWM is TTL-bounded (30 days in the tested deployment). A later installation cannot
-catch up from the graph alone. Mitigation: every verified revision is kept in full
-in local SQLite; peers can rehydrate a revision into SWM preserving `revisionId`,
-`parentRevisionIds` and `authorIdentity`; a chunked encrypted chat fallback exists
-behind an operator flag. Risk is **managed**, with an honest limit: rehydration
-proves integrity, not authorship, because Knowledge Asset storage does not sign
-quad content. Gate G6.
+SWM is TTL-bounded (30 days in the tested deployment; `ttlDays: 0` means never
+expire on `10.0.27`). A later installation cannot catch up from the graph alone.
+Mitigation: every verified revision is kept in full in local SQLite; peers rehydrate
+a revision into their own node-local SWM, preserving `revisionId`,
+`parentRevisionIds` and `authorIdentity`; the E2E-encrypted chunked `/api/chat`
+fallback is a supported transport, not an emergency flag. Risk is **managed**, with
+an honest limit: rehydration proves integrity, not authorship, because Knowledge
+Asset storage does not sign quad content. Gate G6.
 
 ### R6 — Concurrent edits without a shared clock
 
@@ -70,21 +81,59 @@ branches are retained as `proposed` and reconciled by an explicit merge revision
 that must cite every tip. Risk is **eliminated for data loss**; the remaining cost is
 a human or agent decision, which is the correct place for it.
 
-## 3. Gates before further implementation
+## 3. PoC evidence and gate resolution
 
-| Gate | Question | Needed by | Fallback if it fails |
+Two disposable 3-node PoCs were run on 2026-11-21/22, isolated from production:
+
+- Wiki.js `3.5.0` + DKG `10.0.27`: **63/63** Wiki.js checks across all three
+  instances, DKG **13 PASS / 3 BLOCKED / 0 FAIL**, bridge primitive **6/6 PASS**
+  (`/tmp/antigravity/poc-3node/RESULTS.md`).
+- DKG `10.0.27` Sender-Key SWM: three runs — mock chain, read-only EVM RPC, and
+  workarounds — with **zero** chain transactions, no `context-graph/register`, no
+  `vm/publish` (`/tmp/antigravity/poc-3node-swm/{RESULTS.md,SWM_FINDINGS.md}`).
+
+| Gate | Resolution | Evidence and consequence |
+| --- | --- | --- |
+| G1 | **Resolved for confidentiality; availability fails closed.** | Unapproved fourth agent reads `0` bindings or is denied; anonymous query is `401`; no row leaks. But approved members also get `503` in a zero-chain graph, so confidentiality holds while cross-node availability does not. P2 must not treat a local `swm/share` as delivery. |
+| G2 | **Still open; P2 must close it.** | The PoC ran `10.0.27` only. The `10.0.23` durable-share contract is unverified; keep the recommended floor at `10.0.27` until checked. |
+| G3 | **Resolved at `3.5.0`; `3.2.x` shape rechecked.** | `PUT .../suggestions/self` and `{ ok, submission: { id, updatedAt } }` exist at `3.5.0`; the `3.2.0` OpenAPI serves the same `PUT` route and envelope. Write-back still needs its own `3.2.x` run before claiming that floor. |
+| G4 | **Resolved: `versionId` is not on `Page`.** | `GET .../pages/:pageId?withContent=true` returns `id`, `path`, `hash`, `title`, `description`, `icon`, `locale`, `editor`, `contentType`, `publishState`, `isBrowsable`, `isSearchable`, `isLocked`, `isEditLocked`, `tags`, `createdAt`, `updatedAt`, `content` — no `versionId`. A version id comes from history or the recycle bin. Fixtures record the exact shape. |
+| G5 | **Resolved: no server-side Markdown render.** | Create without `render` stores `render: ""` and the reader sees a blank body; `POST .../render` only enqueues Puppeteer (202). `PATCH` with `content` only keeps the previous render. `423` is a write answer (`pageEditLocked`), never a `GET`. P3 must send sanitized HTML or drive the render queue. |
+| G6 | **Resolved against cross-node SWM; recovery moves to chat.** | `ttlDays: 0` means never expire and writes stayed readable, but member peers never obtained the epoch: writer `201 swm-shared` / `207 wm-sealed`, peers `503`, `0` bindings. P5 rehydrates through per-node SWM plus encrypted `/api/chat`, not through graph gossip. |
+| G7 | **Resolved: no per-page `isPrivate` at `3.5.0`.** | Privacy is namespace allowlist plus page rules. The bridge fails closed on `publishState !== 'published'` (including `undefined`), `isLocked`, and `isEditLocked`, and never expects a per-page boolean the API does not expose. |
+
+### 3.1 Zero-chain `swm/share` does not replicate
+
+This is the finding that changes P2–P5, so it is stated plainly:
+
+| Run | B/C `subscribe` | A `KA + alsoShareSwm` | SWM rows on B/C |
 | --- | --- | --- | --- |
-| G1 | Do private Context Graph SWM shares stay unreadable to non-members, including via chat and `GET /api/knowledge-assets/:name`? | P2 | Restrict to single-member graphs; document limitation |
-| G2 | Does `10.0.23` implement the same durable-share contract (`recoveryJobId`)? | P2 | Raise the floor to `10.0.27` |
-| G3 | Do approvals/suggestions routes and fields exist unchanged at `3.2.x`? | P6 | Gate write-back to `>=3.5.0`; read path unaffected |
-| G4 | Does `GET /sites/:siteId/pages/:pageIdOrHash` expose `versionId`, `updatedAt`, `path`, `locale`, `contentType`? | P1 | Use history endpoint; record actual schema as a fixture |
-| G5 | Does `PATCH .../pages/:pageId` produce a render that a reader can see without sending `render`, and is `423` returned before any write? | P3 | Send `render` derived locally, or gate apply to `>=3.5.0` |
-| G6 | Does a re-shared KA keep the original content intact and readable by a fresh member, and how long does SWM actually retain it on the demo node? | P5 | Rehydrate via chunked chat only; shorten retention promises |
-| G7 | Which per-page privacy signal can the bridge's token actually see at `3.5.0`, given there is no `isPrivate` field? | P1 | Rely on the namespace allowlist plus an explicit deny list; document that per-page privacy is operator-defined |
+| mock chain, `killSwitch: true` | `503 CONTEXT_GRAPH_AUTHORITY_UNAVAILABLE` | `201 swm-shared` | `0` (`503` on read) |
+| EVM read-only, unregistered CG | `503` (authority circuit) | `207 wm-sealed` + `swm-share` error | `0` (`503` on read) |
+| workaround: profiles + self-join + local CG | `200` subscribed | `201 swm-shared`, A reads 3 bindings | `0` (receiver rejects package) |
 
-G5–G7 exist because the specification's assumptions and the pinned source differ in
-ways that matter (update verb, page privacy flag). They are cheap to answer in the
-PoC and expensive to discover in production.
+Root causes are structural on `10.0.27`: a member accepts SWM only from a verified
+finalized RFC-64 authority (`approved-private-replica` or an accepted owner policy);
+the mock adapter cannot sign sync requests, and a read-only EVM node cannot build
+the authority index. The writer's own success body is therefore **not** evidence
+that a peer stored anything.
+
+Consequences for the plan:
+
+1. **Peer ACK is the only success condition for P2–P5.** A revision is replicated
+   when the receiving workspace returns an ACK over `/api/chat` (or a direct pull),
+   not when `swm/share` returns `201`/`207`.
+2. **Per-node SWM is the default write target.** Each node writes and reads its own
+   SWM; the graph is a coordination and discovery surface, not the delivery path.
+3. **The E2E-encrypted `/api/chat` transport is always available**, chunked well
+   below the 256 KiB body cap, with recovery for missed messages. It is not gated
+   behind an operator flag that defaults off, because the graph transport it would
+   replace does not work without a registered chain authority.
+4. **A chain-registered CG may improve delivery later**, but it is not assumed: the
+   bridge must work with per-node SWM + chat, and use graph replication only when a
+   peer proves it received the revision. If chain-registered SWM delivery becomes
+   unavailable, the same peer-ACK path falls back to per-node SWM plus encrypted
+   `/api/chat` without operator intervention.
 
 ## 4. Effort
 

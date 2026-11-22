@@ -156,7 +156,7 @@ the only durable copy on this side.
 apply(rev):
   row := page_state[rev.pageId]
   if row is null:                                  # first time this page is seen here
-      POST /_api/sites/{siteId}/pages             { path, locale, title, content, render? }
+      POST /_api/sites/{siteId}/pages             { path, locale, title, editor, content, render? }
   else:
       PATCH /_api/sites/{siteId}/pages/{wikiPageId} { content, title? }
 
@@ -167,7 +167,7 @@ apply(rev):
   page := GET /_api/sites/{siteId}/pages/{wikiPageId}   # read-after-write
   check contentHash(page.content) == rev.contentHash    -> else state=error, retry once
   row.wiki_page_id      := page.id
-  row.wiki_version_id   := page.versionId
+  row.wiki_version_id   := null       # Page has no versionId at 3.5.0; read history if needed
   row.last_applied_rev_id := rev.id
   row.accepted_head_ids := [rev.id]
   accept(rev)
@@ -175,11 +175,11 @@ apply(rev):
 ```
 
 - The write is a **single page write**; there is no bulk endpoint in scope.
-- `render` is optional in the API. Sending `content` only is a source-only edit and
-  leaves the previous render in place, so the bridge sends `render` when the page's
-  editor requires it and lets Wiki.js re-derive search text either way. The PoC
-  settles which one produces a correct reader view; until then, source-only is the
-  default because it avoids shipping untrusted HTML.
+- `editor` is required on create. `render` is optional in the API, but the PoC
+  shows that a create without `render` stores an empty body and the reader sees a
+  blank page; a `PATCH` with `content` only keeps the previous render. The bridge
+  therefore sends sanitized `render` when it writes content, or drives the render
+  queue, rather than assuming the server renders Markdown.
 - `423` is a policy answer. The bridge records `blocked_locked` and reports it;
   clearing an edit lock requires `manage:pages`, which the bridge refuses to hold.
 
@@ -219,7 +219,7 @@ reliable signal:
 
 ```
 suppressEcho(rev, page):
-  echo[(siteId, pageId)] = { contentHash: rev.contentHash, wikiVersionId: page.versionId }
+  echo[(siteId, pageId)] = { contentHash: rev.contentHash, wikiVersionId: null }
 
 capture(...):
   if contentHash(page.content) == echo[(siteId,pageId)].contentHash: return no-op
