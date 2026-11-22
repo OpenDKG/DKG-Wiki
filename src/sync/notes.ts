@@ -10,6 +10,7 @@ import {
   pageKeyFor,
   parseNoteQuads,
   parseQuadPayload,
+  parseRdfTermValue,
   type ParsedNote
 } from '../adapters/dkg/quads.js'
 import type { Config, WorkspaceConfig } from '../config/index.js'
@@ -214,8 +215,8 @@ export interface RelatedKnowledge {
 }
 
 function bindingValue(binding: Record<string, unknown>, key: string): string | undefined {
-  const value = binding[key]
-  if (typeof value === 'string') return value
+  const value = binding[key] ?? binding[`?${key}`]
+  if (typeof value === 'string') return parseRdfTermValue(value)
   if (value && typeof value === 'object') {
     const raw = (value as Record<string, unknown>).value
     if (typeof raw === 'string') return raw
@@ -259,7 +260,11 @@ async function queryNotes(
       contextGraphId: context.workspace.contextGraphId,
       view: 'shared-working-memory'
     })
-    const rows = Array.isArray(body.bindings) ? body.bindings : []
+    const rows = Array.isArray(body.bindings)
+      ? body.bindings
+      : Array.isArray((body.result as Record<string, unknown> | undefined)?.bindings)
+        ? ((body.result as Record<string, unknown>).bindings as unknown[])
+        : []
     const notes: ParsedNote[] = []
     for (const entry of rows) {
       if (!entry || typeof entry !== 'object') continue

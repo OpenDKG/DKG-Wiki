@@ -10,6 +10,7 @@ const client = () =>
 interface Recorded {
   url: URL
   method: string
+  headers: Headers
   body: unknown
 }
 
@@ -19,6 +20,7 @@ function stub(handler: (request: Recorded) => Response): Recorded[] {
     const request: Recorded = {
       url: new URL(String(input)),
       method: init.method ?? 'GET',
+      headers: new Headers(init.headers),
       body: typeof init.body === 'string' ? JSON.parse(init.body) : undefined
     }
     calls.push(request)
@@ -44,6 +46,23 @@ describe('Wiki.js 3.5.0 contract', () => {
     expect(await wiki.getApiVersion()).toBe('3.5.0')
     expect(calls.some((call) => call.url.pathname === '/_api/json')).toBe(true)
     expect(calls.every((call) => call.method === 'GET')).toBe(true)
+  })
+
+  it('retries /_api/json without Authorization when Wiki.js 3.5.0 rejects a PAT with 403', async () => {
+    const calls = stub((request) => {
+      if (request.url.pathname === '/_api/json') {
+        if (request.headers.get('authorization')) {
+          return jsonResponse({ message: 'This endpoint cannot be used with a personal access token.' }, 403)
+        }
+        return jsonResponse(fixture('wikijs-3.5.0', 'openapi.json'))
+      }
+      return jsonResponse({ message: 'unexpected' }, 404)
+    })
+
+    expect(await client().getApiVersion()).toBe('3.5.0')
+    expect(calls).toHaveLength(2)
+    expect(calls[0]!.headers.get('authorization')).toBe(`Bearer ${'x'.repeat(40)}`)
+    expect(calls[1]!.headers.get('authorization')).toBeNull()
   })
 
   it('reads a page with content and searches with updatedAt ordering', async () => {

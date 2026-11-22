@@ -1,5 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
-import { DkgClient } from '../../src/adapters/dkg/client.js'
+import { DkgClient, DkgError } from '../../src/adapters/dkg/client.js'
+import { assertCurrentMembership, MembershipError } from '../../src/sync/membership.js'
 import {
   WJD_NS,
   buildRevisionParts,
@@ -544,6 +545,83 @@ describe('outbox worker', () => {
       state: 'awaiting_recovery',
       recovery_job_id: 'job-1'
     })
+  })
+
+  it('creates an unseeded head KA when pullFromWm answers 409 UNSEALED_PULL_FROM_BLOCKED', async () => {
+    const client = new DkgClient({ baseUrl: dkg.url, token: 'test-token' })
+    const origPull = client.pullFromWm.bind(client)
+    let pulled = false
+    client.pullFromWm = async (name, input) => {
+      if (!pulled) {
+        pulled = true
+        throw new DkgError({
+          message: 'rootless mutation requires a finalized v2 assertion seal',
+          status: 409,
+          code: 'UNSEALED_PULL_FROM_BLOCKED'
+        })
+      }
+      return origPull(name, input)
+    }
+
+    enqueue()
+    const report = await drainOutbox(worker({ dkg: client }))
+    expect(report).toMatchObject({ exported: 1, heads: 1, failed: 0 })
+    expect(store.db.prepare("SELECT state FROM outbox WHERE kind = 'head'").get()).toMatchObject({
+      state: 'done'
+    })
+  })
+
+  it('recovers 409 conflict when DKG omits top-level revisionId and returns quoted quad literals', async () => {
+    const client = new DkgClient({ baseUrl: dkg.url, token: 'test-token' })
+    const queued = enqueue()
+    const payload = JSON.parse(queued.row.payload_json) as {
+      kaName: string
+      envelope: { revisionId: string }
+    }
+    const origCreate = client.createKnowledgeAsset.bind(client)
+    let conflicted = false
+    client.createKnowledgeAsset = async (input) => {
+      if (!conflicted && input.name === payload.kaName) {
+        conflicted = true
+        await origCreate({ ...input, finalize: true, alsoShareSwm: true })
+        await client.shareSwm(payload.kaName, { contextGraphId: 'docs' })
+        throw new DkgError({
+          message: 'SHARE_OWNER_CONFLICT',
+          status: 409,
+          code: 'SHARE_OWNER_CONFLICT'
+        })
+      }
+      return origCreate(input)
+    }
+    client.getKnowledgeAssetLayer = async () => ({
+      name: payload.kaName,
+      state: 'swm-shared',
+      layer: 'swm',
+      quads: [
+        {
+          subject: 'https://wikijs-dkg.opendkg.org/ns#rev/1',
+          predicate: `${WJD_NS}revisionId`,
+          object: `"${payload.envelope.revisionId}"`
+        }
+      ]
+    })
+
+    const report = await drainOutbox(worker({ dkg: client }))
+    expect(report).toMatchObject({ exported: 1, heads: 1, failed: 0 })
+    expect(store.getOutboxByKey(queued.row.idempotency_key)?.state).toBe('done')
+  })
+
+  it('fails closed with MEMBERSHIP_UNAVAILABLE when listContextGraphs fails on empty allowedAgents', async () => {
+    const client = new DkgClient({ baseUrl: dkg.url, token: 'test-token' })
+    client.listParticipants = async () => ({ contextGraphId: 'docs', allowedAgents: [], raw: {} })
+    client.listContextGraphs = async () => {
+      throw new Error('upstream 503')
+    }
+
+    await expect(assertCurrentMembership(client, { contextGraphId: 'docs' })).rejects.toMatchObject({
+      name: 'MembershipError',
+      code: 'MEMBERSHIP_UNAVAILABLE'
+    } satisfies Partial<MembershipError>)
   })
 })
 

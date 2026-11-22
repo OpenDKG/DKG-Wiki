@@ -47,6 +47,56 @@ export class DkgError extends Error {
 }
 
 const recordSchema = z.record(z.string(), z.unknown())
+const XSD_STRING = 'http://www.w3.org/2001/XMLSchema#string'
+
+function escapeWritableLiteral(value: string): string {
+  return value.replace(/[\\"\n\r\t\u0000-\u001f\u007f]/g, (char) => {
+    switch (char) {
+      case '\\':
+        return '\\\\'
+      case '"':
+        return '\\"'
+      case '\n':
+        return '\\n'
+      case '\r':
+        return '\\r'
+      case '\t':
+        return '\\t'
+      default:
+        return `\\u${char.charCodeAt(0).toString(16).toUpperCase().padStart(4, '0')}`
+    }
+  })
+}
+
+function serializeWritableTerm(term: DkgQuad['object']): string {
+  if (typeof term === 'string') return term
+  const quoted = `"${escapeWritableLiteral(term.value)}"`
+  if (term.language) {
+    if (!/^[A-Za-z0-9-]+$/.test(term.language)) {
+      throw new Error(`Invalid RDF language tag: ${term.language}`)
+    }
+    return `${quoted}@${term.language}`
+  }
+  if (term.datatype && term.datatype !== XSD_STRING) {
+    if (/[<>\s\u0000-\u001f\u007f]/.test(term.datatype)) {
+      throw new Error(`Invalid RDF datatype IRI: ${term.datatype}`)
+    }
+    return `${quoted}^^<${term.datatype}>`
+  }
+  return quoted
+}
+
+function serializeWritableQuads(
+  quads: DkgQuad[] | undefined
+): Array<{ subject: string; predicate: string; object: string }> | undefined {
+  if (quads === undefined) return undefined
+  return quads.map((quad) => ({
+    subject: quad.subject,
+    predicate: quad.predicate,
+    object: serializeWritableTerm(quad.object)
+  }))
+}
+
 const dkgQuadObjectSchema = z.union([
   z.string(),
   z
@@ -70,7 +120,8 @@ const kaStateSchema = z
   .object({
     name: z.string().min(1),
     contextGraphId: z.string().optional(),
-    state: z.string().min(1),
+    state: z.string().min(1).optional(),
+    status: z.string().min(1).optional(),
     wmDraft: z.string().optional(),
     timestamps: z.record(z.string(), z.string()).optional(),
     operationIds: z.array(z.string()).optional(),
@@ -80,31 +131,48 @@ const kaStateSchema = z
     revisionId: z.string().optional()
   })
   .passthrough()
+  .refine((entry) => entry.state !== undefined || entry.status !== undefined, {
+    message: 'Expected state or status in KA response'
+  })
+  .transform((entry) => ({
+    ...entry,
+    state: entry.state ?? entry.status!
+  }))
 
-const kaLayerSchema = kaStateSchema.extend({
-  layer: z.enum(['wm', 'swm', 'vm']).optional(),
-  /** The node may answer a quad array, N-Quads text, or a JSON-LD node array. */
-  quads: z
-    .union([
-      z.string(),
-      z.array(dkgQuadSchema),
-      z.array(z.record(z.string(), z.unknown()))
-    ])
-    .optional()
-})
+const kaLayerSchema = z
+  .object({
+    name: z.string().min(1),
+    contextGraphId: z.string().optional(),
+    state: z.string().min(1).optional(),
+    status: z.string().min(1).optional(),
+    layer: z.enum(['wm', 'swm', 'vm']).optional(),
+    /** The node may answer a quad array, N-Quads text, or a JSON-LD node array. */
+    quads: z
+      .union([
+        z.string(),
+        z.array(dkgQuadSchema),
+        z.array(z.record(z.string(), z.unknown()))
+      ])
+      .optional()
+  })
+  .passthrough()
+  .transform((entry) => ({
+    ...entry,
+    state: entry.state ?? entry.status ?? 'unknown'
+  }))
 
-/** `POST .../wm/finalize` (fixture `wm-finalize.json`). */
+/** `POST .../wm/finalize` (`10.0.27` may send numeric or string versions). */
 const finalizeSchema = z
   .object({
     assertionUri: z.string().min(1),
     merkleRoot: z.string().min(1),
     authorAddress: z.string().min(1),
-    schemeVersion: z.number(),
+    schemeVersion: z.union([z.number(), z.string()]),
     chainId: z.string(),
     kav10Address: z.string(),
     eip712Digest: z.string(),
     kaUal: z.string(),
-    assertionVersion: z.number()
+    assertionVersion: z.union([z.number(), z.string()])
   })
   .passthrough()
 
@@ -419,7 +487,12 @@ export class DkgClient {
     finalize?: boolean
     alsoShareSwm?: boolean
   }): Promise<DkgKaState> {
-    return this.#request('POST', '/api/knowledge-assets', kaStateSchema, compact(input))
+    return this.#request(
+      'POST',
+      '/api/knowledge-assets',
+      kaStateSchema,
+      compact({ ...input, quads: serializeWritableQuads(input.quads) })
+    )
   }
 
   async getKnowledgeAsset(name: string, contextGraphId: string): Promise<DkgKaState> {
@@ -454,7 +527,7 @@ export class DkgClient {
       'POST',
       `/api/knowledge-assets/${encodeURIComponent(name)}/wm/write`,
       recordSchema,
-      compact(input)
+      compact({ ...input, quads: serializeWritableQuads(input.quads) })
     )
   }
 

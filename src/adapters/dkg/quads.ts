@@ -458,6 +458,49 @@ function n3TermToObject(term: import('n3').Term): DkgQuad['object'] {
  * KA reads may hand back the quad array the node accepts, N-Quads text, or a
  * JSON-LD array. One parser keeps the verifier independent of transport shape.
  */
+export function parseRdfTermValue(raw: string): string {
+  if (!raw.startsWith('"')) return raw
+  try {
+    const parsed = new Parser({ format: 'N-Quads' }).parse(
+      `<https://example.invalid/s> <https://example.invalid/p> ${raw} .`
+    )
+    if (parsed.length === 1 && parsed[0]!.graph.termType === 'DefaultGraph') {
+      return parsed[0]!.object.value
+    }
+  } catch {
+    // Preserve raw value when not a valid N-Triples literal.
+  }
+  return raw
+}
+
+function normalizeDkgQuad(entry: DkgQuad): DkgQuad {
+  if (typeof entry.object === 'string') {
+    if (entry.object.startsWith('"')) {
+      try {
+        const parsed = new Parser({ format: 'N-Quads' }).parse(
+          `<https://example.invalid/s> <https://example.invalid/p> ${entry.object} .`
+        )
+        if (parsed.length === 1 && parsed[0]!.graph.termType === 'DefaultGraph') {
+          return {
+            subject: entry.subject,
+            predicate: entry.predicate,
+            object: n3TermToObject(parsed[0]!.object)
+          }
+        }
+      } catch {
+        // Fall through and preserve raw string when not a valid N-Triples literal.
+      }
+    } else if (entry.object.startsWith('<') && entry.object.endsWith('>')) {
+      return {
+        subject: entry.subject,
+        predicate: entry.predicate,
+        object: entry.object.slice(1, -1)
+      }
+    }
+  }
+  return entry
+}
+
 export function parseQuadPayload(payload: unknown): DkgQuad[] {
   if (payload === undefined || payload === null) return []
   if (typeof payload === 'string') {
@@ -474,7 +517,9 @@ export function parseQuadPayload(payload: unknown): DkgQuad[] {
     }
   }
   if (Array.isArray(payload)) {
-    return payload.flatMap((entry) => (isDkgQuad(entry) ? [entry] : jsonLdQuads(entry)))
+    return payload.flatMap((entry) =>
+      isDkgQuad(entry) ? [normalizeDkgQuad(entry)] : jsonLdQuads(entry)
+    )
   }
   if (typeof payload === 'object') {
     const raw = payload as Record<string, unknown>

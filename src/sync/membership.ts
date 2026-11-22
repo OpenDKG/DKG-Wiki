@@ -39,5 +39,17 @@ export async function assertCurrentMembership(
     identity.agentDid ?? `did:dkg:agent:${identity.agentAddress}`
   )
   const members = new Set(participants.allowedAgents.map(normalizeAgentIdentity))
-  if (!members.has(self)) throw new MembershipError('NOT_A_MEMBER')
+  if (members.has(self)) return
+
+  // On DKG v10.0.27, `/participants` only lists curated allowlist entries; the CG
+  // curator or an open/public CG member reports `callerInvolved: true` in `/list`.
+  let graphs: Awaited<ReturnType<DkgClient['listContextGraphs']>>
+  try {
+    graphs = await dkg.listContextGraphs()
+  } catch {
+    throw new MembershipError('MEMBERSHIP_UNAVAILABLE')
+  }
+  const graph = graphs.find((entry) => entry.id === workspace.contextGraphId)
+  if (graph?.callerInvolved === true) return
+  throw new MembershipError('NOT_A_MEMBER')
 }

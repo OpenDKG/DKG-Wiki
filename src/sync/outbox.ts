@@ -13,6 +13,8 @@ import {
   buildRevisionParts,
   headKaName,
   pageKeyFor,
+  parseQuadPayload,
+  parseRdfTermValue,
   revisionIri,
   revisionShort,
   workspaceShortFor,
@@ -669,10 +671,10 @@ async function readKaRevisionId(
       ka = await dkg.getKnowledgeAsset(name, contextGraphId)
     }
     if (ka.revisionId) return ka.revisionId
-    const quads = Array.isArray(ka.quads) ? (ka.quads as DkgQuad[]) : []
+    const quads = parseQuadPayload(ka.quads)
     const match = quads.find((entry) => entry.predicate === `${WJD_NS}revisionId`)
     const value = match?.object
-    if (typeof value === 'string') return value
+    if (typeof value === 'string') return parseRdfTermValue(value)
     if (value && typeof value === 'object' && 'value' in value) return value.value
   } catch {
     // Fall through to the SPARQL read.
@@ -691,12 +693,17 @@ async function readKaRevisionId(
 }
 
 function firstBindingValue(result: Record<string, unknown>, key: string): string | undefined {
-  const bindings = result.bindings
-  if (!Array.isArray(bindings) || bindings.length === 0) return undefined
+  const candidates = [
+    result.bindings,
+    (result.results as Record<string, unknown> | undefined)?.bindings,
+    (result.result as Record<string, unknown> | undefined)?.bindings
+  ]
+  const bindings = candidates.find(Array.isArray)
+  if (!bindings || bindings.length === 0) return undefined
   const first = bindings[0]
   if (!first || typeof first !== 'object') return undefined
   const raw = (first as Record<string, unknown>)[key] ?? (first as Record<string, unknown>)[`?${key}`]
-  if (typeof raw === 'string') return raw
+  if (typeof raw === 'string') return parseRdfTermValue(raw)
   if (raw && typeof raw === 'object' && 'value' in raw) {
     const value = (raw as { value: unknown }).value
     return typeof value === 'string' ? value : undefined
@@ -811,8 +818,15 @@ async function processHeadPayload(
       onConflict: 'replace'
     })
   } catch (error) {
-    if (error instanceof DkgError && error.status === 404) seeded = false
-    else throw error
+    // DKG v10.0.27 answers 409 UNSEALED_PULL_FROM_BLOCKED when the KA has no seal yet.
+    if (
+      error instanceof DkgError &&
+      (error.status === 404 || error.code === 'UNSEALED_PULL_FROM_BLOCKED')
+    ) {
+      seeded = false
+    } else {
+      throw error
+    }
   }
 
   if (!seeded) {

@@ -1,5 +1,12 @@
 import type { DkgClient, DkgEvent } from '../adapters/dkg/client.js'
-import { parseRevisionIri, pageKeyFor, revisionKaName, revisionShort, WJD_NS } from '../adapters/dkg/quads.js'
+import {
+  parseRdfTermValue,
+  parseRevisionIri,
+  pageKeyFor,
+  revisionKaName,
+  revisionShort,
+  WJD_NS
+} from '../adapters/dkg/quads.js'
 import type { Store } from '../storage/store.js'
 
 /** SYNC_PROTOCOL §4.1: a scan looks back this far to absorb clock skew. */
@@ -41,7 +48,7 @@ export function advanceInboundCursor(
 
 function bindingValue(binding: Record<string, unknown>, key: string): string | undefined {
   const raw = binding[key] ?? binding[`?${key}`]
-  if (typeof raw === 'string') return raw
+  if (typeof raw === 'string') return parseRdfTermValue(raw)
   if (raw && typeof raw === 'object' && 'value' in raw) {
     const value = (raw as { value: unknown }).value
     return typeof value === 'string' ? value : undefined

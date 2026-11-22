@@ -301,8 +301,23 @@ export class WikiJsClient {
 
   /** `info.version` from the OpenAPI document at `/_api/json`. */
   async getApiVersion(): Promise<string> {
-    const document = await this.#get('/json', apiVersionSchema)
-    return document.info.version
+    try {
+      const document = await this.#get('/json', apiVersionSchema)
+      return document.info.version
+    } catch (error) {
+      // Wiki.js 3.5.0 rejects PATs on `/_api/json` (`publicAccess` is unset), while
+      // allowing unauthenticated reads of the OpenAPI document.
+      if (error instanceof WikiJsError && error.status === 403) {
+        const document = await this.#request(
+          new URL(`${this.#baseUrl}/_api/json`),
+          { method: 'GET' },
+          apiVersionSchema,
+          false
+        )
+        return document.info.version
+      }
+      throw error
+    }
   }
 
   async getPageById(pageId: string, options: { locale?: string } = {}): Promise<WikiPage> {
@@ -463,7 +478,8 @@ export class WikiJsClient {
   async #request<T extends z.ZodType>(
     url: URL,
     init: RequestInit,
-    schema: T
+    schema: T,
+    includeAuth = true
   ): Promise<z.infer<T>> {
     let response: Response
     try {
@@ -471,7 +487,7 @@ export class WikiJsClient {
         ...init,
         headers: {
           Accept: 'application/json',
-          Authorization: `Bearer ${this.#token}`,
+          ...(includeAuth ? { Authorization: `Bearer ${this.#token}` } : {}),
           ...(init.headers as Record<string, string> | undefined)
         },
         signal: AbortSignal.timeout(this.#timeoutMs)

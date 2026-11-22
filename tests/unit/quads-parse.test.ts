@@ -226,4 +226,46 @@ describe('RDF quad parser', () => {
       await dkg.close()
     }
   })
+
+  it('normalizes DKG v10.0.27 N-Triples string objects and rejects trailing graph/quads', () => {
+    const quads = parseQuadPayload([
+      {
+        subject: 'https://example.org/s',
+        predicate: 'https://example.org/title',
+        object: '"Line 1\\n\\"Quoted\\""'
+      },
+      {
+        subject: 'https://example.org/s',
+        predicate: 'https://example.org/count',
+        object: '"2"^^<http://www.w3.org/2001/XMLSchema#integer>'
+      },
+      {
+        subject: 'https://example.org/s',
+        predicate: 'https://example.org/link',
+        object: '<https://example.org/o>'
+      },
+      {
+        subject: 'https://example.org/s',
+        predicate: 'https://example.org/injected',
+        object: '"ok" <https://example.org/g>'
+      }
+    ])
+    expect(quads[0]).toEqual({
+      subject: 'https://example.org/s',
+      predicate: 'https://example.org/title',
+      object: { value: 'Line 1\n"Quoted"', datatype: 'http://www.w3.org/2001/XMLSchema#string' }
+    })
+    expect(quads[1]).toEqual({
+      subject: 'https://example.org/s',
+      predicate: 'https://example.org/count',
+      object: { value: '2', datatype: 'http://www.w3.org/2001/XMLSchema#integer' }
+    })
+    expect(quads[2]).toEqual({
+      subject: 'https://example.org/s',
+      predicate: 'https://example.org/link',
+      object: 'https://example.org/o'
+    })
+    // Trailing graph term is rejected from N-Triples literal parsing and kept raw (not parsed as a literal).
+    expect(quads[3]?.object).toBe('"ok" <https://example.org/g>')
+  })
 })

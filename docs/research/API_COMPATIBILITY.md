@@ -29,7 +29,7 @@ non-administrator service account.
 
 | Purpose | Endpoint | Status |
 | --- | --- | --- |
-| API version | `GET /_api/json` | C; OpenAPI 3.1 document, `info.version` |
+| API version | `GET /_api/json` | C; OpenAPI 3.1 document, `info.version` (returns `403` to a PAT; read unauthenticated on `3.5.0`) |
 | Read one page | `GET /_api/sites/:siteId/pages/:pageIdOrHash?withContent=true` | C; `Page` schema, no `versionId` field |
 | Search | `GET /_api/sites/:siteId/pages/search?query=…` | C; response `{ results: [...], totalHits }`, not a bare array |
 | Page history | `GET /_api/sites/:siteId/pages/:pageId/history` | C (path) |
@@ -92,13 +92,13 @@ re-reads the page, so ordering, replay, and body tampering cannot corrupt state
 
 | Purpose | Endpoint | Status |
 | --- | --- | --- |
-| Create KA + open WM draft (optionally with quads, finalize, share) | `POST /api/knowledge-assets` | C |
+| Create KA + open WM draft (optionally with quads, finalize, share) | `POST /api/knowledge-assets` | C; `quads[].object` must be a string RDF term; answers `status: "draft-open"` (no `state` field) |
 | KA state | `GET /api/knowledge-assets/:name` | C |
 | Per-layer state | `GET /api/knowledge-assets/:name/{wm,swm,vm}` | C |
-| Append quads to draft | `POST /api/knowledge-assets/:name/wm/write` | C |
-| Seal draft | `POST /api/knowledge-assets/:name/wm/finalize` | C |
+| Append quads to draft | `POST /api/knowledge-assets/:name/wm/write` | C; `quads[].object` must be a string RDF term |
+| Seal draft | `POST /api/knowledge-assets/:name/wm/finalize` | C; `schemeVersion` and `assertionVersion` may be strings (`"1"`) or numbers |
 | Discard draft | `POST /api/knowledge-assets/:name/wm/discard` | C |
-| Seed draft from SWM/VM | `POST /api/knowledge-assets/:name/wm/pull-from` | C |
+| Seed draft from SWM/VM | `POST /api/knowledge-assets/:name/wm/pull-from` | C; answers `409 UNSEALED_PULL_FROM_BLOCKED` when no v2 seal exists yet |
 | Advance SWM | `POST /api/knowledge-assets/:name/swm/share` | C |
 | Publish to VM | `POST /api/knowledge-assets/:name/vm/publish` | C (not used in MVP) |
 | Retired direct publish | `POST /api/knowledge-assets/publish` → 404 `DIRECT_PUBLISH_ROUTE_REMOVED` | C |

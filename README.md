@@ -55,13 +55,17 @@ run it.
   Mode A process with serialized polling, bounded/coalesced webhook triggers,
   content-free `/healthz`, `/readyz` and `/status`, and idempotent shutdown. Multi-stage
   `Dockerfile`, `docker-compose.yml` (bridge-only default), optional
-  `docker-compose.new-wiki.yml`, and `.env.example` are **Implemented** and validated
-  locally (`docker build` + Compose config); live container pilot deployment remains
-  **Proposed**.
+  `docker-compose.new-wiki.yml`, and `.env.example` are **Implemented** and
+  **Verified against live upstream** on a disposable single-node stack
+  (`ghcr.io/requarks/wiki:3.5.0`, `postgres:18-alpine`, `poc/dkg:10.0.27`: `doctor`,
+  `sync --dry-run`, live `serve` revision + head KA export to SWM, idempotent re-poll,
+  and graceful `SIGTERM` exit `0`); multi-node pilot delivery remains **Proposed**.
 - **Mode B backup & verify (Milestone E1/E4)**: `backup create|verify` snapshots bridge
   SQLite via `VACUUM INTO`, checksums optional Postgres/config/asset artefacts into
   `manifest.json`, and verifies digests + SQLite integrity without touching DKG.
-  **Implemented** and **tested with mocks**; full live host restore drill remains **Proposed**.
+  **Implemented**, **tested with mocks**, and smoke-verified against a live
+  `pg_dump -Fc` + container SQLite snapshot; full clean-host PostgreSQL + Wiki.js
+  restore drill remains **Proposed**.
 - **P5–P7**: Mode C rehydration, hardening and the 3-node pilot are **Proposed**.
 - **Mode A isolation**: `mode: shared` is the default and
   `inbound.mode: proposals-only` is enforced — a verified remote revision is retained
@@ -71,7 +75,7 @@ run it.
   federated-apply` is refused at startup.
 - **Pending for Mode A**: inbound proposal routing into Wiki.js suggestions is
   **Implemented** and **tested with mocks**; native `/_mcp` remains the documented
-  Pathway A. Live container smoke verification and pilot rollout remain **Proposed**.
+  Pathway A. Multi-node pilot rollout and clean-host restore drill remain **Proposed**.
 - **Live upstream evidence**: Wiki.js `3.5.0` (63/63 PoC checks) and DKG `v10.0.27`
   (zero-chain SWM findings) are **Verified against live upstream** and preserved
   unchanged in `docs/research/FEASIBILITY_REPORT.md`.

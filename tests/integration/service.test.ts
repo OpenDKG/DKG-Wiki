@@ -560,6 +560,41 @@ describe('service runtime (fake Wiki.js + DKG)', () => {
     await until(() => dkg.state.shareCalls > 0)
   })
 
+  it('admits a curator/open graph with empty allowedAgents when callerInvolved is true', async () => {
+    const directory = temporaryDirectory()
+    const siteA = 'ffffffff-ffff-4fff-8fff-ffffffffffff'
+    const wiki = await startFakeWikijs({
+      siteId: siteA,
+      pages: [page('44444444-4444-4444-8444-444444444444', 'docs/open', '# Open CG\n')]
+    })
+    const dkg = await startFakeDkg({
+      agentAddress,
+      participants: { docs: [] },
+      graphs: [{ id: 'docs', name: 'Documentation', subscribed: true, callerInvolved: true }]
+    })
+    wikis.push(wiki)
+    dkgs.push(dkg)
+    const config = configFor(
+      directory,
+      [
+        {
+          workspaceId: `urn:uuid:${siteA}`,
+          contextGraphId: 'docs',
+          namespace: '/docs',
+          wikiUrl: wiki.url,
+          dkgUrl: dkg.url,
+          siteId: siteA,
+          pollIntervalMs: 30
+        }
+      ],
+      { dryRun: false }
+    )
+    const service = await start(config)
+
+    await until(async () => (await json(`${service.url}/readyz`)).status === 200)
+    await until(() => dkg.state.shareCalls > 0)
+  })
+
   it('keeps readiness degraded across multi-workspace cycles until failed workspaces recover', async () => {
     const directory = temporaryDirectory()
     const siteA = 'bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb'

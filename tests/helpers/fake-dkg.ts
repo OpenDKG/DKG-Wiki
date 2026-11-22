@@ -115,13 +115,25 @@ async function readText(request: IncomingMessage): Promise<string> {
   return Buffer.concat(chunks).toString('utf8')
 }
 
+function literalText(object: FakeQuad['object']): string {
+  if (typeof object !== 'string') return object.value
+  if (!object.startsWith('"')) return object
+  const match = /^"((?:[^"\\]|\\.)*)"(?:@[^^\s]+|\^\^<[^>]+>)?$/.exec(object)
+  if (!match) return object
+  try {
+    return JSON.parse(`"${match[1]}"`) as string
+  } catch {
+    return object
+  }
+}
+
 function revisionIdOf(ka: FakeKa): string | undefined {
   // A layer may answer JSON-LD nodes (`@id`) rather than S-P-O quads.
   const quad = ka.quads.find(
     (entry) => typeof entry.predicate === 'string' && entry.predicate.endsWith('#revisionId')
   )
   if (!quad) return undefined
-  return typeof quad.object === 'string' ? quad.object : quad.object.value
+  return literalText(quad.object)
 }
 
 function setRevisionId(ka: FakeKa, revisionId: string): void {
@@ -201,7 +213,15 @@ export async function startFakeDkg(options: FakeDkgOptions = {}): Promise<FakeDk
       return
     }
     if (url.pathname === '/api/context-graph/list') {
-      send(response, 200, { contextGraphs: graphs })
+      const listed = options.graphs
+        ? graphs
+        : graphs.map((g) => ({
+            ...g,
+            callerInvolved: (participants[g.id] ?? []).some(
+              (address) => address.toLowerCase() === agentAddress.toLowerCase()
+            )
+          }))
+      send(response, 200, { contextGraphs: listed })
       return
     }
     const participantsMatch = url.pathname.match(/^\/api\/context-graph\/([^/]+)\/participants$/)
@@ -301,7 +321,7 @@ export async function startFakeDkg(options: FakeDkgOptions = {}): Promise<FakeDk
           const values = (suffix: string): string[] =>
             quads
               .filter((entry) => entry.predicate.endsWith(`#${suffix}`))
-              .map((entry) => (typeof entry.object === 'string' ? entry.object : entry.object.value))
+              .map((entry) => literalText(entry.object))
           const revisionId = values('revisionId')[0]
           if (revisionId === undefined) continue
           if (specific !== undefined && subject !== specific) continue

@@ -135,6 +135,78 @@ describe('DKG v10.0.27 contract', () => {
     })
   })
 
+  it('serializes object-form RDF literals into DKG v10.0.27 writable quad strings', async () => {
+    const calls = stub((request) => {
+      if (request.url.pathname === '/api/knowledge-assets') {
+        return jsonResponse(fixture('dkg-10.0.27', 'ka-create.json'), 201)
+      }
+      if (request.url.pathname.endsWith('/wm/write')) return jsonResponse({ ok: true })
+      return jsonResponse({ error: 'unexpected' }, 404)
+    })
+
+    const dkg = client()
+    const quads = [
+      {
+        subject: 'https://wikijs-dkg.opendkg.org/ns#rev/1',
+        predicate: 'https://wikijs-dkg.opendkg.org/ns#title',
+        object: { value: 'Line 1\n"Quoted"' }
+      },
+      {
+        subject: 'https://wikijs-dkg.opendkg.org/ns#rev/1',
+        predicate: 'https://wikijs-dkg.opendkg.org/ns#chunkCount',
+        object: { value: '2', datatype: 'http://www.w3.org/2001/XMLSchema#integer' }
+      },
+      {
+        subject: 'https://wikijs-dkg.opendkg.org/ns#rev/1',
+        predicate: 'http://www.w3.org/1999/02/22-rdf-syntax-ns#type',
+        object: 'https://wikijs-dkg.opendkg.org/ns#PageRevision'
+      }
+    ]
+    await dkg.createKnowledgeAsset({ contextGraphId: 'docs', name: 'wj-rev-1', quads })
+    await dkg.writeWm('wj-rev-1', { contextGraphId: 'docs', quads })
+
+    const expected = [
+      {
+        subject: 'https://wikijs-dkg.opendkg.org/ns#rev/1',
+        predicate: 'https://wikijs-dkg.opendkg.org/ns#title',
+        object: '"Line 1\\n\\"Quoted\\""'
+      },
+      {
+        subject: 'https://wikijs-dkg.opendkg.org/ns#rev/1',
+        predicate: 'https://wikijs-dkg.opendkg.org/ns#chunkCount',
+        object: '"2"^^<http://www.w3.org/2001/XMLSchema#integer>'
+      },
+      {
+        subject: 'https://wikijs-dkg.opendkg.org/ns#rev/1',
+        predicate: 'http://www.w3.org/1999/02/22-rdf-syntax-ns#type',
+        object: 'https://wikijs-dkg.opendkg.org/ns#PageRevision'
+      }
+    ]
+    expect(calls[0]!.body).toMatchObject({ quads: expected })
+    expect(calls[1]!.body).toMatchObject({ quads: expected })
+  })
+
+  it('accepts DKG v10.0.27 create status-only and string assertionVersion responses', async () => {
+    stub((request) => {
+      if (request.url.pathname === '/api/knowledge-assets') {
+        return jsonResponse({ name: 'wj-rev-1', status: 'draft-open', written: 1 }, 201)
+      }
+      if (request.url.pathname.endsWith('/wm/finalize')) {
+        return jsonResponse({
+          ...(fixture('dkg-10.0.27', 'wm-finalize.json') as Record<string, unknown>),
+          assertionVersion: '1'
+        })
+      }
+      return jsonResponse({ error: 'unexpected' }, 404)
+    })
+
+    const dkg = client()
+    const created = await dkg.createKnowledgeAsset({ contextGraphId: 'docs', name: 'wj-rev-1' })
+    expect(created.state).toBe('draft-open')
+    const finalized = await dkg.finalizeWm('wj-rev-1', { contextGraphId: 'docs' })
+    expect(finalized.assertionVersion).toBe('1')
+  })
+
   it('reads KA state and per-layer quads with typed schemas', async () => {
     stub((request) => {
       if (request.url.pathname === '/api/knowledge-assets/wj-rev-1') {
