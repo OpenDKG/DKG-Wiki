@@ -75,6 +75,7 @@ function writeConfig(
     path,
     JSON.stringify({
       dataDir: join(data, 'store'),
+      dryRun: false,
       mode: 'shared',
       inbound: { mode: 'proposals-only', automaticPublishing: false },
       ...overrides,
@@ -105,6 +106,7 @@ function writeTwoWorkspaceConfig(
     path,
     JSON.stringify({
       dataDir: join(data, 'store'),
+      dryRun: false,
       mode: 'shared',
       inbound: { mode: 'proposals-only', automaticPublishing: false },
       ...overrides,

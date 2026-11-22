@@ -61,6 +61,7 @@ function writeConfig(
     path,
     JSON.stringify({
       dataDir: join(directory, 'data'),
+      dryRun: false,
       ...extra,
       workspaces: [
         {

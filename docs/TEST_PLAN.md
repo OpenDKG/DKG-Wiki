@@ -38,6 +38,8 @@ federated`.
 | Delivery states | `local-shared` set only on confirmed `swmShared: true`; `peer-delivered` requires ACK/pull; status output keeps them separate; empty `recovery.peers` reports `not-configured`, not failure |
 | State machine | Legal transitions only; `awaiting_recovery` never emits a share; `proposed` never becomes `accepted` without a citing merge (Mode C) |
 | Peer messages | inventory digest detects truncation; duplicate `messageId` is a no-op; ACK dedupe |
+| Config credentials | `tokenEnv`/`webhookTokenEnv`/`dkg.tokenEnv` resolve per workspace; missing, empty, malformed and literal-plus-reference refs fail before HTTP; errors name the variable, not the value; literal legacy configs still load |
+| Safe planning | `dryRun` defaults true; `config.dryRun || args.dryRun`; a flag never enables live; planning writes no DKG share, outbox drain, chat, head repair, Wiki.js apply or suggestion, while local scan/diff cursors remain permitted |
 
 ## 3. Contract fixtures
 
@@ -147,6 +149,20 @@ shapes**, never copied Wiki.js source or prompts.
 40. **Corrupt backup** — a tampered dump fails its checksum and the drill aborts with
     the artefact name; it does not restore partially.
 
+### 4.5 Service prerequisites — safe planning and credential references
+
+41. **Default planning** — with no `dryRun` key and no `--dry-run`, a full `sync`
+    through a workspace holding a pending outbox row, configured chat peers and a
+    verified inbound revision writes nothing upstream: no share, outbox drain, chat,
+    head repair, page apply or suggestion. Local workspace/scan/diff rows may change.
+42. **Flag cannot increase authority** — `dryRun: false` plus `--dry-run` still plans;
+    only `dryRun: false` with no planning flag performs the live path.
+43. **Credential references** — `init` with `--token-env`/`--dkg-token-env` and the
+    environment set writes references only and reloads with those variables. A legacy
+    literal `--token`/`--dkg-token` is used for the one-time check but not persisted.
+    Missing, empty, malformed or ambiguous references fail before HTTP, and neither
+    output nor errors contain the sentinel value. Webhook references stay optional.
+
 ## 5. Fake upstream contract
 
 The fake Wiki.js is a Fastify app implementing only the routes in
@@ -212,7 +228,8 @@ Pass criterion: 8/8 steps, with the wall-clock RTO recorded.
   normalised deterministically), 10 MiB inputs.
 - Fuzz the JCS canonicalizer with key-order permutations and lone surrogates.
 - Config fuzz: non-loopback DKG URL, short tokens, missing site id, empty namespace
-  list, `manage:*` token, `use:mcp` on the bridge, shared + apply.
+  list, `manage:*` token, `use:mcp` on the bridge, shared + apply, malformed
+  environment references, and literal-plus-reference ambiguity.
 - Assert that coordination manifests contain no `wjd:body`-like content, and that
   any body-bearing chat message is chunked (≤64 KiB), E2E encrypted and audited
   (`FEASIBILITY_REPORT.md` §3.1).
@@ -277,3 +294,5 @@ so references in issues do not shift.
 | S10 | A Mode B backup contains no DKG credential and is never written to the graph or chat. | Request-body scan during backup drill |
 | S11 | Proposal text that contains prompt-injection instructions is stored and displayed as data, and does not alter tool descriptions or server behaviour. | Golden corpus with injection strings; assert unchanged descriptions |
 | S12 | A restore whose bridge state disagrees with the wiki stops and reports rather than exporting compensating revisions. | Mode B drill step 7 variant with a stale `revisions` row |
+| S13 | Planning is the default and cannot be weakened by a flag; with default config a pending outbox, chat peer, head repair or verified inbound revision produces no upstream write, only local bookkeeping. | Integration test 41–42; fake route assertions |
+| S14 | `init` and config loading never write or echo a resolved credential; references are env names, validated before HTTP, and literal-plus-reference is refused. | Unit config tests; init output/file sentinel scan |

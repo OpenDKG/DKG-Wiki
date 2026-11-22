@@ -2,6 +2,7 @@ import { chmodSync, existsSync, mkdirSync, writeFileSync } from 'node:fs'
 import { dirname } from 'node:path'
 import { randomUUID } from 'node:crypto'
 import {
+  CREDENTIAL_ENV_NAME_PATTERN,
   isForbiddenWikiJsScope,
   loadConfig,
   parseConfig,
@@ -23,9 +24,12 @@ export interface InitArgs {
   workspaceId: string | undefined
   wikijsUrl: string
   siteId: string
-  token: string
+  token: string | undefined
+  tokenEnv: string | undefined
   dkgUrl: string
-  dkgToken: string
+  dkgToken: string | undefined
+  dkgTokenEnv: string | undefined
+  webhookTokenEnv: string | undefined
   contextGraphId: string
   createContextGraphName: string | undefined
   namespaces: string[]
@@ -53,6 +57,25 @@ export async function runInit(args: InitArgs, io: CliIo): Promise<number> {
 
   // Validate every input, including the DKG loopback rule, before the first HTTP
   // request: a dkgToken must never leave the host without --allow-remote.
+  const tokenEnv = credentialEnvName(
+    '--token-env',
+    args.tokenEnv ?? process.env.WIKIJS_TOKEN_ENV ?? 'WIKIJS_TOKEN'
+  )
+  const dkgTokenEnv = credentialEnvName(
+    '--dkg-token-env',
+    args.dkgTokenEnv ?? process.env.DKG_TOKEN_ENV ?? 'DKG_TOKEN'
+  )
+  const webhookTokenEnv =
+    args.webhookTokenEnv === undefined && process.env.WIKIJS_WEBHOOK_TOKEN_ENV === undefined
+      ? undefined
+      : credentialEnvName(
+          '--webhook-token-env',
+          args.webhookTokenEnv ?? process.env.WIKIJS_WEBHOOK_TOKEN_ENV!
+        )
+  // Literals are accepted for this one-time check but are never written. A named
+  // reference is resolved from the environment when no literal was supplied.
+  const token = args.token ?? credentialFromEnv('Wiki.js token', tokenEnv, '--token')
+  const dkgToken = args.dkgToken ?? credentialFromEnv('DKG token', dkgTokenEnv, '--dkg-token')
   const workspaceId = args.workspaceId ?? `urn:uuid:${randomUUID()}`
   const config: Config = parseConfig({
     dataDir: args.dataDir,
@@ -69,9 +92,9 @@ export async function runInit(args: InitArgs, io: CliIo): Promise<number> {
         wikijs: {
           baseUrl: args.wikijsUrl,
           siteId: args.siteId,
-          token: args.token
+          token
         },
-        dkg: { baseUrl: args.dkgUrl, token: args.dkgToken }
+        dkg: { baseUrl: args.dkgUrl, token: dkgToken }
       }
     ]
   })
@@ -140,7 +163,12 @@ export async function runInit(args: InitArgs, io: CliIo): Promise<number> {
 
   const configDirectory = dirname(args.configPath)
   if (configDirectory !== '.') mkdirSync(configDirectory, { recursive: true })
-  writeFileSync(args.configPath, `${JSON.stringify(config, null, 2)}\n`, { mode: 0o600 })
+  const persisted = persistedConfig(config, {
+    tokenEnv,
+    dkgTokenEnv,
+    ...(webhookTokenEnv === undefined ? {} : { webhookTokenEnv })
+  })
+  writeFileSync(args.configPath, `${JSON.stringify(persisted, null, 2)}\n`, { mode: 0o600 })
   chmodSync(args.configPath, 0o600)
 
   ensureDataDir(config.dataDir)
@@ -170,7 +198,13 @@ export async function runInit(args: InitArgs, io: CliIo): Promise<number> {
           workspace: summarize(config.workspaces[0]!),
           member,
           mode: config.mode,
-          inboundMode: config.inbound.mode
+          inboundMode: config.inbound.mode,
+          credentialEnv: {
+            wikijsToken: tokenEnv,
+            dkgToken: dkgTokenEnv,
+            ...(webhookTokenEnv === undefined ? {} : { wikijsWebhookToken: webhookTokenEnv })
+          },
+          literalTokenUsed: args.token !== undefined || args.dkgToken !== undefined
         },
         null,
         2
@@ -183,8 +217,57 @@ export async function runInit(args: InitArgs, io: CliIo): Promise<number> {
     io.out(`member: ${member ? 'yes' : 'no - ask the curator to approve the join before syncing'}`)
     io.out('private-by-default: pages with an unknown privacy signal are never exported')
     io.out(`mode: ${config.mode} (inbound ${config.inbound.mode}; automatic publishing off)`)
+    io.out('credentials: environment references only; no token values were written')
+    io.out(
+      `  set ${tokenEnv} (Wiki.js) and ${dkgTokenEnv} (DKG) before doctor, sync or mcp`
+    )
+    if (webhookTokenEnv !== undefined) {
+      io.out(`  set ${webhookTokenEnv} for webhook authentication`)
+    }
+    if (args.token !== undefined || args.dkgToken !== undefined) {
+      io.out('  literal --token/--dkg-token were used for this check only and were not written')
+    }
   }
   return 0
+}
+
+function credentialEnvName(flag: string, name: string): string {
+  if (!CREDENTIAL_ENV_NAME_PATTERN.test(name)) {
+    throw new Error(`${flag} must be an explicit environment variable name`)
+  }
+  return name
+}
+
+function credentialFromEnv(label: string, name: string, flag: string): string {
+  const value = process.env[name]
+  if (value === undefined || value === '') {
+    throw new Error(`${label} required: set ${name} or pass ${flag} for a one-time check`)
+  }
+  return value
+}
+
+function persistedConfig(
+  config: Config,
+  refs: { tokenEnv: string; dkgTokenEnv: string; webhookTokenEnv?: string }
+): Record<string, unknown> {
+  return {
+    ...config,
+    workspaces: config.workspaces.map((workspace) => {
+      const { token: _token, webhookToken: _webhookToken, ...wikijs } = workspace.wikijs
+      const { token: _dkgToken, ...dkg } = workspace.dkg
+      return {
+        ...workspace,
+        wikijs: {
+          ...wikijs,
+          tokenEnv: refs.tokenEnv,
+          ...(refs.webhookTokenEnv === undefined
+            ? {}
+            : { webhookTokenEnv: refs.webhookTokenEnv })
+        },
+        dkg: { ...dkg, tokenEnv: refs.dkgTokenEnv }
+      }
+    })
+  }
 }
 
 function summarize(workspace: Config['workspaces'][number]): Record<string, unknown> {

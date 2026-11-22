@@ -31,11 +31,11 @@
       "wikijs": {
         "baseUrl": "https://wiki.example.org",
         "siteId": "0f8fad5b-d9cb-469f-a165-70867728950e",
-        "token": "replace-with-a-wikijs-personal-access-token"
+        "tokenEnv": "WIKIJS_TOKEN"
       },
       "dkg": {
         "baseUrl": "http://127.0.0.1:9200",
-        "token": "replace-with-the-dkg-node-token",
+        "tokenEnv": "DKG_TOKEN",
         "shareToSwm": true
       }
     }

@@ -25,6 +25,13 @@ export function isForbiddenWikiJsScope(scope: string): boolean {
 
 const loopbackHosts = new Set(['127.0.0.1', 'localhost', '::1', '[::1]'])
 
+/** Credential references are env-var names, never interpolated or read from files. */
+export const CREDENTIAL_ENV_NAME_PATTERN = /^[A-Za-z_][A-Za-z0-9_]*$/
+
+const credentialEnvName = z
+  .string()
+  .regex(CREDENTIAL_ENV_NAME_PATTERN, 'must be an environment variable name')
+
 export const URN_UUID_PATTERN =
   /^urn:uuid:[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i
 
@@ -109,113 +116,242 @@ export const workspaceConfigSchema = z.object({
   dkg: dkgConfigSchema
 })
 
-export const configSchema = z
-  .object({
-    dataDir: z.string().min(1).default('./data'),
-    /** Deployment shape: Mode A `shared`, Mode B `protected`, Mode C `federated`. */
-    mode: z.enum(BRIDGE_MODES).default('shared'),
-    /**
-     * Inbound policy. Mode A/B retain verified remote revisions for review and never
-     * write to Wiki.js; only Mode C may apply them (ADR-0011).
-     */
-    inbound: z
-      .object({
-        mode: z.enum(INBOUND_MODES).default('proposals-only'),
-        automaticPublishing: z.literal(false).default(false)
-      })
-      .default({ mode: 'proposals-only', automaticPublishing: false }),
-    /** Serialized RDF literal budget; 48 KiB keeps room under the 60,000-byte ceiling. */
-    chunkBudgetBytes: z.number().int().min(1_024).max(60_000).default(48 * 1024),
-    maxKaBytes: z.number().int().min(65_536).default(3 * 1024 * 1024),
-    /** Per-scan page cap; a stopped scan resumes from the persisted cursor. */
-    maxScanPages: z.number().int().min(1).default(5_000),
-    /** Outbox depth cap; above it captures are skipped and the poller takes over. */
-    maxOutboxDepth: z.number().int().min(1).default(5_000),
-    /** DKG share is the slowest step; the global drain concurrency cap. */
-    outboxConcurrency: z.number().int().min(1).max(16).default(4),
-    recovery: recoveryConfigSchema.default({ peers: [] }),
-    private: privateConfigSchema,
-    proposals: proposalsConfigSchema,
-    write: writeConfigSchema,
-    /** Off by default: a DKG node on a network interface is an operator decision. */
-    allowRemote: z.boolean().default(false),
-    /** When true (the default), `sync` only plans and never writes to DKG. */
-    dryRun: z.boolean().default(true),
-    workspaces: z.array(workspaceConfigSchema).min(1)
-  })
-  .superRefine((config, ctx) => {
-    const workspaceIds = new Set<string>()
-    const siteGraphs = new Set<string>()
-    const prefixes = new Set<string>()
+const configFields = {
+  dataDir: z.string().min(1).default('./data'),
+  /** Deployment shape: Mode A `shared`, Mode B `protected`, Mode C `federated`. */
+  mode: z.enum(BRIDGE_MODES).default('shared'),
+  /**
+   * Inbound policy. Mode A/B retain verified remote revisions for review and never
+   * write to Wiki.js; only Mode C may apply them (ADR-0011).
+   */
+  inbound: z
+    .object({
+      mode: z.enum(INBOUND_MODES).default('proposals-only'),
+      automaticPublishing: z.literal(false).default(false)
+    })
+    .default({ mode: 'proposals-only', automaticPublishing: false }),
+  /** Serialized RDF literal budget; 48 KiB keeps room under the 60,000-byte ceiling. */
+  chunkBudgetBytes: z.number().int().min(1_024).max(60_000).default(48 * 1024),
+  maxKaBytes: z.number().int().min(65_536).default(3 * 1024 * 1024),
+  /** Per-scan page cap; a stopped scan resumes from the persisted cursor. */
+  maxScanPages: z.number().int().min(1).default(5_000),
+  /** Outbox depth cap; above it captures are skipped and the poller takes over. */
+  maxOutboxDepth: z.number().int().min(1).default(5_000),
+  /** DKG share is the slowest step; the global drain concurrency cap. */
+  outboxConcurrency: z.number().int().min(1).max(16).default(4),
+  recovery: recoveryConfigSchema.default({ peers: [] }),
+  private: privateConfigSchema,
+  proposals: proposalsConfigSchema,
+  write: writeConfigSchema,
+  /** Off by default: a DKG node on a network interface is an operator decision. */
+  allowRemote: z.boolean().default(false),
+  /** When true (the default), `sync` only plans and never writes to DKG. */
+  dryRun: z.boolean().default(true)
+}
 
-    if (
-      config.inbound.mode === 'federated-apply' &&
-      !isFederatedApplyAllowed(config.mode, config.inbound.mode)
-    ) {
+interface ConfigValidationInput {
+  mode: (typeof BRIDGE_MODES)[number]
+  inbound: { mode: (typeof INBOUND_MODES)[number] }
+  workspaces: Array<{
+    workspaceId: string
+    contextGraphId: string
+    namespaces: string[]
+    wikijs: { siteId: string; scopes?: string[] | undefined }
+  }>
+}
+
+function validateConfig(config: ConfigValidationInput, ctx: z.RefinementCtx): void {
+  const workspaceIds = new Set<string>()
+  const siteGraphs = new Set<string>()
+  const prefixes = new Set<string>()
+
+  if (
+    config.inbound.mode === 'federated-apply' &&
+    !isFederatedApplyAllowed(config.mode, config.inbound.mode)
+  ) {
+    ctx.addIssue({
+      code: 'custom',
+      path: ['inbound', 'mode'],
+      message: `federated-apply requires mode "federated", not "${config.mode}"`
+    })
+  }
+
+  for (const [index, workspace] of config.workspaces.entries()) {
+    const at = ['workspaces', index] as const
+
+    if (workspaceIds.has(workspace.workspaceId)) {
+      ctx.addIssue({ code: 'custom', path: [...at, 'workspaceId'], message: 'duplicate workspaceId' })
+    }
+    workspaceIds.add(workspace.workspaceId)
+
+    const siteGraph = `${workspace.wikijs.siteId}\u0000${workspace.contextGraphId}`
+    if (siteGraphs.has(siteGraph)) {
       ctx.addIssue({
         code: 'custom',
-        path: ['inbound', 'mode'],
-        message: `federated-apply requires mode "federated", not "${config.mode}"`
+        path: [...at, 'contextGraphId'],
+        message: 'duplicate (siteId, contextGraphId) mapping'
       })
     }
+    siteGraphs.add(siteGraph)
 
-    for (const [index, workspace] of config.workspaces.entries()) {
-      const at = ['workspaces', index] as const
-
-      if (workspaceIds.has(workspace.workspaceId)) {
-        ctx.addIssue({ code: 'custom', path: [...at, 'workspaceId'], message: 'duplicate workspaceId' })
-      }
-      workspaceIds.add(workspace.workspaceId)
-
-      const siteGraph = `${workspace.wikijs.siteId}\u0000${workspace.contextGraphId}`
-      if (siteGraphs.has(siteGraph)) {
+    for (const scope of workspace.wikijs.scopes ?? []) {
+      if (isForbiddenWikiJsScope(scope)) {
         ctx.addIssue({
           code: 'custom',
-          path: [...at, 'contextGraphId'],
-          message: 'duplicate (siteId, contextGraphId) mapping'
+          path: [...at, 'wikijs', 'scopes'],
+          message: `refusing forbidden scope ${scope}`
         })
       }
-      siteGraphs.add(siteGraph)
-
-      for (const scope of workspace.wikijs.scopes ?? []) {
-        if (isForbiddenWikiJsScope(scope)) {
-          ctx.addIssue({
-            code: 'custom',
-            path: [...at, 'wikijs', 'scopes'],
-            message: `refusing forbidden scope ${scope}`
-          })
-        }
-      }
-
-      for (const prefix of workspace.namespaces) {
-        const normalized = normalizePath(prefix)
-        if (prefixes.has(normalized)) {
-          ctx.addIssue({
-            code: 'custom',
-            path: [...at, 'namespaces'],
-            message: `duplicate namespace prefix ${normalized}`
-          })
-        }
-        prefixes.add(normalized)
-      }
     }
+
+    for (const prefix of workspace.namespaces) {
+      const normalized = normalizePath(prefix)
+      if (prefixes.has(normalized)) {
+        ctx.addIssue({
+          code: 'custom',
+          path: [...at, 'namespaces'],
+          message: `duplicate namespace prefix ${normalized}`
+        })
+      }
+      prefixes.add(normalized)
+    }
+  }
+}
+
+export const configSchema = z
+  .object({
+    ...configFields,
+    workspaces: z.array(workspaceConfigSchema).min(1)
   })
+  .superRefine(validateConfig)
 
 export type Config = z.infer<typeof configSchema>
 export type WorkspaceConfig = z.infer<typeof workspaceConfigSchema>
+
+/**
+ * A file may name a credential's environment variable instead of embedding the
+ * value. Exactly one form is accepted per credential; the resolved runtime Config
+ * keeps the existing literal fields so clients do not change.
+ */
+const wikijsConfigInputSchema = wikijsConfigSchema
+  .extend({
+    token: z.string().min(20).optional(),
+    tokenEnv: credentialEnvName.optional(),
+    webhookTokenEnv: credentialEnvName.optional()
+  })
+  .superRefine((wikijs, ctx) => {
+    if ((wikijs.token === undefined) === (wikijs.tokenEnv === undefined)) {
+      ctx.addIssue({
+        code: 'custom',
+        path: ['token'],
+        message: 'set exactly one of token or tokenEnv'
+      })
+    }
+    if (wikijs.webhookToken !== undefined && wikijs.webhookTokenEnv !== undefined) {
+      ctx.addIssue({
+        code: 'custom',
+        path: ['webhookToken'],
+        message: 'set at most one of webhookToken or webhookTokenEnv'
+      })
+    }
+  })
+
+const dkgConfigInputSchema = dkgConfigSchema
+  .extend({
+    token: z.string().min(1).optional(),
+    tokenEnv: credentialEnvName.optional()
+  })
+  .superRefine((dkg, ctx) => {
+    if ((dkg.token === undefined) === (dkg.tokenEnv === undefined)) {
+      ctx.addIssue({
+        code: 'custom',
+        path: ['token'],
+        message: 'set exactly one of token or tokenEnv'
+      })
+    }
+  })
+
+const workspaceConfigInputSchema = workspaceConfigSchema.extend({
+  wikijs: wikijsConfigInputSchema,
+  dkg: dkgConfigInputSchema
+})
+
+const configInputSchema = z
+  .object({
+    ...configFields,
+    workspaces: z.array(workspaceConfigInputSchema).min(1)
+  })
+  .superRefine(validateConfig)
+
+function configurationError(error: z.ZodError): Error {
+  const details = error.issues
+    .map((issue) => `${issue.path.join('.') || '(root)'}: ${issue.message}`)
+    .join('; ')
+  return new Error(`Invalid configuration: ${details}`)
+}
+
+/** Errors name the variable and path, never its value. */
+function credentialValue(path: string, ref: string, env: NodeJS.ProcessEnv): string {
+  const value = env[ref]
+  if (value === undefined || value === '') {
+    throw new Error(
+      `Invalid configuration: ${path}: environment variable ${ref} is not set or empty`
+    )
+  }
+  return value
+}
 
 /**
  * Parse an already-read configuration object; errors list paths, never values.
  * `DKG_ALLOW_REMOTE=1` is the environment opt-out for loopback-only DKG access.
  */
 export function parseConfig(raw: unknown, env: NodeJS.ProcessEnv = process.env): Config {
-  const parsed = configSchema.safeParse(raw)
-  if (!parsed.success) {
-    const details = parsed.error.issues
-      .map((issue) => `${issue.path.join('.') || '(root)'}: ${issue.message}`)
-      .join('; ')
-    throw new Error(`Invalid configuration: ${details}`)
+  const input = configInputSchema.safeParse(raw)
+  if (!input.success) throw configurationError(input.error)
+
+  const resolved = {
+    ...input.data,
+    workspaces: input.data.workspaces.map((workspace, index) => {
+      const {
+        token,
+        tokenEnv,
+        webhookToken,
+        webhookTokenEnv,
+        ...wikijsRest
+      } = workspace.wikijs
+      const { token: dkgToken, tokenEnv: dkgTokenEnv, ...dkgRest } = workspace.dkg
+
+      const resolvedWebhook =
+        webhookToken ??
+        (webhookTokenEnv === undefined
+          ? undefined
+          : credentialValue(
+              `workspaces.${index}.wikijs.webhookTokenEnv`,
+              webhookTokenEnv,
+              env
+            ))
+
+      return {
+        ...workspace,
+        wikijs: {
+          ...wikijsRest,
+          token:
+            token ??
+            credentialValue(`workspaces.${index}.wikijs.tokenEnv`, tokenEnv!, env),
+          ...(resolvedWebhook === undefined ? {} : { webhookToken: resolvedWebhook })
+        },
+        dkg: {
+          ...dkgRest,
+          token:
+            dkgToken ??
+            credentialValue(`workspaces.${index}.dkg.tokenEnv`, dkgTokenEnv!, env)
+        }
+      }
+    })
   }
+
+  const parsed = configSchema.safeParse(resolved)
+  if (!parsed.success) throw configurationError(parsed.error)
 
   const allowRemote = parsed.data.allowRemote || env.DKG_ALLOW_REMOTE === '1'
   const config: Config = { ...parsed.data, allowRemote }
@@ -281,11 +417,16 @@ export function loadConfigFromEnv(env: NodeJS.ProcessEnv = process.env): Config 
             baseUrl: env.WIKIJS_BASE_URL,
             siteId: env.WIKIJS_SITE_ID,
             token: env.WIKIJS_TOKEN,
-            ...(env.WIKIJS_WEBHOOK_TOKEN ? { webhookToken: env.WIKIJS_WEBHOOK_TOKEN } : {})
+            ...(env.WIKIJS_TOKEN_ENV ? { tokenEnv: env.WIKIJS_TOKEN_ENV } : {}),
+            ...(env.WIKIJS_WEBHOOK_TOKEN ? { webhookToken: env.WIKIJS_WEBHOOK_TOKEN } : {}),
+            ...(env.WIKIJS_WEBHOOK_TOKEN_ENV
+              ? { webhookTokenEnv: env.WIKIJS_WEBHOOK_TOKEN_ENV }
+              : {})
           },
           dkg: {
             ...(env.DKG_BASE_URL ? { baseUrl: env.DKG_BASE_URL } : {}),
             token: env.DKG_TOKEN,
+            ...(env.DKG_TOKEN_ENV ? { tokenEnv: env.DKG_TOKEN_ENV } : {}),
             ...(env.DKG_SHARE_TO_SWM ? { shareToSwm: env.DKG_SHARE_TO_SWM !== '0' } : {})
           }
         }

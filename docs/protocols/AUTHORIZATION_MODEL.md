@@ -45,8 +45,12 @@ Rules enforced by configuration validation:
   identity.
 - The bridge token belongs to a dedicated service account with page-rule limits,
   never a human administrator.
-- The token is read from `WIKIJS_TOKEN`; it is never persisted, logged (Pino
-  redaction), or returned by MCP.
+- The token is read from `WIKIJS_TOKEN` (or the variable named by `wikijs.tokenEnv`)
+  and is never persisted by `init`, logged (Pino redaction), or returned by MCP. A
+  literal `token` remains loadable for existing configurations, but a file that
+  names a reference must not also carry a literal. Missing, empty, malformed or
+  ambiguous references are refused before the first HTTP request, and the error
+  names the variable rather than its value.
 - **Ordinary agents never receive the bridge's Wiki.js or DKG credential.** Pathway
   A agents authenticate to `/_mcp` with a token or session belonging to the human
   they act for, obtained outside this system; Pathway B agents hold only a loopback
@@ -55,13 +59,19 @@ Rules enforced by configuration validation:
 ### DKG
 
 - The bridge runs as one DKG agent, a member of exactly one Context Graph per
-  configured workspace (`DKG_CONTEXT_GRAPH_ID`).
+  configured workspace (`DKG_CONTEXT_GRAPH_ID`). The node token is read from
+  `DKG_TOKEN` or the variable named by `dkg.tokenEnv`.
 - Membership determines read access to SWM content; the node encrypts shares to
   current members. There is no per-page ACL inside a graph, so **separate graphs
   are the authorization boundary** (threat model R4).
 - The bridge never calls `vm/publish` (ADR-0006), and never requests graph
   administration (join approvals, member removal, publisher roles).
 - The node is reachable on loopback only unless `DKG_ALLOW_REMOTE=1`.
+- `sync` plans unless the configuration explicitly says `dryRun: false`. Planning
+  suppresses upstream mutations (DKG share, outbox drain, chat, head repair,
+  Wiki.js apply and proposal); `--dry-run` can only add planning. Local SQLite
+  bookkeeping (workspace registration, scan and dry-run cursors) still occurs, so
+  planning is not a filesystem-read-only promise.
 
 ## 2. Namespace and privacy policy
 

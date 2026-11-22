@@ -38,7 +38,7 @@ run it.
   SQLite store and outbox, RDF quad builder with oversized-KA splitting, typed
   Wiki.js/DKG clients, webhook ingest, outbound capture, inbound verification and
   apply, echo suppression, revision DAG decisions, and body-free ACK/inventory
-  coordination over `/api/chat`. **Implemented** and **tested with mocks** (271
+  coordination over `/api/chat`. **Implemented** and **tested with mocks** (278
   tests over recorded `3.5.0` / `v10.0.27` fixtures, including the Mode A
   isolation, proposal-routing and MCP suites).
 - **Bridge MCP surface (B3/C)**: twelve loopback-only tools over stdio or
@@ -142,6 +142,34 @@ docs/protocols/  sync, recovery, authorization
 docs/adr/       14 decision records
 docs/BACKLOG.md Milestones A–G and issue plan
 ```
+
+## Configuration and credentials
+
+Start from `wikijs-dkg.config.example.json`, or let `init` write a validated
+configuration:
+
+```bash
+export WIKIJS_TOKEN=...   # Wiki.js service-account PAT
+export DKG_TOKEN=...      # local DKG node token
+node dist/cli/index.js init --wikijs-url https://wiki.example.org \
+  --site-id 0f8fad5b-d9cb-469f-a165-70867728950e \
+  --token-env WIKIJS_TOKEN --dkg-token-env DKG_TOKEN \
+  --context-graph team-wiki --namespace /docs
+```
+
+- Config files name credentials by environment variable (`tokenEnv`,
+  `webhookTokenEnv`, `dkg.tokenEnv`); the values are resolved at load time and are
+  never written by `init`, logged or returned. `--token`/`--dkg-token` are accepted
+  for a one-time `init` check only, and the written file still points at
+  `WIKIJS_TOKEN`/`DKG_TOKEN`, which must be exported on later commands.
+- Literal `token` fields remain loadable for existing deployments, but environment
+  references are the documented form. Do not mix a literal and its reference.
+- The webhook reference is optional; polling-only deployments can omit it.
+- `dryRun` defaults to `true`. Planning reports what would change and suppresses
+  upstream writes, including an existing pending outbox, chat, head repair and
+  inbound apply/proposal. It does still update local bridge metadata in SQLite
+  (workspace registration, scan and dry-run diff cursors). A live run requires
+  `dryRun: false` in the configuration; `--dry-run` can only add planning.
 
 ## Development
 

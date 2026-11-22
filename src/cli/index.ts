@@ -14,8 +14,10 @@ const USAGE = `wikijs-dkg - Wiki.js 3.x <-> OriginTrail DKG V10 bridge
 
 Usage:
   wikijs-dkg doctor [--config <path>] [--json]
-  wikijs-dkg init --wikijs-url <url> --site-id <uuid> --token <pat> \\
-      --dkg-url <url> --dkg-token <token> --context-graph <id> \\
+  wikijs-dkg init --wikijs-url <url> --site-id <uuid> \\
+      (--token <pat> | --token-env <ENV>) \\
+      --dkg-url <url> (--dkg-token <token> | --dkg-token-env <ENV>) \\
+      --context-graph <id> [--webhook-token-env <ENV>] \\
       [--mode shared|protected|federated] \\
       [--namespace <prefix>]... [--exclude <prefix>]... [--data-dir <dir>] \\
       [--workspace-id <urn:uuid>] [--allow-remote] [--force] [--json]
@@ -29,7 +31,9 @@ Usage:
 the Context Graph, and verified inbound revisions are retained as proposals instead
 of being applied. Only \`--mode federated\` (Mode C) may apply remote revisions.
 \`sync --dry-run\` plans revisions and prints deterministic quad summaries; live
-\`sync\` captures, drains the outbox and (Mode C) repairs advisory heads.
+\`sync\` captures, drains the outbox and (Mode C) repairs advisory heads. Planning is
+the configuration default (\`dryRun: true\`): only an explicit \`dryRun: false\` permits
+upstream writes, and \`--dry-run\` can only add planning, never remove it.
 \`--direction\` defaults to \`both\`: outbound capture plus an inbound scan.
 \`--repair-heads\` rebuilds advisory heads on demand in Mode A/B. VM publishing is
 never called.
@@ -63,8 +67,11 @@ export async function runCli(
         'wikijs-url': { type: 'string' },
         'site-id': { type: 'string' },
         token: { type: 'string' },
+        'token-env': { type: 'string' },
         'dkg-url': { type: 'string' },
         'dkg-token': { type: 'string' },
+        'dkg-token-env': { type: 'string' },
+        'webhook-token-env': { type: 'string' },
         'context-graph': { type: 'string' },
         'create-context-graph': { type: 'string' },
         'workspace-id': { type: 'string' },
@@ -113,9 +120,12 @@ export async function runCli(
           workspaceId: stringValue(parsed, 'workspace-id'),
           wikijsUrl: required(parsed, 'wikijs-url'),
           siteId: required(parsed, 'site-id'),
-          token: required(parsed, 'token'),
+          token: stringValue(parsed, 'token'),
+          tokenEnv: stringValue(parsed, 'token-env'),
           dkgUrl: stringValue(parsed, 'dkg-url') ?? 'http://127.0.0.1:9200',
-          dkgToken: required(parsed, 'dkg-token'),
+          dkgToken: stringValue(parsed, 'dkg-token'),
+          dkgTokenEnv: stringValue(parsed, 'dkg-token-env'),
+          webhookTokenEnv: stringValue(parsed, 'webhook-token-env'),
           contextGraphId: required(parsed, 'context-graph'),
           createContextGraphName: stringValue(parsed, 'create-context-graph'),
           namespaces: stringList(parsed, 'namespace'),

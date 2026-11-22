@@ -161,8 +161,14 @@ export async function runSync(config: Config, args: SyncArgs, io: CliIo): Promis
   }))
   const identities = new Map<string, { authorIdentity: string; nodeIdentity: string }>()
   const knownPages = collectKnownPages(config)
+  // Planning is the safe default: config.dryRun defaults true and no CLI flag can
+  // turn it into a live run. It still records local bookkeeping (workspace
+  // registration, scan cursor, dry-run diff) in SQLite; only upstream mutations
+  // (DKG shares, outbox drain, chat, head repair, Wiki.js apply/proposal) are
+  // suppressed.
+  const dryRun = config.dryRun || args.dryRun
 
-  if (args.dryRun) {
+  if (dryRun) {
     const plans: WorkspacePlan[] = []
     for (const workspace of config.workspaces) {
       plans.push(await planWorkspace(workspace, config, policies, identities, knownPages, args.direction))

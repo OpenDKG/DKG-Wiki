@@ -57,6 +57,7 @@ function writeConfig(directory: string, wikiUrl: string, dkgUrl: string): string
     path,
     JSON.stringify({
       dataDir: join(directory, 'data'),
+      dryRun: false,
       mode: 'federated',
       inbound: { mode: 'federated-apply', automaticPublishing: false },
       workspaces: [

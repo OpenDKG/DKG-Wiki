@@ -8,11 +8,16 @@ import { workspaceStoreFilename } from '../../src/cli/paths.js'
 import { runCli } from '../../src/cli/index.js'
 import { startFakeWikijs, type FakePage, type FakeServer } from '../helpers/fake-wikijs.js'
 import { startFakeDkg, type FakeDkgServer } from '../helpers/fake-dkg.js'
+import { foreignAuthor, seedRevision } from '../helpers/revisions.js'
 
 const siteId = '0f8fad5b-d9cb-469f-a165-70867728950e'
 const workspaceId = 'urn:uuid:44444444-4444-4444-8444-444444444444'
 const token = 'x'.repeat(40)
 const bodySentinel = 'BODY_SENTINEL_DO_NOT_PRINT'
+const credentialSentinel = 'CREDENTIAL_SENTINEL_DO_NOT_PRINT_1234567890'
+const initTokenEnv = 'TEST_WIKIJS_TOKEN'
+const initDkgTokenEnv = 'TEST_DKG_TOKEN'
+const initWebhookTokenEnv = 'TEST_WIKIJS_WEBHOOK_TOKEN'
 
 const pages: FakePage[] = [
   {
@@ -65,6 +70,9 @@ afterAll(async () => {
 })
 
 afterEach(() => {
+  delete process.env[initTokenEnv]
+  delete process.env[initDkgTokenEnv]
+  delete process.env[initWebhookTokenEnv]
   for (const directory of directories.splice(0)) rmSync(directory, { recursive: true, force: true })
 })
 
@@ -91,6 +99,8 @@ function writeJsonConfig(directory: string, config: unknown): string {
 function writeConfig(directory: string): string {
   return writeJsonConfig(directory, {
     dataDir: join(directory, 'data'),
+    // Live tests opt in explicitly; planning remains the default.
+    dryRun: false,
     workspaces: [
       {
         workspaceId,
@@ -127,22 +137,45 @@ function forbiddenDkgRequests(): string[] {
     .map((request) => `${request.method} ${request.path}`)
 }
 
+function dkgMutations(server: FakeDkgServer): string[] {
+  return server.requests
+    .filter(
+      (request) =>
+        request.method !== 'GET' &&
+        !(request.method === 'POST' && request.path === '/api/query')
+    )
+    .map((request) => `${request.method} ${request.path}`)
+}
+
+function wikiMutations(server: FakeServer): string[] {
+  return server.requests
+    .filter((request) => request.method !== 'GET')
+    .map((request) => `${request.method} ${request.path}`)
+}
+
 describe('CLI integration against fake Wiki.js and DKG', () => {
   it('ships an example configuration that validates as Mode A', () => {
     const raw = JSON.parse(
       readFileSync(new URL('../../wikijs-dkg.config.example.json', import.meta.url), 'utf8')
     ) as unknown
-    const config = parseConfig(raw, {})
+    const config = parseConfig(raw, {
+      WIKIJS_TOKEN: 'x'.repeat(40),
+      DKG_TOKEN: 'dkg-token'
+    })
     expect(config.mode).toBe('shared')
     expect(config.inbound.mode).toBe('proposals-only')
     expect(config.inbound.automaticPublishing).toBe(false)
     expect(config.write).toEqual({ enabled: false, paths: [], requireApprovalRules: true })
     expect(config.proposals.routeInbound).toBe(true)
+    expect(config.dryRun).toBe(true)
   })
 
-  it('init writes an owner-only config and registers the workspace', async () => {
+  it('init writes an owner-only config with credential references and registers the workspace', async () => {
     const directory = temporaryDirectory()
     const configPath = join(directory, 'wikijs-dkg.config.json')
+    process.env[initTokenEnv] = token
+    process.env[initDkgTokenEnv] = 'dkg-token'
+    process.env[initWebhookTokenEnv] = 'webhook-token-for-init-test'
     const result = await cli([
       'init',
       '--config',
@@ -151,12 +184,14 @@ describe('CLI integration against fake Wiki.js and DKG', () => {
       wiki.url,
       '--site-id',
       siteId,
-      '--token',
-      token,
+      '--token-env',
+      initTokenEnv,
       '--dkg-url',
       dkg.url,
-      '--dkg-token',
-      'dkg-token',
+      '--dkg-token-env',
+      initDkgTokenEnv,
+      '--webhook-token-env',
+      initWebhookTokenEnv,
       '--context-graph',
       'docs',
       '--namespace',
@@ -177,19 +212,36 @@ describe('CLI integration against fake Wiki.js and DKG', () => {
       mode: string
       inboundMode: string
       workspace: { workspaceId: string; namespaces: string[] }
+      credentialEnv: { wikijsToken: string; dkgToken: string; wikijsWebhookToken: string }
     }
     expect(report).toMatchObject({
       created: true,
       mode: 'shared',
       inboundMode: 'proposals-only',
-      workspace: { workspaceId, namespaces: ['/docs'] }
+      workspace: { workspaceId, namespaces: ['/docs'] },
+      credentialEnv: {
+        wikijsToken: initTokenEnv,
+        dkgToken: initDkgTokenEnv,
+        wikijsWebhookToken: initWebhookTokenEnv
+      }
     })
     expect(result.out).not.toContain(token)
+    expect(result.out).not.toContain('webhook-token-for-init-test')
 
     expect(statSync(configPath).mode & 0o777).toBe(0o600)
-    const config = parseConfig(JSON.parse(readFileSync(configPath, 'utf8')))
+    const written = readFileSync(configPath, 'utf8')
+    expect(written).not.toContain(token)
+    expect(written).not.toContain('dkg-token')
+    expect(written).not.toContain('webhook-token-for-init-test')
+    expect(written).toContain(initTokenEnv)
+    expect(written).toContain(initWebhookTokenEnv)
+    const config = parseConfig(JSON.parse(written), process.env)
     expect(config.dataDir).toBe(join(directory, 'data'))
+    expect(config.workspaces[0]!.wikijs.token).toBe(token)
+    expect(config.workspaces[0]!.wikijs.webhookToken).toBe('webhook-token-for-init-test')
+    expect(config.workspaces[0]!.dkg.token).toBe('dkg-token')
     expect(config.workspaces[0]!.excludePaths).toEqual(['/docs/private'])
+    expect(config.dryRun).toBe(true)
 
     // --mode reaches the written configuration and validates.
     const federatedPath = join(directory, 'federated.config.json')
@@ -201,12 +253,12 @@ describe('CLI integration against fake Wiki.js and DKG', () => {
       wiki.url,
       '--site-id',
       siteId,
-      '--token',
-      token,
+      '--token-env',
+      initTokenEnv,
       '--dkg-url',
       dkg.url,
-      '--dkg-token',
-      'dkg-token',
+      '--dkg-token-env',
+      initDkgTokenEnv,
       '--context-graph',
       'docs',
       '--namespace',
@@ -220,7 +272,9 @@ describe('CLI integration against fake Wiki.js and DKG', () => {
       '--json'
     ])
     expect(federated.code).toBe(0)
-    expect(parseConfig(JSON.parse(readFileSync(federatedPath, 'utf8'))).mode).toBe('federated')
+    expect(parseConfig(JSON.parse(readFileSync(federatedPath, 'utf8')), process.env).mode).toBe(
+      'federated'
+    )
 
     const dbFile = join(directory, 'data', `${workspaceId.replace('urn:uuid:', '')}.sqlite`)
     expect(existsSync(dbFile)).toBe(true)
@@ -230,6 +284,57 @@ describe('CLI integration against fake Wiki.js and DKG', () => {
         (request) => request.method === 'GET' || (request.method === 'POST' && request.path === '/api/query')
       )
     ).toBe(true)
+  })
+
+  it('init accepts legacy literal tokens for one check but persists references only', async () => {
+    const directory = temporaryDirectory()
+    const configPath = join(directory, 'legacy.config.json')
+    const dkgSentinel = 'DKG_CREDENTIAL_SENTINEL_DO_NOT_PRINT_1234567890'
+    const result = await cli([
+      'init',
+      '--config',
+      configPath,
+      '--wikijs-url',
+      wiki.url,
+      '--site-id',
+      siteId,
+      '--token',
+      credentialSentinel,
+      '--dkg-url',
+      dkg.url,
+      '--dkg-token',
+      dkgSentinel,
+      '--context-graph',
+      'docs',
+      '--namespace',
+      '/docs',
+      '--workspace-id',
+      workspaceId,
+      '--data-dir',
+      join(directory, 'data')
+    ])
+
+    expect(result.err).toBe('')
+    expect(result.code).toBe(0)
+    expect(result.out).not.toContain(credentialSentinel)
+    expect(result.out).not.toContain(dkgSentinel)
+    expect(result.out).toContain('WIKIJS_TOKEN')
+    expect(result.out).toContain('DKG_TOKEN')
+    expect(result.out).toContain('not written')
+
+    const written = readFileSync(configPath, 'utf8')
+    expect(written).not.toContain(credentialSentinel)
+    expect(written).not.toContain(dkgSentinel)
+    const raw = JSON.parse(written) as {
+      dryRun: boolean
+      workspaces: Array<{ wikijs: { token?: string; tokenEnv?: string }; dkg: { token?: string; tokenEnv?: string } }>
+    }
+    expect(raw.dryRun).toBe(true)
+    expect(raw.workspaces[0]!.wikijs).toMatchObject({ tokenEnv: 'WIKIJS_TOKEN' })
+    expect(raw.workspaces[0]!.dkg).toMatchObject({ tokenEnv: 'DKG_TOKEN' })
+    expect(raw.workspaces[0]!.wikijs.token).toBeUndefined()
+    expect(raw.workspaces[0]!.dkg.token).toBeUndefined()
+    expect(() => parseConfig(raw, {})).toThrow(/WIKIJS_TOKEN is not set or empty/)
   })
 
   it('doctor, workspace list and sync --dry-run work end to end', async () => {
@@ -393,6 +498,138 @@ describe('CLI integration against fake Wiki.js and DKG', () => {
     ).toBe(true)
   })
 
+  it('defaults to planning and does not drain outbox, chat, heads or apply inbound', async () => {
+    const directory = temporaryDirectory()
+    const remotePageId = 'urn:uuid:77777777-7777-4777-8777-777777777777'
+    const localPageId = '99999999-9999-4999-8999-999999999999'
+    const local = await startFakeWikijs({
+      siteId,
+      pages: [fakePage({ id: localPageId, path: 'docs/remote', content: '# old\n' })],
+      permissions: ['read:pages', 'pages']
+    })
+    const localDkg = await startFakeDkg({ participants: { docs: [foreignAuthor] } })
+    try {
+      seedRevision(localDkg, {
+        pageId: remotePageId,
+        content: '# remote\n',
+        path: '/docs/remote',
+        operation: 'create'
+      })
+      const configPath = writeJsonConfig(directory, {
+        dataDir: join(directory, 'data'),
+        mode: 'federated',
+        inbound: { mode: 'federated-apply', automaticPublishing: false },
+        recovery: { peers: ['12D3KooWPeer'] },
+        workspaces: [
+          {
+            workspaceId,
+            contextGraphId: 'docs',
+            namespaces: ['/docs'],
+            wikijs: { baseUrl: local.url, siteId, token },
+            dkg: { baseUrl: localDkg.url, token: 'dkg-token' }
+          }
+        ]
+      })
+      const store = openStore({
+        dataDir: join(directory, 'data'),
+        filename: workspaceStoreFilename(workspaceId)
+      })
+      store.enqueueOutbox({
+        id: 'pending-before-plan',
+        idempotency_key: 'pending-before-plan',
+        context_graph_id: 'docs',
+        global_page_id: remotePageId,
+        kind: 'revision',
+        payload_json: '{}',
+        state: 'pending',
+        attempts: 0,
+        next_attempt_at: null,
+        recovery_job_id: null,
+        last_error: null,
+        created_at: '2026-11-22T10:00:00.000Z',
+        updated_at: '2026-11-22T10:00:00.000Z'
+      })
+      store.close()
+
+      local.requests.length = 0
+      localDkg.requests.length = 0
+      const result = await cli(['sync', '--config', configPath, '--json'])
+      expect(result.err).toBe('')
+      expect(result.code).toBe(0)
+      const report = JSON.parse(result.out) as {
+        dryRun: boolean
+        workspaces: Array<{ inbound?: { planned: number; applied: number } }>
+      }
+      expect(report.dryRun).toBe(true)
+      expect(report.workspaces[0]!.inbound!.planned).toBeGreaterThan(0)
+      expect(report.workspaces[0]!.inbound!.applied).toBe(0)
+      expect(wikiMutations(local)).toEqual([])
+      expect(dkgMutations(localDkg)).toEqual([])
+
+      const after = openStore({
+        dataDir: join(directory, 'data'),
+        filename: workspaceStoreFilename(workspaceId)
+      })
+      expect(after.countOutboxByState()).toMatchObject({ pending: 1 })
+      expect(after.countPeerAcks()).toBe(0)
+      expect(after.listProposedRevisions()).toEqual([])
+      after.close()
+    } finally {
+      await local.close()
+      await localDkg.close()
+    }
+  })
+
+  it('plans a shared-mode inbound proposal without creating a suggestion', async () => {
+    const directory = temporaryDirectory()
+    const remotePageId = 'urn:uuid:77777777-7777-4777-8777-777777777777'
+    const localPageId = '99999999-9999-4999-8999-999999999999'
+    const local = await startFakeWikijs({
+      siteId,
+      pages: [fakePage({ id: localPageId, path: 'docs/remote', content: '# old\n' })],
+      permissions: ['read:pages', 'pages']
+    })
+    const localDkg = await startFakeDkg({ participants: { docs: [foreignAuthor] } })
+    try {
+      seedRevision(localDkg, {
+        pageId: remotePageId,
+        content: '# proposed\n',
+        path: '/docs/remote',
+        operation: 'create'
+      })
+      const configPath = writeJsonConfig(directory, {
+        dataDir: join(directory, 'data'),
+        workspaces: [
+          {
+            workspaceId,
+            contextGraphId: 'docs',
+            namespaces: ['/docs'],
+            wikijs: { baseUrl: local.url, siteId, token },
+            dkg: { baseUrl: localDkg.url, token: 'dkg-token' }
+          }
+        ]
+      })
+
+      local.requests.length = 0
+      localDkg.requests.length = 0
+      const result = await cli(['sync', '--direction', 'inbound', '--config', configPath, '--json'])
+      expect(result.err).toBe('')
+      expect(result.code).toBe(0)
+      const report = JSON.parse(result.out) as {
+        dryRun: boolean
+        workspaces: Array<{ inbound?: { planned: number; proposed: number } }>
+      }
+      expect(report.dryRun).toBe(true)
+      expect(report.workspaces[0]!.inbound!.planned).toBeGreaterThan(0)
+      expect(report.workspaces[0]!.inbound!.proposed).toBe(0)
+      expect(wikiMutations(local)).toEqual([])
+      expect(dkgMutations(localDkg)).toEqual([])
+    } finally {
+      await local.close()
+      await localDkg.close()
+    }
+  })
+
   it('keeps the urn:uuid identity across a path rename', async () => {
     const directory = temporaryDirectory()
     const page = fakePage({
@@ -404,6 +641,7 @@ describe('CLI integration against fake Wiki.js and DKG', () => {
     try {
       const configPath = writeJsonConfig(directory, {
         dataDir: join(directory, 'data'),
+        dryRun: false,
         workspaces: [
           {
             workspaceId,
@@ -577,6 +815,7 @@ describe('CLI integration against fake Wiki.js and DKG', () => {
       const handbookId = 'urn:uuid:55555555-5555-4555-8555-555555555555'
       const config = (wikiUrl: string, allowCrossGraphMove: string[] = []) => ({
         dataDir: join(directory, 'data'),
+        dryRun: false,
         workspaces: [
           {
             workspaceId,
@@ -663,6 +902,7 @@ describe('CLI integration against fake Wiki.js and DKG', () => {
     try {
       const config = (wikiUrl: string) => ({
         dataDir: join(directory, 'data'),
+        dryRun: false,
         workspaces: [
           {
             workspaceId,
@@ -731,6 +971,36 @@ describe('CLI integration against fake Wiki.js and DKG', () => {
       expect(dkg.requests).toHaveLength(0)
     } finally {
       await local.close()
+    }
+  })
+
+  it('refuses ambiguous credential references before any HTTP request', async () => {
+    const directory = temporaryDirectory()
+    const local = await startFakeWikijs({ siteId, pages: [] })
+    const localDkg = await startFakeDkg()
+    try {
+      const configPath = writeJsonConfig(directory, {
+        dataDir: join(directory, 'data'),
+        dryRun: false,
+        workspaces: [
+          {
+            workspaceId,
+            contextGraphId: 'docs',
+            namespaces: ['/docs'],
+            wikijs: { baseUrl: local.url, siteId, token: credentialSentinel, tokenEnv: 'ANY_TOKEN' },
+            dkg: { baseUrl: localDkg.url, token: 'dkg-token' }
+          }
+        ]
+      })
+      const result = await cli(['sync', '--config', configPath, '--json'])
+      expect(result.code).toBe(1)
+      expect(result.err).toMatch(/exactly one of token or tokenEnv/)
+      expect(result.err).not.toContain(credentialSentinel)
+      expect(local.requests).toHaveLength(0)
+      expect(localDkg.requests).toHaveLength(0)
+    } finally {
+      await local.close()
+      await localDkg.close()
     }
   })
 

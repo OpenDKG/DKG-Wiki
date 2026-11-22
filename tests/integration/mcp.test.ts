@@ -67,6 +67,7 @@ function writeConfig(data: string, wikiUrl: string, dkgUrl: string): string {
     path,
     JSON.stringify({
       dataDir: join(data, 'store'),
+      dryRun: false,
       mode: 'shared',
       inbound: { mode: 'proposals-only', automaticPublishing: false },
       workspaces: [

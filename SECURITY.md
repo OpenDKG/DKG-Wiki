@@ -40,9 +40,18 @@ boundaries, and mitigations. Summary of what this project treats as non-negotiab
 
 ## Secrets
 
-Configuration comes from the environment (`WIKIJS_TOKEN`, `WIKIJS_WEBHOOK_TOKEN`).
-Logs redact token fields. No secret is written to SQLite, Git, DKG, or MCP output.
-`.env*` is ignored except `.env.example`.
+Credentials are supplied by the environment (`WIKIJS_TOKEN`, `WIKIJS_WEBHOOK_TOKEN`,
+`DKG_TOKEN`). A configuration may instead name the variable to read (`tokenEnv`,
+`webhookTokenEnv`, `dkg.tokenEnv`); references are validated, resolved before any
+HTTP request, and never interpolated. `init` writes references only, never resolved
+values. Literal token fields remain loadable for older configurations but are
+discouraged. Logs redact token fields. No secret is written to SQLite, Git, DKG, or
+MCP output. `.env*` is ignored except `.env.example`.
+
+`sync` plans by default (`dryRun: true`). That default suppresses every known
+upstream mutation — DKG share, outbox drain, chat, head repair, Wiki.js apply and
+proposal — while still updating local bridge metadata in SQLite. A live run requires
+an explicit `dryRun: false`; `--dry-run` can only add planning.
 
 ## Dependency policy
 

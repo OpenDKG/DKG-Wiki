@@ -62,6 +62,7 @@ function writeConfig(
     path,
     JSON.stringify({
       dataDir: join(directory, 'data'),
+      dryRun: false,
       mode: 'federated',
       inbound: { mode: 'federated-apply', automaticPublishing: false },
       recovery: { peers },
