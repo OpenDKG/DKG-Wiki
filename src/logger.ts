@@ -9,6 +9,10 @@ export const logger = pino({
       'webhookToken',
       'wikijs.token',
       'wikijs.webhookToken',
+      'dkg.token',
+      'workspaces[*].wikijs.token',
+      'workspaces[*].wikijs.webhookToken',
+      'workspaces[*].dkg.token',
       'authorization',
       'req.headers.authorization'
     ],

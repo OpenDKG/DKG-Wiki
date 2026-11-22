@@ -1,16 +1,11 @@
-import { loadConfig } from './config.js'
-import { logger } from './logger.js'
+export { configSchema, loadConfig, parseConfig } from './config/index.js'
+export { canonicalJson } from './canonical/jcs.js'
+export { chunkMarkdown } from './canonical/chunker.js'
+export { createRevisionEnvelope, computeRevisionId, computeContentHash } from './domain/revisions/envelope.js'
+export { classifyIncomingRevision, validateMergeParents } from './domain/revisions/dag.js'
+export { evaluatePageForExport, detectCrossGraphMove, matchWorkspace } from './domain/workspaces/policy.js'
+export { openStore } from './storage/store.js'
+export { WikiJsClient, WikiJsError } from './adapters/wikijs/client.js'
+export { DkgClient, DkgError, checkDkgVersion } from './adapters/dkg/client.js'
 
-const config = loadConfig()
-
-logger.info(
-  {
-    wiki: config.wikijs.baseUrl,
-    siteId: config.wikijs.siteId,
-    dkg: config.dkg.baseUrl,
-    contextGraphId: config.dkg.contextGraphId,
-    chunkBudgetBytes: config.bridge.chunkBudgetBytes,
-    dryRun: config.bridge.dryRun
-  },
-  'wikijs-dkg configured; ingest and sync workers land with the Phase 1 issues'
-)
+export const VERSION = '0.1.0'

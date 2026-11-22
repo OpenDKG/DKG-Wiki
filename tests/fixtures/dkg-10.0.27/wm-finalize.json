@@ -1,0 +1,11 @@
+{
+  "assertionUri": "did:dkg:assertion:docs:wj-rev-1a2b3c4d5e6f7788-9f3c2a1b4d5e6f70",
+  "merkleRoot": "0xabc123",
+  "authorAddress": "0xAbCdEf0123456789aBcDeF0123456789AbCdEf01",
+  "schemeVersion": 1,
+  "chainId": "20430",
+  "kav10Address": "0x0000000000000000000000000000000000000001",
+  "eip712Digest": "0xdef456",
+  "kaUal": "did:dkg:ka:docs:1",
+  "assertionVersion": 1
+}

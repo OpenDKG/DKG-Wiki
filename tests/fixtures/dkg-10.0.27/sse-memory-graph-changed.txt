@@ -1,0 +1,8 @@
+event: connected
+data: {"peerId":"12D3KooWExamplePeer"}
+
+event: memory_graph_changed
+data: {"contextGraphId":"docs","layers":["swm"],"operation":"share","timestamp":"2026-11-21T10:04:07.000Z"}
+
+: heartbeat
+

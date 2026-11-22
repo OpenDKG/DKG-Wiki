@@ -1,0 +1,12 @@
+[
+  {
+    "id": "44444444-4444-4444-8444-444444444444",
+    "action": "updated",
+    "changedFields": ["content"],
+    "reason": "",
+    "versionDate": "2026-11-21T10:04:05.000Z",
+    "path": "docs/onboarding",
+    "title": "Onboarding",
+    "author": { "id": "77777777-7777-4777-8777-777777777777", "name": "Ada" }
+  }
+]

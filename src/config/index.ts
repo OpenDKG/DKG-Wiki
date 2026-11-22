@@ -1,0 +1,215 @@
+import { readFileSync } from 'node:fs'
+import { z } from 'zod'
+
+/**
+ * Scopes a bridge token may never hold. `manage:pages` alone would allow
+ * clearing an edit lock, which the bridge must never do.
+ */
+export const FORBIDDEN_WIKIJS_SCOPES = [
+  'manage:system',
+  'manage:users',
+  'manage:pages',
+  'use:mcp'
+] as const
+
+/** Any `manage:*` scope is administrative; `use:mcp` is the wiki's own agent surface. */
+export function isForbiddenWikiJsScope(scope: string): boolean {
+  return scope.startsWith('manage:') || scope === 'use:mcp'
+}
+
+const loopbackHosts = new Set(['127.0.0.1', 'localhost', '::1', '[::1]'])
+
+export const URN_UUID_PATTERN =
+  /^urn:uuid:[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i
+
+const urnUuid = z.string().regex(URN_UUID_PATTERN, 'must be a urn:uuid value')
+
+const httpUrl = z.url().refine(
+  (raw) => {
+    const url = new URL(raw)
+    return url.protocol === 'http:' || url.protocol === 'https:'
+  },
+  { message: 'must be an http(s) url' }
+)
+
+const endpointUrl = httpUrl.refine(
+  (raw) => {
+    const url = new URL(raw)
+    return url.username === '' && url.password === ''
+  },
+  { message: 'must not embed credentials' }
+)
+
+export const wikijsConfigSchema = z.object({
+  baseUrl: endpointUrl,
+  siteId: z.uuid(),
+  /** Personal access token. Never logged; see src/logger.ts redaction. */
+  token: z.string().min(20),
+  webhookToken: z.string().min(16).optional(),
+  /** Declared token scopes, when the operator knows them. */
+  scopes: z.array(z.string().min(1)).optional()
+})
+
+export const dkgConfigSchema = z.object({
+  baseUrl: httpUrl.default('http://127.0.0.1:9200'),
+  token: z.string().min(1),
+  shareToSwm: z.boolean().default(true)
+})
+
+export const workspaceConfigSchema = z.object({
+  workspaceId: urnUuid,
+  contextGraphId: z.string().min(1),
+  /** Path prefixes this workspace may export. Empty means nothing is exported. */
+  namespaces: z.array(z.string().min(1)).default([]),
+  excludePaths: z.array(z.string().min(1)).default([]),
+  /** Moving between mapped Context Graphs is a disclosure event unless listed. */
+  allowCrossGraphMove: z.array(z.string().min(1)).default([]),
+  pollIntervalMs: z.number().int().min(5_000).default(300_000),
+  wikijs: wikijsConfigSchema,
+  dkg: dkgConfigSchema
+})
+
+export const configSchema = z
+  .object({
+    dataDir: z.string().min(1).default('./data'),
+    /** Serialized RDF literal budget; 48 KiB keeps room under the 60,000-byte ceiling. */
+    chunkBudgetBytes: z.number().int().min(1_024).max(60_000).default(48 * 1024),
+    maxKaBytes: z.number().int().min(65_536).default(3 * 1024 * 1024),
+    /** Off by default: a DKG node on a network interface is an operator decision. */
+    allowRemote: z.boolean().default(false),
+    /** P1 is read-only; scans never write to DKG even when this is false. */
+    dryRun: z.boolean().default(true),
+    workspaces: z.array(workspaceConfigSchema).min(1)
+  })
+  .superRefine((config, ctx) => {
+    const workspaceIds = new Set<string>()
+    const siteGraphs = new Set<string>()
+    const prefixes = new Set<string>()
+
+    for (const [index, workspace] of config.workspaces.entries()) {
+      const at = ['workspaces', index] as const
+
+      if (workspaceIds.has(workspace.workspaceId)) {
+        ctx.addIssue({ code: 'custom', path: [...at, 'workspaceId'], message: 'duplicate workspaceId' })
+      }
+      workspaceIds.add(workspace.workspaceId)
+
+      const siteGraph = `${workspace.wikijs.siteId}\u0000${workspace.contextGraphId}`
+      if (siteGraphs.has(siteGraph)) {
+        ctx.addIssue({
+          code: 'custom',
+          path: [...at, 'contextGraphId'],
+          message: 'duplicate (siteId, contextGraphId) mapping'
+        })
+      }
+      siteGraphs.add(siteGraph)
+
+      for (const scope of workspace.wikijs.scopes ?? []) {
+        if (isForbiddenWikiJsScope(scope)) {
+          ctx.addIssue({
+            code: 'custom',
+            path: [...at, 'wikijs', 'scopes'],
+            message: `refusing forbidden scope ${scope}`
+          })
+        }
+      }
+
+      for (const prefix of workspace.namespaces) {
+        if (prefixes.has(prefix)) {
+          ctx.addIssue({
+            code: 'custom',
+            path: [...at, 'namespaces'],
+            message: `duplicate namespace prefix ${prefix}`
+          })
+        }
+        prefixes.add(prefix)
+      }
+    }
+  })
+
+export type Config = z.infer<typeof configSchema>
+export type WorkspaceConfig = z.infer<typeof workspaceConfigSchema>
+
+/**
+ * Parse an already-read configuration object; errors list paths, never values.
+ * `DKG_ALLOW_REMOTE=1` is the environment opt-out for loopback-only DKG access.
+ */
+export function parseConfig(raw: unknown, env: NodeJS.ProcessEnv = process.env): Config {
+  const parsed = configSchema.safeParse(raw)
+  if (!parsed.success) {
+    const details = parsed.error.issues
+      .map((issue) => `${issue.path.join('.') || '(root)'}: ${issue.message}`)
+      .join('; ')
+    throw new Error(`Invalid configuration: ${details}`)
+  }
+
+  const allowRemote = parsed.data.allowRemote || env.DKG_ALLOW_REMOTE === '1'
+  const config: Config = { ...parsed.data, allowRemote }
+
+  for (const [index, workspace] of config.workspaces.entries()) {
+    if (allowRemote) continue
+    const host = new URL(workspace.dkg.baseUrl).hostname
+    if (!loopbackHosts.has(host)) {
+      throw new Error(
+        `Invalid configuration: workspaces.${index}.dkg.baseUrl: must be loopback; ` +
+          'set allowRemote: true or DKG_ALLOW_REMOTE=1 to override'
+      )
+    }
+  }
+
+  return config
+}
+
+export function configPathFromEnv(env: NodeJS.ProcessEnv = process.env): string {
+  return env.WIKIJS_DKG_CONFIG ?? 'wikijs-dkg.config.json'
+}
+
+export function loadConfig(
+  options: { configPath?: string; env?: NodeJS.ProcessEnv } = {}
+): Config {
+  const env = options.env ?? process.env
+  const path = options.configPath ?? configPathFromEnv(env)
+  let raw: unknown
+  try {
+    raw = JSON.parse(readFileSync(path, 'utf8'))
+  } catch (error) {
+    const code = (error as NodeJS.ErrnoException).code
+    throw new Error(
+      code === 'ENOENT' ? `Configuration file not found: ${path}` : `Cannot read configuration: ${path}`
+    )
+  }
+  return parseConfig(raw, env)
+}
+
+/** Single-workspace fallback for smoke runs and local one-site deployments. */
+export function loadConfigFromEnv(env: NodeJS.ProcessEnv = process.env): Config {
+  return parseConfig(
+    {
+      ...(env.BRIDGE_DATA_DIR ? { dataDir: env.BRIDGE_DATA_DIR } : {}),
+      ...(env.BRIDGE_DRY_RUN ? { dryRun: env.BRIDGE_DRY_RUN !== '0' } : {}),
+      ...(env.DKG_ALLOW_REMOTE === '1' ? { allowRemote: true } : {}),
+      workspaces: [
+        {
+          workspaceId: env.WIKIJS_WORKSPACE_ID,
+          contextGraphId: env.DKG_CONTEXT_GRAPH_ID,
+          ...(env.WIKIJS_NAMESPACES ? { namespaces: env.WIKIJS_NAMESPACES.split(',') } : {}),
+          ...(env.WIKIJS_POLL_INTERVAL_MS
+            ? { pollIntervalMs: Number(env.WIKIJS_POLL_INTERVAL_MS) }
+            : {}),
+          wikijs: {
+            baseUrl: env.WIKIJS_BASE_URL,
+            siteId: env.WIKIJS_SITE_ID,
+            token: env.WIKIJS_TOKEN,
+            ...(env.WIKIJS_WEBHOOK_TOKEN ? { webhookToken: env.WIKIJS_WEBHOOK_TOKEN } : {})
+          },
+          dkg: {
+            ...(env.DKG_BASE_URL ? { baseUrl: env.DKG_BASE_URL } : {}),
+            token: env.DKG_TOKEN,
+            ...(env.DKG_SHARE_TO_SWM ? { shareToSwm: env.DKG_SHARE_TO_SWM !== '0' } : {})
+          }
+        }
+      ]
+    },
+    env
+  )
+}

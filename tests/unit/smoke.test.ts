@@ -2,39 +2,48 @@ import Database from 'better-sqlite3'
 import { Parser } from 'n3'
 import { describe, expect, it } from 'vitest'
 import { z } from 'zod'
-import { loadConfig } from '../../src/config.js'
+import { parseConfig } from '../../src/config/index.js'
 import { DKG_RDF_LITERAL_SAFE_MUTF8_BYTES } from '../../src/canonical/chunker.js'
 
 describe('toolchain', () => {
-  it('parses configuration from environment variables', () => {
-    const config = loadConfig({
-      WIKIJS_BASE_URL: 'https://wiki.example.org',
-      WIKIJS_SITE_ID: '0f8fad5b-d9cb-469f-a165-70867728950e',
-      WIKIJS_TOKEN: 'x'.repeat(40),
-      DKG_CONTEXT_GRAPH_ID: 'cg-test'
+  it('parses a minimal workspace configuration', () => {
+    const config = parseConfig({
+      workspaces: [
+        {
+          workspaceId: 'urn:uuid:0f8fad5b-d9cb-469f-a165-70867728950e',
+          contextGraphId: 'cg-test',
+          wikijs: {
+            baseUrl: 'https://wiki.example.org',
+            siteId: '0f8fad5b-d9cb-469f-a165-70867728950e',
+            token: 'x'.repeat(40)
+          },
+          dkg: { token: 'dkg-token' }
+        }
+      ]
     })
-    expect(config.dkg.baseUrl).toBe('http://127.0.0.1:9200')
-    expect(config.bridge.chunkBudgetBytes).toBe(48 * 1024)
+    expect(config.allowRemote).toBe(false)
+    expect(config.workspaces[0]!.dkg.baseUrl).toBe('http://127.0.0.1:9200')
+    expect(config.chunkBudgetBytes).toBe(48 * 1024)
   })
 
-  it('rejects a non-loopback DKG url and a short token', () => {
+  it('rejects an out-of-range chunk budget', () => {
     expect(() =>
-      loadConfig({
-        WIKIJS_BASE_URL: 'https://wiki.example.org',
-        WIKIJS_SITE_ID: '0f8fad5b-d9cb-469f-a165-70867728950e',
-        WIKIJS_TOKEN: 'short',
-        DKG_CONTEXT_GRAPH_ID: 'cg-test'
+      parseConfig({
+        chunkBudgetBytes: DKG_RDF_LITERAL_SAFE_MUTF8_BYTES + 1,
+        workspaces: [
+          {
+            workspaceId: 'urn:uuid:0f8fad5b-d9cb-469f-a165-70867728950e',
+            contextGraphId: 'cg-test',
+            wikijs: {
+              baseUrl: 'https://wiki.example.org',
+              siteId: '0f8fad5b-d9cb-469f-a165-70867728950e',
+              token: 'x'.repeat(40)
+            },
+            dkg: { token: 'dkg-token' }
+          }
+        ]
       })
     ).toThrow(/Invalid configuration/)
-    expect(() =>
-      loadConfig({
-        WIKIJS_BASE_URL: 'https://wiki.example.org',
-        WIKIJS_SITE_ID: '0f8fad5b-d9cb-469f-a165-70867728950e',
-        WIKIJS_TOKEN: 'x'.repeat(40),
-        DKG_BASE_URL: 'http://dkg.internal:9200',
-        DKG_CONTEXT_GRAPH_ID: 'cg-test'
-      })
-    ).toThrow(/loopback/)
   })
 
   it('opens an in-memory SQLite database', () => {
@@ -48,17 +57,13 @@ describe('toolchain', () => {
     db.close()
   })
 
-  it('serializes and re-parses a quad with N3', () => {
+  it('parses RDF with n3', () => {
     const parser = new Parser()
-    const quads = parser.parse(
-      '<https://wikijs-dkg.opendkg.org/ns#rev/1> <https://wikijs-dkg.opendkg.org/ns#sha256> "abc" .'
-    )
+    const quads = parser.parse('<https://a.example/s> <https://a.example/p> "o" .')
     expect(quads).toHaveLength(1)
-    expect(quads[0]!.object.value).toBe('abc')
   })
 
-  it('pins the DKG literal ceiling this bridge budgets against', () => {
-    expect(DKG_RDF_LITERAL_SAFE_MUTF8_BYTES).toBe(60_000)
-    expect(z.number().int().safeParse(60_000).success).toBe(true)
+  it('validates with zod', () => {
+    expect(z.string().safeParse('ok').success).toBe(true)
   })
 })

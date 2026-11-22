@@ -1,0 +1,169 @@
+import { afterEach, describe, expect, it, vi } from 'vitest'
+import {
+  checkDkgVersion,
+  compareVersions,
+  DkgClient,
+  DkgError,
+  type DkgEvent
+} from '../../src/adapters/dkg/client.js'
+import { fixture, fixtureText, jsonResponse } from '../helpers/fixtures.js'
+
+const client = () => new DkgClient({ baseUrl: 'http://127.0.0.1:9200/', token: 'dkg-token' })
+
+interface Recorded {
+  url: URL
+  method: string
+  body: unknown
+}
+
+function stub(handler: (request: Recorded) => Response | Promise<Response>): Recorded[] {
+  const calls: Recorded[] = []
+  vi.stubGlobal('fetch', async (input: URL | string, init: RequestInit = {}) => {
+    const request: Recorded = {
+      url: new URL(String(input)),
+      method: init.method ?? 'GET',
+      body: typeof init.body === 'string' ? JSON.parse(init.body) : undefined
+    }
+    calls.push(request)
+    return handler(request)
+  })
+  return calls
+}
+
+afterEach(() => vi.unstubAllGlobals())
+
+describe('DKG v10.0.27 contract', () => {
+  it('checks the version floor and warns below 10.0.27', () => {
+    expect(compareVersions('10.0.23', '10.0.23')).toBe(0)
+    expect(compareVersions('v10.1.0', '10.0.23')).toBe(1)
+    expect(compareVersions('9.9.9', '10.0.23')).toBe(-1)
+    expect(compareVersions('10.0.27-rc.1', '10.0.27')).toBe(-1)
+    expect(checkDkgVersion('10.0.23')).toMatchObject({ ok: true })
+    expect(checkDkgVersion('10.0.23').warning).toMatch(/10.0.27/)
+    expect(checkDkgVersion('10.0.27')).toEqual({
+      ok: true,
+      version: '10.0.27',
+      warning: undefined
+    })
+    expect(checkDkgVersion('10.0.22')).toMatchObject({ ok: false })
+  })
+
+  it('reads status, identity, context graphs and participants', async () => {
+    stub((request) => {
+      if (request.url.pathname === '/api/status') return jsonResponse(fixture('dkg-10.0.27', 'status.json'))
+      if (request.url.pathname === '/api/agent/identity') {
+        return jsonResponse(fixture('dkg-10.0.27', 'agent-identity.json'))
+      }
+      if (request.url.pathname === '/api/context-graph/list') {
+        return jsonResponse(fixture('dkg-10.0.27', 'context-graph-list.json'))
+      }
+      if (request.url.pathname === '/api/context-graph/docs/participants') {
+        return jsonResponse(fixture('dkg-10.0.27', 'participants.json'))
+      }
+      return jsonResponse({ error: 'unexpected' }, 404)
+    })
+
+    const dkg = client()
+    expect((await dkg.getStatus()).version).toBe('10.0.27')
+    expect((await dkg.getAgentIdentity()).agentDid).toMatch(/^did:dkg:agent:/)
+    const graphs = await dkg.listContextGraphs()
+    expect(graphs.map((graph) => graph.id)).toContain('docs')
+    expect(graphs[0]!.callerInvolved).toBe(true)
+    expect((await dkg.listParticipants('docs')).allowedAgents).toHaveLength(1)
+  })
+
+  it('sends the lifecycle routes with contextGraphId and quads', async () => {
+    const calls = stub((request) => {
+      if (request.url.pathname === '/api/knowledge-assets') return jsonResponse(fixture('dkg-10.0.27', 'ka-create.json'))
+      if (request.url.pathname.endsWith('/wm/finalize')) return jsonResponse(fixture('dkg-10.0.27', 'wm-finalize.json'))
+      if (request.url.pathname.endsWith('/wm/write')) return jsonResponse({ ok: true })
+      if (request.url.pathname === '/api/knowledge-assets/swm/share-jobs/job-123') {
+        return jsonResponse(fixture('dkg-10.0.27', 'share-job.json'))
+      }
+      if (request.url.pathname === '/api/query') return jsonResponse({ bindings: [] })
+      return jsonResponse({ error: 'unexpected' }, 404)
+    })
+
+    const dkg = client()
+    await dkg.createKnowledgeAsset({ contextGraphId: 'docs', name: 'wj-rev-1' })
+    await dkg.writeWm('wj-rev-1', {
+      contextGraphId: 'docs',
+      quads: [{ subject: 's', predicate: 'p', object: 'o' }]
+    })
+    await dkg.finalizeWm('wj-rev-1', { contextGraphId: 'docs' })
+    expect((await dkg.getShareJob('job-123')).state).toBe('succeeded')
+    await dkg.querySparql({
+      sparql: 'SELECT * WHERE { ?s ?p ?o }',
+      contextGraphId: 'docs',
+      view: 'shared-working-memory'
+    })
+
+    expect(calls[0]!.body).toMatchObject({ contextGraphId: 'docs', name: 'wj-rev-1' })
+    expect(calls[1]!.body).toMatchObject({
+      contextGraphId: 'docs',
+      quads: [{ subject: 's', predicate: 'p', object: 'o' }]
+    })
+    expect(calls[4]!.body).toMatchObject({
+      contextGraphId: 'docs',
+      view: 'shared-working-memory'
+    })
+  })
+
+  it('maps share recovery and oversized-literal failures to typed errors', async () => {
+    stub((request) => {
+      if (request.url.pathname.endsWith('/swm/share')) {
+        return jsonResponse(fixture('dkg-10.0.27', 'swm-share-503.json'), 503)
+      }
+      if (request.url.pathname === '/api/knowledge-assets') {
+        return jsonResponse(fixture('dkg-10.0.27', 'oversized-literal-400.json'), 400)
+      }
+      return jsonResponse({ error: 'unexpected' }, 404)
+    })
+
+    const shareError = await client()
+      .shareSwm('wj-rev-1', { contextGraphId: 'docs' })
+      .catch((caught: unknown) => caught)
+    expect(shareError).toBeInstanceOf(DkgError)
+    expect(shareError).toMatchObject({
+      status: 503,
+      code: 'PROMOTE_RETRYABLE_FAILURE',
+      retryable: true
+    })
+
+    const literalError = await client()
+      .createKnowledgeAsset({ contextGraphId: 'docs', name: 'too-big' })
+      .catch((caught: unknown) => caught)
+    expect(literalError).toMatchObject({ status: 400, code: 'OVERSIZED_RDF_LITERAL' })
+  })
+
+  it('parses SSE frames and ignores heartbeats', async () => {
+    stub(
+      () =>
+        new Response(fixtureText('dkg-10.0.27', 'sse-memory-graph-changed.txt'), {
+          status: 200,
+          headers: { 'Content-Type': 'text/event-stream' }
+        })
+    )
+    const events: DkgEvent[] = []
+    for await (const event of client().connectEventsSse()) events.push(event)
+
+    expect(events.map((event) => event.event)).toEqual(['connected', 'memory_graph_changed'])
+    expect(events[1]!.data).toMatchObject({ contextGraphId: 'docs', layers: ['swm'] })
+  })
+
+  it('reads messages and maps the chat body limit', async () => {
+    stub((request) => {
+      if (request.url.pathname === '/api/messages') return jsonResponse(fixture('dkg-10.0.27', 'messages.json'))
+      if (request.url.pathname === '/api/chat') {
+        return jsonResponse(fixture('dkg-10.0.27', 'chat-body-limit-413.json'), 413)
+      }
+      return jsonResponse({ error: 'unexpected' }, 404)
+    })
+
+    expect(await client().readMessages({ direction: 'in' })).toHaveProperty('messages')
+    await expect(client().sendChat({ to: 'peer', text: 'x' })).rejects.toMatchObject({
+      status: 413,
+      code: 'PAYLOAD_TOO_LARGE'
+    })
+  })
+})

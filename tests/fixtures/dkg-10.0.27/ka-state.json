@@ -1,0 +1,8 @@
+{
+  "name": "wj-rev-1a2b3c4d5e6f7788-9f3c2a1b4d5e6f70",
+  "state": "finalized",
+  "timestamps": { "created": "2026-11-21T10:04:06.000Z" },
+  "operationIds": ["op-1"],
+  "rootEntities": [],
+  "kcUalRefs": []
+}

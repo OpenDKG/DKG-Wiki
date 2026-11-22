@@ -1,0 +1,509 @@
+import { z } from 'zod'
+
+export const DKG_MIN_VERSION = '10.0.23'
+export const DKG_RECOMMENDED_VERSION = '10.0.27'
+
+export class DkgError extends Error {
+  readonly status: number
+  readonly code: string
+  readonly retryable: boolean
+
+  constructor(args: {
+    message: string
+    status: number
+    code: string
+    retryable?: boolean
+  }) {
+    super(args.message)
+    this.name = 'DkgError'
+    this.status = args.status
+    this.code = args.code
+    this.retryable = args.retryable ?? false
+  }
+}
+
+const recordSchema = z.record(z.string(), z.unknown())
+const statusSchema = z.object({ version: z.string().min(1) }).passthrough()
+const identitySchema = z
+  .object({
+    agentAddress: z.string().min(1),
+    agentDid: z.string().optional(),
+    name: z.string().optional(),
+    peerId: z.string().optional()
+  })
+  .passthrough()
+const listSchema = z.object({ contextGraphs: z.array(recordSchema) }).passthrough()
+
+export type DkgStatus = z.infer<typeof statusSchema>
+export type DkgAgentIdentity = z.infer<typeof identitySchema>
+
+export interface DkgContextGraph {
+  id: string
+  name: string
+  subscribed: boolean | undefined
+  callerInvolved: boolean | undefined
+  joinState: string | undefined
+  raw: Record<string, unknown>
+}
+
+export interface DkgQuad {
+  subject: string
+  predicate: string
+  object: string | { value: string; datatype?: string; language?: string }
+}
+
+export interface DkgQueryInput {
+  sparql: string
+  contextGraphId: string
+  view?: 'working-memory' | 'shared-working-memory' | 'verifiable-memory'
+  agentAddress?: string
+  graphSuffix?: string
+}
+
+export interface DkgClientOptions {
+  baseUrl: string
+  token: string
+  timeoutMs?: number
+}
+
+export interface DkgEvent {
+  event: string
+  id: string | undefined
+  data: unknown
+}
+
+/** Numeric dotted comparison; a prerelease sorts below its release. */
+export function compareVersions(left: string, right: string): number {
+  const parse = (raw: string): { parts: number[]; prerelease: boolean } => {
+    const [core = '', ...rest] = raw.replace(/^v/, '').split('-')
+    const parts = core.split('.').map((part) => Number.parseInt(part, 10) || 0)
+    return { parts, prerelease: rest.length > 0 }
+  }
+  const a = parse(left)
+  const b = parse(right)
+  const length = Math.max(a.parts.length, b.parts.length)
+  for (let index = 0; index < length; index += 1) {
+    const delta = (a.parts[index] ?? 0) - (b.parts[index] ?? 0)
+    if (delta !== 0) return delta > 0 ? 1 : -1
+  }
+  if (a.prerelease === b.prerelease) return 0
+  return a.prerelease ? -1 : 1
+}
+
+export function checkDkgVersion(version: string): {
+  ok: boolean
+  version: string
+  warning: string | undefined
+} {
+  if (compareVersions(version, DKG_MIN_VERSION) < 0) {
+    return {
+      ok: false,
+      version,
+      warning: `DKG ${version} is below the required ${DKG_MIN_VERSION}`
+    }
+  }
+  if (compareVersions(version, DKG_RECOMMENDED_VERSION) < 0) {
+    return {
+      ok: true,
+      version,
+      warning: `DKG ${version} is supported; recovery-binding fixes land in ${DKG_RECOMMENDED_VERSION}`
+    }
+  }
+  return { ok: true, version, warning: undefined }
+}
+
+export class DkgClient {
+  readonly #baseUrl: string
+  readonly #token: string
+  readonly #timeoutMs: number
+
+  constructor(options: DkgClientOptions) {
+    this.#baseUrl = options.baseUrl.replace(/\/+$/, '')
+    this.#token = options.token
+    this.#timeoutMs = options.timeoutMs ?? 20_000
+  }
+
+  async getStatus(): Promise<DkgStatus> {
+    return this.#request('GET', '/api/status', statusSchema)
+  }
+
+  async getAgentIdentity(): Promise<DkgAgentIdentity> {
+    return this.#request('GET', '/api/agent/identity', identitySchema)
+  }
+
+  async listContextGraphs(): Promise<DkgContextGraph[]> {
+    const body = await this.#request('GET', '/api/context-graph/list', listSchema)
+    return body.contextGraphs.map((raw) => {
+      const id =
+        typeof raw.id === 'string'
+          ? raw.id
+          : typeof raw.contextGraphId === 'string'
+            ? raw.contextGraphId
+            : undefined
+      if (!id) {
+        throw new DkgError({
+          message: 'Context graph entry has no id',
+          status: 200,
+          code: 'INVALID_RESPONSE'
+        })
+      }
+      return {
+        id,
+        name: typeof raw.name === 'string' ? raw.name : id,
+        subscribed: typeof raw.subscribed === 'boolean' ? raw.subscribed : undefined,
+        callerInvolved:
+          typeof raw.callerInvolved === 'boolean' ? raw.callerInvolved : undefined,
+        joinState: typeof raw.joinState === 'string' ? raw.joinState : undefined,
+        raw
+      }
+    })
+  }
+
+  async createContextGraph(input: {
+    name: string
+    id?: string
+    description?: string
+  }): Promise<Record<string, unknown>> {
+    return this.#request('POST', '/api/context-graph/create', recordSchema, compact(input))
+  }
+
+  async inviteContextGraph(input: {
+    contextGraphId: string
+    peerId: string
+  }): Promise<Record<string, unknown>> {
+    return this.#request('POST', '/api/context-graph/invite', recordSchema, compact(input))
+  }
+
+  async signJoin(contextGraphId: string): Promise<Record<string, unknown>> {
+    return this.#request(
+      'POST',
+      `/api/context-graph/${encodeURIComponent(contextGraphId)}/sign-join`,
+      recordSchema,
+      {}
+    )
+  }
+
+  async requestJoin(
+    contextGraphId: string,
+    input: { delegation: unknown; curatorPeerId?: string; agentName?: string; reRequest?: boolean }
+  ): Promise<Record<string, unknown>> {
+    return this.#request(
+      'POST',
+      `/api/context-graph/${encodeURIComponent(contextGraphId)}/request-join`,
+      recordSchema,
+      compact(input)
+    )
+  }
+
+  async approveJoin(
+    contextGraphId: string,
+    agentAddress: string
+  ): Promise<Record<string, unknown>> {
+    return this.#request(
+      'POST',
+      `/api/context-graph/${encodeURIComponent(contextGraphId)}/approve-join`,
+      recordSchema,
+      { agentAddress }
+    )
+  }
+
+  async rejectJoin(
+    contextGraphId: string,
+    agentAddress: string
+  ): Promise<Record<string, unknown>> {
+    return this.#request(
+      'POST',
+      `/api/context-graph/${encodeURIComponent(contextGraphId)}/reject-join`,
+      recordSchema,
+      { agentAddress }
+    )
+  }
+
+  async subscribeContextGraph(contextGraphId: string): Promise<Record<string, unknown>> {
+    return this.#request('POST', '/api/context-graph/subscribe', recordSchema, {
+      contextGraphId
+    })
+  }
+
+  async listParticipants(contextGraphId: string): Promise<{
+    contextGraphId: string
+    allowedAgents: string[]
+    raw: Record<string, unknown>
+  }> {
+    const raw = await this.#request(
+      'GET',
+      `/api/context-graph/${encodeURIComponent(contextGraphId)}/participants`,
+      recordSchema
+    )
+    const agents = Array.isArray(raw.allowedAgents) ? raw.allowedAgents : []
+    return {
+      contextGraphId,
+      allowedAgents: agents.flatMap((entry) => {
+        if (typeof entry === 'string') return [entry]
+        if (entry && typeof entry === 'object') {
+          const address = (entry as Record<string, unknown>).agentAddress ?? (entry as Record<string, unknown>).address
+          return typeof address === 'string' ? [address] : []
+        }
+        return []
+      }),
+      raw
+    }
+  }
+
+  async createKnowledgeAsset(input: {
+    contextGraphId: string
+    name: string
+    subGraphName?: string
+  }): Promise<Record<string, unknown>> {
+    return this.#request('POST', '/api/knowledge-assets', recordSchema, compact(input))
+  }
+
+  async getKnowledgeAsset(
+    name: string,
+    contextGraphId: string
+  ): Promise<Record<string, unknown>> {
+    return this.#request(
+      'GET',
+      `/api/knowledge-assets/${encodeURIComponent(name)}`,
+      recordSchema,
+      undefined,
+      { contextGraphId }
+    )
+  }
+
+  async getKnowledgeAssetLayer(
+    name: string,
+    layer: 'wm' | 'swm' | 'vm',
+    contextGraphId: string
+  ): Promise<Record<string, unknown>> {
+    return this.#request(
+      'GET',
+      `/api/knowledge-assets/${encodeURIComponent(name)}/${layer}`,
+      recordSchema,
+      undefined,
+      { contextGraphId }
+    )
+  }
+
+  async writeWm(
+    name: string,
+    input: { contextGraphId: string; quads: DkgQuad[]; subGraphName?: string }
+  ): Promise<Record<string, unknown>> {
+    return this.#request(
+      'POST',
+      `/api/knowledge-assets/${encodeURIComponent(name)}/wm/write`,
+      recordSchema,
+      compact(input)
+    )
+  }
+
+  async finalizeWm(
+    name: string,
+    input: { contextGraphId: string; subGraphName?: string }
+  ): Promise<Record<string, unknown>> {
+    return this.#request(
+      'POST',
+      `/api/knowledge-assets/${encodeURIComponent(name)}/wm/finalize`,
+      recordSchema,
+      compact(input)
+    )
+  }
+
+  async pullFromWm(
+    name: string,
+    input: {
+      contextGraphId: string
+      layer: 'swm' | 'vm'
+      onConflict?: 'reject' | 'replace'
+      subGraphName?: string
+    }
+  ): Promise<Record<string, unknown>> {
+    return this.#request(
+      'POST',
+      `/api/knowledge-assets/${encodeURIComponent(name)}/wm/pull-from`,
+      recordSchema,
+      compact(input)
+    )
+  }
+
+  async discardWm(
+    name: string,
+    input: { contextGraphId: string; subGraphName?: string }
+  ): Promise<Record<string, unknown>> {
+    return this.#request(
+      'POST',
+      `/api/knowledge-assets/${encodeURIComponent(name)}/wm/discard`,
+      recordSchema,
+      compact(input)
+    )
+  }
+
+  async shareSwm(
+    name: string,
+    input: { contextGraphId: string; subGraphName?: string }
+  ): Promise<Record<string, unknown>> {
+    return this.#request(
+      'POST',
+      `/api/knowledge-assets/${encodeURIComponent(name)}/swm/share`,
+      recordSchema,
+      compact(input)
+    )
+  }
+
+  async getShareJob(jobId: string): Promise<Record<string, unknown>> {
+    return this.#request(
+      'GET',
+      `/api/knowledge-assets/swm/share-jobs/${encodeURIComponent(jobId)}`,
+      recordSchema
+    )
+  }
+
+  async querySparql(input: DkgQueryInput): Promise<Record<string, unknown>> {
+    return this.#request('POST', '/api/query', recordSchema, compact(input))
+  }
+
+  async sendChat(input: {
+    to: string
+    text: string
+    contextGraphId?: string
+  }): Promise<Record<string, unknown>> {
+    return this.#request('POST', '/api/chat', recordSchema, compact(input))
+  }
+
+  async readMessages(
+    query: {
+      peer?: string
+      since?: number
+      sinceId?: string
+      direction?: 'in' | 'out' | 'both'
+      order?: 'asc' | 'desc'
+      limit?: number
+    } = {}
+  ): Promise<Record<string, unknown>> {
+    return this.#request('GET', '/api/messages', recordSchema, undefined, query)
+  }
+
+  async *connectEventsSse(signal?: AbortSignal): AsyncGenerator<DkgEvent> {
+    const response = await fetch(`${this.#baseUrl}/api/events`, {
+      headers: {
+        Accept: 'text/event-stream',
+        Authorization: `Bearer ${this.#token}`
+      },
+      ...(signal ? { signal } : {})
+    })
+    if (!response.ok || !response.body) {
+      throw new DkgError({
+        message: `DKG event stream answered ${response.status}`,
+        status: response.status,
+        code: 'HTTP_ERROR',
+        retryable: response.status >= 500
+      })
+    }
+
+    const decoder = new TextDecoder()
+    let buffer = ''
+    for await (const chunk of response.body) {
+      buffer += decoder.decode(chunk as Uint8Array, { stream: true })
+      let boundary = buffer.indexOf('\n\n')
+      while (boundary >= 0) {
+        const block = buffer.slice(0, boundary)
+        buffer = buffer.slice(boundary + 2)
+        const event = parseSseBlock(block)
+        if (event) yield event
+        boundary = buffer.indexOf('\n\n')
+      }
+    }
+  }
+
+  async #request<T extends z.ZodType>(
+    method: 'GET' | 'POST' | 'PUT' | 'PATCH' | 'DELETE',
+    path: string,
+    schema: T,
+    body?: unknown,
+    query?: Record<string, string | number | boolean | undefined>
+  ): Promise<z.infer<T>> {
+    const url = new URL(`${this.#baseUrl}${path}`)
+    for (const [key, value] of Object.entries(query ?? {})) {
+      if (value !== undefined) url.searchParams.set(key, String(value))
+    }
+
+    let response: Response
+    try {
+      response = await fetch(url, {
+        method,
+        headers: {
+          Accept: 'application/json',
+          Authorization: `Bearer ${this.#token}`,
+          ...(body === undefined ? {} : { 'Content-Type': 'application/json' })
+        },
+        ...(body === undefined ? {} : { body: JSON.stringify(body) }),
+        signal: AbortSignal.timeout(this.#timeoutMs)
+      })
+    } catch (error) {
+      throw new DkgError({
+        message: `DKG request failed: ${(error as Error).message}`,
+        status: 0,
+        code: 'NETWORK_ERROR',
+        retryable: true
+      })
+    }
+
+    const text = await response.text()
+    const parsed = parseJson(text)
+
+    if (!response.ok) {
+      const raw = (parsed ?? {}) as Record<string, unknown>
+      throw new DkgError({
+        message: typeof raw.error === 'string' ? raw.error : `DKG answered ${response.status}`,
+        status: response.status,
+        code: typeof raw.code === 'string' ? raw.code : 'HTTP_ERROR',
+        retryable: raw.retryable === true || response.status === 429 || response.status >= 500
+      })
+    }
+
+    const result = schema.safeParse(parsed)
+    if (!result.success) {
+      throw new DkgError({
+        message: `Unexpected DKG response: ${result.error.issues
+          .map((issue) => issue.path.join('.'))
+          .join(', ')}`,
+        status: response.status,
+        code: 'INVALID_RESPONSE'
+      })
+    }
+    return result.data
+  }
+}
+
+function parseSseBlock(block: string): DkgEvent | undefined {
+  let event = 'message'
+  let id: string | undefined
+  const data: string[] = []
+
+  for (const line of block.split(/\r?\n/)) {
+    if (line.startsWith(':')) continue
+    const colon = line.indexOf(':')
+    const field = colon === -1 ? line : line.slice(0, colon)
+    const value = colon === -1 ? '' : line.slice(colon + 1).replace(/^ /, '')
+    if (field === 'event') event = value
+    else if (field === 'id') id = value
+    else if (field === 'data') data.push(value)
+  }
+
+  if (data.length === 0 && event === 'message') return undefined
+  const raw = data.join('\n')
+  return { event, id, data: parseJson(raw) ?? raw }
+}
+
+function compact<T extends object>(input: T): Record<string, unknown> {
+  return Object.fromEntries(Object.entries(input).filter(([, value]) => value !== undefined))
+}
+
+function parseJson(text: string): unknown {
+  if (text === '') return undefined
+  try {
+    return JSON.parse(text)
+  } catch {
+    return undefined
+  }
+}

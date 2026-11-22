@@ -11,8 +11,10 @@ site being "the authoritative one". The bridge is an external service: it speaks
 Wiki.js REST and webhooks, and the DKG node's Knowledge Asset lifecycle. It is not a
 Wiki.js storage module, not a fork, and not a database integration.
 
-Status: **planning baseline plus scaffold**. No sync worker is implemented yet.
-See `ROADMAP.md` and the 17 milestone issues.
+Status: **P1 read-only foundation implemented**: config validation, revision
+envelopes, SQLite store, typed Wiki.js/DKG clients and the `wikijs-dkg` CLI
+(`doctor`, `init`, `workspace list`, `sync --dry-run`). No DKG write path yet.
+See `ROADMAP.md`.
 
 ## Pinned baselines
 
@@ -62,8 +64,14 @@ Wiki.js A ──webhook (hint)──▶ capture ─▶ canonicalizer ─▶ SQLi
 ## Repository layout
 
 ```
-src/            bridge code (config, logger, chunker, later: wikijs, sync, dag, dkg, mcp)
+src/config/     Zod multi-workspace configuration
+src/domain/     revision envelopes, DAG decisions, namespace policy
+src/storage/    SQLite bridge state (one database per workspace)
+src/adapters/   typed Wiki.js 3.x and DKG V10 HTTP clients
+src/cli/        doctor, init, workspace list, sync --dry-run
 tests/unit/     Vitest suites; no network
+tests/contract/ recorded fixture replays
+tests/integration/ fake Wiki.js + DKG over real SQLite
 docs/research/  upstream evidence and feasibility
 docs/architecture/  system, data model, threat model
 docs/protocols/  sync, recovery, authorization
@@ -75,9 +83,11 @@ docs/adr/       10 decision records
 ```bash
 corepack enable
 pnpm install --frozen-lockfile
+pnpm check:forbidden
 pnpm typecheck
 pnpm test
 pnpm build
+node dist/cli/index.js doctor --config ./wikijs-dkg.config.json
 ```
 
 Node `>=22.13.0`, pnpm `10.32.1`. `package.json` has no `preinstall`/`install`/

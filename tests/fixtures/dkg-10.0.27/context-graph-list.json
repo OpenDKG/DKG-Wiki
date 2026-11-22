@@ -1,0 +1,19 @@
+{
+  "contextGraphs": [
+    {
+      "id": "docs",
+      "name": "Documentation",
+      "subscribed": true,
+      "synced": true,
+      "callerInvolved": true,
+      "joinState": "joined"
+    },
+    {
+      "id": "0x1234567890abcdef1234567890abcdef12345678/team-notes",
+      "name": "Team Notes",
+      "subscribed": false,
+      "synced": false,
+      "callerInvolved": false
+    }
+  ]
+}

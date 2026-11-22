@@ -1,0 +1,301 @@
+import { chmodSync, mkdirSync } from 'node:fs'
+import { join } from 'node:path'
+import Database from 'better-sqlite3'
+import { SCHEMA_SQL, SCHEMA_VERSION } from './schema.js'
+
+export interface WorkspaceRow {
+  workspace_id: string
+  site_id: string
+  context_graph_id: string
+  namespaces_json: string
+  role: string
+  created_at: string
+}
+
+export interface PageStateRow {
+  context_graph_id: string
+  global_page_id: string
+  wiki_site_id: string
+  wiki_page_id: string | null
+  path: string
+  locale: string
+  is_private_flag: number
+  accepted_head_ids_json: string
+  last_applied_rev_id: string | null
+  last_exported_rev_id: string | null
+  wiki_version_id: string | null
+  state: string
+  last_error: string | null
+  updated_at: string
+}
+
+export interface RevisionRow {
+  revision_id: string
+  global_page_id: string
+  parents_json: string
+  author_identity: string
+  origin_workspace_id: string
+  schema_version: number
+  path: string
+  locale: string
+  title: string
+  deleted: number
+  content_hash: string
+  body: Buffer | null
+  chunk_hashes_json: string
+  ka_name: string | null
+  acceptance: 'accepted' | 'proposed' | 'superseded'
+  received_at: string
+  applied_at: string | null
+}
+
+export interface OutboxRow {
+  id: string
+  idempotency_key: string
+  context_graph_id: string
+  global_page_id: string
+  kind: string
+  payload_json: string
+  state: string
+  attempts: number
+  next_attempt_at: string | null
+  recovery_job_id: string | null
+  last_error: string | null
+  created_at: string
+  updated_at: string
+}
+
+export interface AuditEntry {
+  ts: string
+  principal: string
+  action: string
+  context_graph_id: string | null
+  global_page_id: string | null
+  revision_id: string | null
+  outcome: string
+  error_code: string | null
+}
+
+export interface OpenStoreOptions {
+  dataDir: string
+  filename?: string
+}
+
+export interface Store {
+  readonly db: Database.Database
+  readonly dbPath: string
+  /** Close once; a second call is a no-op. */
+  close(): void
+  transaction<T>(fn: () => T): T
+  integrityCheck(): string
+  upsertWorkspace(row: WorkspaceRow): void
+  listWorkspaces(): WorkspaceRow[]
+  getPageState(contextGraphId: string, globalPageId: string): PageStateRow | undefined
+  getPageStateByWikiPage(
+    contextGraphId: string,
+    wikiSiteId: string,
+    wikiPageId: string
+  ): PageStateRow | undefined
+  listPageStates(): PageStateRow[]
+  upsertPageState(row: PageStateRow): void
+  appendRevision(row: RevisionRow): boolean
+  getRevision(revisionId: string): RevisionRow | undefined
+  setAcceptance(revisionId: string, acceptance: RevisionRow['acceptance']): void
+  enqueueOutbox(row: OutboxRow): boolean
+  getOutboxByKey(idempotencyKey: string): OutboxRow | undefined
+  getCursor(id: string): string | undefined
+  setCursor(id: string, value: string): void
+  writeAudit(entry: AuditEntry): void
+}
+
+/** Owner-only data directory; an existing wider mode is tightened. */
+export function ensureDataDir(dataDir: string): void {
+  mkdirSync(dataDir, { recursive: true, mode: 0o700 })
+  chmodSync(dataDir, 0o700)
+}
+
+function initialize(db: Database.Database): void {
+  const existing = db
+    .prepare(`SELECT name FROM sqlite_master WHERE type = 'table' AND name = 'schema_meta'`)
+    .get() as { name: string } | undefined
+
+  if (!existing) {
+    db.transaction(() => {
+      db.exec(SCHEMA_SQL)
+      db.prepare('INSERT INTO schema_meta (version) VALUES (?)').run(SCHEMA_VERSION)
+    })()
+    return
+  }
+
+  const row = db.prepare('SELECT version FROM schema_meta LIMIT 1').get() as
+    | { version: number }
+    | undefined
+  if (row?.version !== SCHEMA_VERSION) {
+    throw new Error(
+      `Unsupported store schema version ${row?.version ?? 'unknown'} (expected ${SCHEMA_VERSION})`
+    )
+  }
+}
+
+export function openStore(options: OpenStoreOptions): Store {
+  const memory = options.dataDir === ':memory:' || options.filename === ':memory:'
+  let dbPath = ':memory:'
+
+  if (!memory) {
+    ensureDataDir(options.dataDir)
+    dbPath = join(options.dataDir, options.filename ?? 'wikijs-dkg.sqlite')
+  }
+
+  const db = new Database(dbPath)
+  db.pragma('journal_mode = WAL')
+  db.pragma('synchronous = FULL')
+  db.pragma('busy_timeout = 5000')
+  initialize(db)
+
+  if (!memory) chmodSync(dbPath, 0o600)
+
+  let closed = false
+
+  return {
+    db,
+    dbPath,
+    close() {
+      if (closed) return
+      closed = true
+      try {
+        if (dbPath !== ':memory:') db.pragma('wal_checkpoint(TRUNCATE)')
+      } finally {
+        db.close()
+      }
+    },
+    transaction<T>(fn: () => T): T {
+      return db.transaction(fn)()
+    },
+    integrityCheck(): string {
+      return db.pragma('integrity_check', { simple: true }) as string
+    },
+    upsertWorkspace(row) {
+      db.prepare(
+        `INSERT INTO workspace
+           (workspace_id, site_id, context_graph_id, namespaces_json, role, created_at)
+         VALUES (@workspace_id, @site_id, @context_graph_id, @namespaces_json, @role, @created_at)
+         ON CONFLICT(workspace_id) DO UPDATE SET
+           site_id = excluded.site_id,
+           context_graph_id = excluded.context_graph_id,
+           namespaces_json = excluded.namespaces_json,
+           role = excluded.role`
+      ).run(row)
+    },
+    listWorkspaces() {
+      return db.prepare('SELECT * FROM workspace ORDER BY created_at').all() as WorkspaceRow[]
+    },
+    getPageState(contextGraphId, globalPageId) {
+      return db
+        .prepare('SELECT * FROM page_state WHERE context_graph_id = ? AND global_page_id = ?')
+        .get(contextGraphId, globalPageId) as PageStateRow | undefined
+    },
+    getPageStateByWikiPage(contextGraphId, wikiSiteId, wikiPageId) {
+      return db
+        .prepare(
+          `SELECT * FROM page_state
+           WHERE context_graph_id = ? AND wiki_site_id = ? AND wiki_page_id = ?`
+        )
+        .get(contextGraphId, wikiSiteId, wikiPageId) as PageStateRow | undefined
+    },
+    listPageStates() {
+      return db.prepare('SELECT * FROM page_state').all() as PageStateRow[]
+    },
+    upsertPageState(row) {
+      db.prepare(
+        `INSERT INTO page_state
+           (context_graph_id, global_page_id, wiki_site_id, wiki_page_id, path, locale,
+            is_private_flag, accepted_head_ids_json, last_applied_rev_id, last_exported_rev_id,
+            wiki_version_id, state, last_error, updated_at)
+         VALUES
+           (@context_graph_id, @global_page_id, @wiki_site_id, @wiki_page_id, @path, @locale,
+            @is_private_flag, @accepted_head_ids_json, @last_applied_rev_id, @last_exported_rev_id,
+            @wiki_version_id, @state, @last_error, @updated_at)
+         ON CONFLICT(context_graph_id, global_page_id) DO UPDATE SET
+           wiki_site_id = excluded.wiki_site_id,
+           wiki_page_id = excluded.wiki_page_id,
+           path = excluded.path,
+           locale = excluded.locale,
+           is_private_flag = excluded.is_private_flag,
+           accepted_head_ids_json = excluded.accepted_head_ids_json,
+           last_applied_rev_id = excluded.last_applied_rev_id,
+           last_exported_rev_id = excluded.last_exported_rev_id,
+           wiki_version_id = excluded.wiki_version_id,
+           state = excluded.state,
+           last_error = excluded.last_error,
+           updated_at = excluded.updated_at`
+      ).run(row)
+    },
+    appendRevision(row) {
+      const result = db
+        .prepare(
+          `INSERT OR IGNORE INTO revisions
+             (revision_id, global_page_id, parents_json, author_identity, origin_workspace_id,
+              schema_version, path, locale, title, deleted, content_hash, body,
+              chunk_hashes_json, ka_name, acceptance, received_at, applied_at)
+           VALUES
+             (@revision_id, @global_page_id, @parents_json, @author_identity, @origin_workspace_id,
+              @schema_version, @path, @locale, @title, @deleted, @content_hash, @body,
+              @chunk_hashes_json, @ka_name, @acceptance, @received_at, @applied_at)`
+        )
+        .run(row)
+      return result.changes > 0
+    },
+    getRevision(revisionId) {
+      return db.prepare('SELECT * FROM revisions WHERE revision_id = ?').get(revisionId) as
+        | RevisionRow
+        | undefined
+    },
+    setAcceptance(revisionId, acceptance) {
+      db.prepare('UPDATE revisions SET acceptance = ? WHERE revision_id = ?').run(
+        acceptance,
+        revisionId
+      )
+    },
+    enqueueOutbox(row) {
+      const result = db
+        .prepare(
+          `INSERT INTO outbox
+             (id, idempotency_key, context_graph_id, global_page_id, kind, payload_json, state,
+              attempts, next_attempt_at, recovery_job_id, last_error, created_at, updated_at)
+           VALUES
+             (@id, @idempotency_key, @context_graph_id, @global_page_id, @kind, @payload_json,
+              @state, @attempts, @next_attempt_at, @recovery_job_id, @last_error, @created_at,
+              @updated_at)
+           ON CONFLICT(idempotency_key) DO NOTHING`
+        )
+        .run(row)
+      return result.changes > 0
+    },
+    getOutboxByKey(idempotencyKey) {
+      return db
+        .prepare('SELECT * FROM outbox WHERE idempotency_key = ?')
+        .get(idempotencyKey) as OutboxRow | undefined
+    },
+    getCursor(id) {
+      const row = db.prepare('SELECT value FROM sync_cursor WHERE id = ?').get(id) as
+        | { value: string }
+        | undefined
+      return row?.value
+    },
+    setCursor(id, value) {
+      db.prepare(
+        `INSERT INTO sync_cursor (id, value) VALUES (?, ?)
+         ON CONFLICT(id) DO UPDATE SET value = excluded.value`
+      ).run(id, value)
+    },
+    writeAudit(entry) {
+      db.prepare(
+        `INSERT INTO audit_log
+           (ts, principal, action, context_graph_id, global_page_id, revision_id, outcome, error_code)
+         VALUES
+           (@ts, @principal, @action, @context_graph_id, @global_page_id, @revision_id, @outcome,
+            @error_code)`
+      ).run(entry)
+    }
+  }
+}

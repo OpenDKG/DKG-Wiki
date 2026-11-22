@@ -1,0 +1,20 @@
+{
+  "site": {
+    "id": "0f8fad5b-d9cb-469f-a165-70867728950e",
+    "hostname": "wiki.example.org",
+    "title": "Example Wiki",
+    "isEnabled": true
+  },
+  "flags": {
+    "isApiEnabled": true
+  },
+  "auth": {
+    "allowPersonalTokens": true
+  },
+  "user": {
+    "authenticated": true,
+    "name": "DKG Bridge",
+    "permissions": ["read:pages", "write:pages"]
+  },
+  "locales": [{ "code": "en", "name": "English", "isRTL": false }]
+}

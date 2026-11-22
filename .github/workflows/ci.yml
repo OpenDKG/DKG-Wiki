@@ -37,6 +37,7 @@ jobs:
             if (pkg.engines?.node !== ">=22.13.0") throw new Error("unexpected engines.node");
           '
       - run: pnpm install --frozen-lockfile
+      - run: pnpm check:forbidden
       - run: pnpm typecheck
       - run: pnpm test
       - run: pnpm build

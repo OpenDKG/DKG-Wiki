@@ -1,0 +1,162 @@
+#!/usr/bin/env node
+import { resolve } from 'node:path'
+import { fileURLToPath } from 'node:url'
+import { parseArgs } from 'node:util'
+import { configPathFromEnv, loadConfig } from '../config/index.js'
+import { processIo, type CliIo } from './io.js'
+import { runDoctor } from './doctor.js'
+import { runInit } from './init.js'
+import { runWorkspaceList } from './workspace.js'
+import { runSync } from './sync.js'
+
+const USAGE = `wikijs-dkg - Wiki.js 3.x <-> OriginTrail DKG V10 bridge
+
+Usage:
+  wikijs-dkg doctor [--config <path>] [--json]
+  wikijs-dkg init --wikijs-url <url> --site-id <uuid> --token <pat> \\
+      --dkg-url <url> --dkg-token <token> --context-graph <id> \\
+      [--namespace <prefix>]... [--exclude <prefix>]... [--data-dir <dir>] \\
+      [--workspace-id <urn:uuid>] [--allow-remote] [--force] [--json]
+  wikijs-dkg workspace list [--config <path>] [--json]
+  wikijs-dkg sync --dry-run [--config <path>] [--json]
+
+P1 is read-only: sync only produces a local dry-run plan and never writes to DKG.
+Configuration defaults to $WIKIJS_DKG_CONFIG or ./wikijs-dkg.config.json.`
+
+interface Parsed {
+  values: Record<string, string | boolean | string[] | undefined>
+  positionals: string[]
+}
+
+export async function runCli(
+  argv: string[] = process.argv.slice(2),
+  io: CliIo = processIo
+): Promise<number> {
+  let parsed: Parsed
+  try {
+    parsed = parseArgs({
+      args: argv,
+      allowPositionals: true,
+      strict: true,
+      options: {
+        config: { type: 'string' },
+        json: { type: 'boolean' },
+        help: { type: 'boolean' },
+        force: { type: 'boolean' },
+        'dry-run': { type: 'boolean' },
+        'allow-remote': { type: 'boolean' },
+        'wikijs-url': { type: 'string' },
+        'site-id': { type: 'string' },
+        token: { type: 'string' },
+        'dkg-url': { type: 'string' },
+        'dkg-token': { type: 'string' },
+        'context-graph': { type: 'string' },
+        'create-context-graph': { type: 'string' },
+        'workspace-id': { type: 'string' },
+        'data-dir': { type: 'string' },
+        'chunk-budget': { type: 'string' },
+        'max-ka-bytes': { type: 'string' },
+        namespace: { type: 'string', multiple: true },
+        exclude: { type: 'string', multiple: true }
+      }
+    })
+  } catch (error) {
+    io.err(`error: ${(error as Error).message}`)
+    io.err(USAGE)
+    return 1
+  }
+
+  const [command, subcommand] = parsed.positionals
+  const json = parsed.values.json === true
+  const configPath =
+    typeof parsed.values.config === 'string' ? parsed.values.config : configPathFromEnv()
+
+  try {
+    if (parsed.values.help === true || command === undefined) {
+      io.out(USAGE)
+      return parsed.values.help === true ? 0 : 1
+    }
+
+    if (command === 'doctor') {
+      return await runDoctor(loadConfig({ configPath }), io, json)
+    }
+
+    if (command === 'init') {
+      return await runInit(
+        {
+          configPath,
+          force: parsed.values.force === true,
+          json,
+          dataDir: stringValue(parsed, 'data-dir') ?? './data',
+          allowRemote: parsed.values['allow-remote'] === true,
+          workspaceId: stringValue(parsed, 'workspace-id'),
+          wikijsUrl: required(parsed, 'wikijs-url'),
+          siteId: required(parsed, 'site-id'),
+          token: required(parsed, 'token'),
+          dkgUrl: stringValue(parsed, 'dkg-url') ?? 'http://127.0.0.1:9200',
+          dkgToken: required(parsed, 'dkg-token'),
+          contextGraphId: required(parsed, 'context-graph'),
+          createContextGraphName: stringValue(parsed, 'create-context-graph'),
+          namespaces: stringList(parsed, 'namespace'),
+          excludePaths: stringList(parsed, 'exclude'),
+          chunkBudgetBytes: numberValue(parsed, 'chunk-budget'),
+          maxKaBytes: numberValue(parsed, 'max-ka-bytes')
+        },
+        io
+      )
+    }
+
+    if (command === 'workspace') {
+      if (subcommand !== 'list') throw new Error('usage: wikijs-dkg workspace list [--json]')
+      return await runWorkspaceList(loadConfig({ configPath }), io, json)
+    }
+
+    if (command === 'sync') {
+      return await runSync(loadConfig({ configPath }), {
+        dryRun: parsed.values['dry-run'] === true,
+        json
+      }, io)
+    }
+
+    throw new Error(`unknown command: ${command}`)
+  } catch (error) {
+    const message = (error as Error).message
+    io.err(`error: ${message}`)
+    if (process.env.WIKIJS_DKG_DEBUG === '1') io.err((error as Error).stack ?? '')
+    return 1
+  }
+}
+
+function stringValue(parsed: Parsed, name: string): string | undefined {
+  const value = parsed.values[name]
+  return typeof value === 'string' ? value : undefined
+}
+
+function required(parsed: Parsed, name: string): string {
+  const value = stringValue(parsed, name)
+  if (!value) throw new Error(`--${name} is required`)
+  return value
+}
+
+function stringList(parsed: Parsed, name: string): string[] {
+  const value = parsed.values[name]
+  if (Array.isArray(value)) return value
+  return typeof value === 'string' ? [value] : []
+}
+
+function numberValue(parsed: Parsed, name: string): number | undefined {
+  const raw = stringValue(parsed, name)
+  if (raw === undefined) return undefined
+  const value = Number(raw)
+  if (!Number.isInteger(value)) throw new Error(`--${name} must be an integer`)
+  return value
+}
+
+const invokedDirectly =
+  process.argv[1] !== undefined && resolve(process.argv[1]) === fileURLToPath(import.meta.url)
+
+if (invokedDirectly) {
+  runCli().then((code) => {
+    process.exitCode = code
+  })
+}

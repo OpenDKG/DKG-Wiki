@@ -1,0 +1,3 @@
+event: project_synced
+data: {"contextGraphId":"docs","state":"ready","counts":{"swm":3}}
+

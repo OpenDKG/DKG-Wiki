@@ -7,6 +7,11 @@ All notable changes are recorded here. Format follows
 
 ### Added
 
+- P1 read-only foundation: multi-workspace Zod configuration (loopback-only DKG,
+  forbidden admin scopes refused), JCS revision envelopes and chunking, namespace
+  and cross-graph policy, revision-DAG decisions, the SQLite store from
+  `DATA_MODEL.md`, typed Wiki.js and DKG V10 clients, and the `wikijs-dkg` CLI
+  (`doctor`, `init`, `workspace list`, `sync --dry-run`).
 - Section 33 planning baseline: research, architecture, protocols, test plan,
   bounty alignment, and ADRs 0001–0010.
 - TypeScript/pnpm scaffold: Zod config loading, Pino logger, MUTF-8 Markdown

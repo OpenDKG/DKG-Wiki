@@ -12,9 +12,9 @@ they are not vendored code unless stated.
 - Repository: https://github.com/jakepel03/obsidian-dkg-plugin
 - Revision reviewed: tag `0.3.0`, commit `eafbb431da8089dde2247dc5714fd34a7b755748`
 - Licence: MIT (verified `LICENSE` at that revision)
-- Use: client and routing patterns for reaching a local DKG node. No file is
-  vendored at this commit; if source is copied later, the notice below travels
-  with it.
+- Use: client and routing patterns for reaching a local DKG node, reused in
+  `src/adapters/dkg/` (HTTP client shape and error handling). No file is vendored
+  at this commit; if source is copied later, the notice below travels with it.
 
 ```
 MIT License
