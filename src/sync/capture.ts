@@ -53,6 +53,7 @@ export type CaptureSkipReason =
   | 'MISSING_PAGE'
   | 'TOMBSTONED'
   | 'ECHO_SUPPRESSED'
+  | 'STOPPING'
 
 export interface CaptureContext {
   config: Config
@@ -64,6 +65,8 @@ export interface CaptureContext {
   nodeIdentity: string
   knownPages: ReadonlyMap<string, KnownPage>
   now?: () => Date
+  /** Cooperative shutdown: stop before the next work item, never mid-request. */
+  shouldStop?: () => boolean
 }
 
 export interface CapturedRevision {
@@ -106,6 +109,9 @@ export async function capturePage(
   wikiPageId: string,
   options: CaptureOptions
 ): Promise<CaptureResult> {
+  if (context.shouldStop?.() === true) {
+    return { status: 'skipped', reason: 'STOPPING' }
+  }
   const held = initialLockKeys(context, wikiPageId, options)
   // A page that gains a mapping while we wait needs its global and path locks too;
   // the acquisition is released and retried as a sorted set, never nested.
@@ -528,6 +534,7 @@ export async function captureDeletedPages(
       continue
     }
     for (const entry of deleted) {
+      if (context.shouldStop?.() === true) return results
       const state = context.store.getPageStateByWikiPage(
         context.workspace.contextGraphId,
         context.workspace.wikijs.siteId,

@@ -396,15 +396,22 @@ approved it?" from the audit table.
 
 ### D1 — CLI install wizard
 
+**Status:** Init/doctor/credential references and the loopback `serve` runtime are
+**Implemented** and **tested with mocks**. Container/one-command install (D2) remains
+**Proposed**.
+
 **Objective:** `wikijs-dkg init` produces a working shared configuration and explains
 failures.
 
-**Existing Code:** `src/cli/init.ts`, `src/cli/doctor.ts`, `src/config/index.ts`.
+**Existing Code:** `src/cli/init.ts`, `src/cli/doctor.ts`, `src/cli/serve.ts`,
+`src/service/server.ts`, `src/config/index.ts`.
 
 **Expected Changes:**
 - Prompt with flags for Wiki.js URL/site id/token, DKG URL/graph, data dir, mode.
 - Validate token scope (reject `manage:*`, `use:mcp`), site id, loopback DKG,
   membership; write config and policy samples.
+- `serve` runs the configured workspaces on one serialized loop, with bounded
+  webhook wakeups, content-free health/status and graceful shutdown.
 - Print the exact next command; no lifecycle scripts.
 
 **Dependencies:** A1, B4.

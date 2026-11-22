@@ -9,6 +9,8 @@ export interface FakeDkgOptions {
   participants?: Record<string, string[]>
   /** Extra routes for negative tests; a handler that returns undici is not needed here. */
   failStatus?: number
+  /** Await before answering a route; used to hold one in-flight mutation for shutdown tests. */
+  beforeRequest?: (request: { method: string; path: string }) => Promise<void> | void
 }
 
 export interface FakeQuad {
@@ -184,6 +186,7 @@ export async function startFakeDkg(options: FakeDkgOptions = {}): Promise<FakeDk
   const server: Server = createServer(async (request: IncomingMessage, response) => {
     const url = new URL(request.url ?? '/', 'http://127.0.0.1')
     requests.push({ method: request.method ?? 'GET', path: url.pathname, query: url.search })
+    await options.beforeRequest?.({ method: request.method ?? 'GET', path: url.pathname })
 
     if (options.failStatus) {
       send(response, options.failStatus, { error: 'simulated failure' })

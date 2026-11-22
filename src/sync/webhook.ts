@@ -26,8 +26,17 @@ export interface WebhookPayload {
   remoteAddr: string | null
 }
 
+/** One bearer token authorizes only the workspaces listed here. */
+export interface WebhookTokenRoute {
+  token: string
+  workspaces: readonly WorkspaceConfig[]
+}
+
 export interface WebhookHandlerOptions {
-  webhookToken: string
+  /** Legacy single token: authorizes every configured workspace. */
+  webhookToken?: string
+  /** Per-token workspace groups; mutually exclusive with `webhookToken`. */
+  tokenRoutes?: readonly WebhookTokenRoute[]
   workspaces: readonly WorkspaceConfig[]
   /** Dedupe lives in each workspace's own SQLite database. */
   storeFor(workspace: WorkspaceConfig): Store
@@ -40,6 +49,41 @@ export interface WebhookHandlerOptions {
 const DEFAULT_MAX_BODY_BYTES = 64 * 1024
 
 /**
+ * A token must never authorize a workspace it was not configured for, and two
+ * routes must not claim the same token or workspace. Ambiguity is a startup error.
+ */
+function webhookRoutes(options: WebhookHandlerOptions): readonly WebhookTokenRoute[] {
+  if ((options.webhookToken === undefined) === (options.tokenRoutes === undefined)) {
+    throw new Error('webhook handler needs exactly one of webhookToken or tokenRoutes')
+  }
+  if (options.webhookToken !== undefined) {
+    if (options.webhookToken === '') throw new Error('webhook token must not be empty')
+    return [{ token: options.webhookToken, workspaces: options.workspaces }]
+  }
+  const routes = options.tokenRoutes ?? []
+  if (routes.length === 0) throw new Error('webhook token routes must not be empty')
+  const configured = new Map(options.workspaces.map((workspace) => [workspace.workspaceId, workspace]))
+  const tokens = new Set<string>()
+  const workspaceIds = new Set<string>()
+  for (const route of routes) {
+    if (route.token === '') throw new Error('webhook token must not be empty')
+    if (tokens.has(route.token)) throw new Error('ambiguous webhook token route')
+    tokens.add(route.token)
+    if (route.workspaces.length === 0) throw new Error('webhook token route has no workspaces')
+    for (const workspace of route.workspaces) {
+      if (!configured.has(workspace.workspaceId)) {
+        throw new Error('webhook token route names an unconfigured workspace')
+      }
+      if (workspaceIds.has(workspace.workspaceId)) {
+        throw new Error('ambiguous webhook workspace route')
+      }
+      workspaceIds.add(workspace.workspaceId)
+    }
+  }
+  return routes
+}
+
+/**
  * Wiki.js 3.5.0 webhooks are unsigned, so the body is a hint with no authority:
  * authenticate the caller, dedupe the delivery, discard the body, trigger capture.
  */
@@ -47,6 +91,7 @@ export function createWebhookHandler(
   options: WebhookHandlerOptions
 ): (request: IncomingMessage, response: ServerResponse) => Promise<void> {
   const maxBodyBytes = options.maxBodyBytes ?? DEFAULT_MAX_BODY_BYTES
+  const routes = webhookRoutes(options)
 
   const handle = async (
     request: IncomingMessage,
@@ -56,7 +101,8 @@ export function createWebhookHandler(
       send(response, 405, { error: 'method not allowed' })
       return
     }
-    if (!authorized(request, options.webhookToken)) {
+    const route = authorizedRoute(request, routes)
+    if (route === undefined) {
       send(response, 401, { error: 'unauthorized' })
       return
     }
@@ -116,7 +162,7 @@ export function createWebhookHandler(
 
     let accepted = 0
     let duplicate = true
-    for (const workspace of options.workspaces) {
+    for (const workspace of route.workspaces) {
       if (workspace.wikijs.siteId !== siteId) continue
       const store = options.storeFor(workspace)
       const fresh = store.recordWebhookDelivery({
@@ -199,13 +245,21 @@ export function createWebhookHandler(
   }
 }
 
-function authorized(request: IncomingMessage, expected: string): boolean {
+function authorizedRoute(
+  request: IncomingMessage,
+  routes: readonly WebhookTokenRoute[]
+): WebhookTokenRoute | undefined {
   const header = headerValue(request, 'authorization')
   const token = header?.startsWith('Bearer ') ? header.slice('Bearer '.length) : headerValue(request, 'x-webhook-token')
-  if (!token) return false
+  if (!token) return undefined
   const left = Buffer.from(token, 'utf8')
-  const right = Buffer.from(expected, 'utf8')
-  return left.length === right.length && timingSafeEqual(left, right)
+  let found: WebhookTokenRoute | undefined
+  for (const route of routes) {
+    const right = Buffer.from(route.token, 'utf8')
+    // Compare every route: returning early would leak which token prefix matched.
+    if (left.length === right.length && timingSafeEqual(left, right)) found = route
+  }
+  return found
 }
 
 function headerValue(request: IncomingMessage, name: string): string | undefined {

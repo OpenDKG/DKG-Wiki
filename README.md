@@ -38,9 +38,9 @@ run it.
   SQLite store and outbox, RDF quad builder with oversized-KA splitting, typed
   Wiki.js/DKG clients, webhook ingest, outbound capture, inbound verification and
   apply, echo suppression, revision DAG decisions, and body-free ACK/inventory
-  coordination over `/api/chat`. **Implemented** and **tested with mocks** (279
+  coordination over `/api/chat`. **Implemented** and **tested with mocks** (289
   tests over recorded `3.5.0` / `v10.0.27` fixtures, including the Mode A
-  isolation, proposal-routing and MCP suites).
+  isolation, proposal-routing, MCP and service-runtime suites).
 - **Bridge MCP surface (B3/C)**: twelve loopback-only tools over stdio or
   `127.0.0.1`/`::1` HTTP, every result framed as untrusted data and every call
   gated by current DKG membership. Read tools use the named accepted head,
@@ -51,6 +51,12 @@ run it.
   `resultingRevisionId` from matching content or timing. **Implemented** and
   **tested with mocks**, including membership revocation/outage, the loopback/proxy
   refusal, refusal rules 3–6, 8, 12 and 16, and the propose → claim → capture trace.
+- **Service runtime (Milestone D, first increment)**: `serve` runs one loopback-only
+  Mode A process with serialized polling, bounded/coalesced webhook triggers,
+  content-free `/healthz`, `/readyz` and `/status`, and idempotent shutdown. Planning
+  stays the default; every live cycle re-checks Wiki.js token scope and current DKG
+  membership before mutating. **Implemented** and **tested with mocks**; Docker
+  packaging and production deployment are **Proposed**.
 - **P5–P7**: recovery/rehydration, hardening and the pilot are **Proposed**.
 - **Mode A isolation**: `mode: shared` is the default and
   `inbound.mode: proposals-only` is enforced — a verified remote revision is retained
@@ -132,7 +138,8 @@ src/domain/     revision envelopes, DAG decisions, namespace policy
 src/storage/    SQLite bridge state (one database per workspace)
 src/adapters/   typed Wiki.js 3.x and DKG V10 HTTP clients
 src/sync/       capture, webhook, inbound verify/apply, echo, DAG, chat
-src/cli/        doctor, init, workspace list, sync [--dry-run]
+src/cli/        doctor, init, workspace list/status, sync, serve
+src/service/    loopback service lifecycle, scheduling and content-free status
 tests/unit/     Vitest suites; no network
 tests/contract/ recorded fixture replays
 tests/integration/ fake Wiki.js + DKG over real SQLite
@@ -170,6 +177,11 @@ node dist/cli/index.js init --wikijs-url https://wiki.example.org \
   inbound apply/proposal. It does still update local bridge metadata in SQLite
   (workspace registration, scan and dry-run diff cursors). A live run requires
   `dryRun: false` in the configuration; `--dry-run` can only add planning.
+- `serve` is the long-lived loopback service. It starts in planning unless
+  `dryRun: false` is explicit, polls each workspace on its configured interval, and
+  accepts bounded webhook hints only when a webhook token is configured. `pnpm start`
+  runs the built `serve` command; `mcp` remains a separate command. Health endpoints
+  and current shutdown limits are in `docs/INSTALL.md`.
 
 ## Development
 
@@ -197,6 +209,7 @@ Node `>=22.13.0`, pnpm `10.32.1`. `package.json` has no `preinstall`/`install`/
 | How replication and recovery work | `docs/protocols/` |
 | What can go wrong | `docs/architecture/THREAT_MODEL.md` |
 | How it is proven | `docs/TEST_PLAN.md` |
+| How to run the bridge service | `docs/INSTALL.md` |
 | What is next, item by item | `docs/BACKLOG.md` |
 | How agents drive it | `AGENTS.md`, `SKILL.md` |
 

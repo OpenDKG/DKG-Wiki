@@ -9,6 +9,7 @@ import { runInit } from './init.js'
 import { runWorkspaceList, runWorkspaceStatus } from './workspace.js'
 import { runSync } from './sync.js'
 import { runMcp } from './mcp.js'
+import { runServe } from './serve.js'
 
 const USAGE = `wikijs-dkg - Wiki.js 3.x <-> OriginTrail DKG V10 bridge
 
@@ -25,6 +26,7 @@ Usage:
   wikijs-dkg workspace status [--config <path>] [--json]
   wikijs-dkg sync [--dry-run] [--direction inbound|outbound|both] [--repair-heads] \\
       [--config <path>] [--json]
+  wikijs-dkg serve [--dry-run] [--host 127.0.0.1|::1] [--port <n>] [--config <path>]
   wikijs-dkg mcp [--stdio | --host 127.0.0.1|::1 --port <n>] [--config <path>]
 
 \`mode\` defaults to \`shared\` (Mode A): Wiki.js is authoritative, pages export to
@@ -37,6 +39,9 @@ upstream writes, and \`--dry-run\` can only add planning, never remove it.
 \`--direction\` defaults to \`both\`: outbound capture plus an inbound scan.
 \`--repair-heads\` rebuilds advisory heads on demand in Mode A/B. VM publishing is
 never called.
+\`serve\` runs the long-lived bridge service on loopback: serialized polling, bounded
+webhook triggers and content-free \`/healthz\`, \`/readyz\` and \`/status\`. It does not
+auto-share; planning stays the default whenever \`dryRun\` is not explicitly false.
 \`mcp\` starts the bridge MCP server: stdio by default, or loopback-only HTTP when
 \`--host\`/\`--port\` are given. There is no approve, publish or page-apply tool.
 Configuration defaults to $WIKIJS_DKG_CONFIG or ./wikijs-dkg.config.json.`
@@ -154,6 +159,20 @@ export async function runCli(
         repairHeads: parsed.values['repair-heads'] === true,
         json
       }, io)
+    }
+
+    if (command === 'serve') {
+      const host = stringValue(parsed, 'host')
+      const port = numberValue(parsed, 'port')
+      return await runServe(
+        loadConfig({ configPath }),
+        {
+          dryRun: parsed.values['dry-run'] === true,
+          ...(host === undefined ? {} : { host }),
+          ...(port === undefined ? {} : { port })
+        },
+        io
+      )
     }
 
     if (command === 'mcp') {

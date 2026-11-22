@@ -44,11 +44,7 @@ export interface WorkspaceStatusEntry {
  * Content-free delivery status: counts and states only. An empty peer list is
  * reported as `not-configured`, never as a delivery success.
  */
-export async function runWorkspaceStatus(
-  config: Config,
-  io: CliIo,
-  json: boolean
-): Promise<number> {
+export function collectWorkspaceStatuses(config: Config): WorkspaceStatusEntry[] {
   const hasPeers = config.recovery.peers.length > 0
   const statuses: WorkspaceStatusEntry[] = []
   for (const workspace of config.workspaces) {
@@ -82,6 +78,15 @@ export async function runWorkspaceStatus(
       store.close()
     }
   }
+  return statuses
+}
+
+export async function runWorkspaceStatus(
+  config: Config,
+  io: CliIo,
+  json: boolean
+): Promise<number> {
+  const statuses = collectWorkspaceStatuses(config)
 
   if (json) {
     io.out(JSON.stringify({ mode: config.mode, inboundMode: config.inbound.mode, workspaces: statuses }, null, 2))

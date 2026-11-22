@@ -514,6 +514,8 @@ export interface InboundScanOptions {
   dryRun?: boolean
   since?: string
   candidates?: InboundCandidate[]
+  /** Cooperative shutdown: stop before the next candidate, never mid-request. */
+  shouldStop?: () => boolean
 }
 
 /** Both switches must agree before a verified revision is written to Wiki.js. */
@@ -624,7 +626,12 @@ export async function scanInbound(
   }
   let newest: string | undefined
   let holdAt: string | undefined
+  let stopped = false
   for (const candidate of candidates) {
+    if (options.shouldStop?.() === true) {
+      stopped = true
+      break
+    }
     const at = Date.parse(candidate.createdAt)
     if (Number.isFinite(at)) {
       if (newest === undefined || at > (Date.parse(newest) || 0)) newest = candidate.createdAt
@@ -712,7 +719,7 @@ export async function scanInbound(
     }
   }
 
-  if (!dryRun) {
+  if (!dryRun && !stopped) {
     const target = holdAt === undefined ? newest : justBefore(holdAt)
     if (target !== undefined && target !== '') {
       advanceInboundCursor(context.store, context.workspace.contextGraphId, target)

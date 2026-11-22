@@ -162,6 +162,29 @@ shapes**, never copied Wiki.js source or prompts.
     literal `--token`/`--dkg-token` is used for the one-time check but not persisted.
     Missing, empty, malformed or ambiguous references fail before HTTP, and neither
     output nor errors contain the sentinel value. Webhook references stay optional.
+44. **Service startup polling** — `serve` with the default `dryRun: true` polls and
+    reaches `/readyz` 200 with `plannerOnly: true`; `/healthz` is 200; a prepopulated
+    pending outbox, chat peer and inbound revision cause no share, drain, head repair,
+    apply or suggestion. `/status` reports counts only.
+45. **Cadence and serialization** — two workspaces with different intervals run on
+    their own cadence; cycle intervals never overlap; a burst of webhook triggers is
+    coalesced into a bounded number of follow-up cycles, not one cycle per delivery.
+46. **Webhook token boundaries** — two workspaces with distinct tokens: each token
+    triggers only its workspace; a forged token is `401`; a valid token with another
+    site id triggers nothing; `/webhook` is `404` when no token is configured.
+47. **Live preflight** — with `dryRun: false`, a membership outage degrades readiness
+    without a Wiki.js or DKG mutation; recovery returns 200 and exports; revoked
+    membership degrades with `NOT_A_MEMBER` and stops live work. Doctor output is not
+    used as authority.
+48. **Content-free status/log** — body, title and credential sentinels never appear in
+    `/status`, logs or ready responses; status distinguishes local-shared from
+    peer-delivered without claiming delivery.
+49. **Idempotent shutdown** — two `close()` calls share one shutdown; an issued share
+    finishes; no further cycle or request starts; bind failure leaves no data
+    directory or timer; a CLI child exits 0 on `SIGTERM` and its durable queue
+    survives a restart.
+50. **Planning cannot be bypassed** — `config.dryRun: true` plus live service options
+    still plans; only explicit `dryRun: false` in both places runs the live path.
 
 ## 5. Fake upstream contract
 
@@ -267,7 +290,7 @@ Mode B drill, the security suite and the pilot.
 | A | Mode config validation (shared/federated, proposals-only/federated-apply), doc audit complete, existing suites still green |
 | B | Scenarios 1–11 and 12, 17, 19–20: export, proposals, no inbound write, local-only deployment |
 | C | Scenario 13–18 plus refusal rules 3–5: proposal dedupe, approval trace, unmatched/disabled proposals |
-| D | CLI wizard and Compose smoke test against fakes; one-page install guide executed on a clean host |
+| D | CLI wizard and `serve` runtime tested against fakes; Compose smoke test and clean-host install guide are still **Proposed** |
 | E | Mode B drill §7, 8/8, RTO recorded, backup manifest checksum test |
 | F | Security suite §8, performance §9, pilot with verified delivery accounting |
 | G | Mode C suite scenarios 21–33 unchanged and green |

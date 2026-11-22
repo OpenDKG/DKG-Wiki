@@ -90,6 +90,8 @@ export interface OutboxWorkerOptions {
   now?: () => Date
   jitter?: () => number
   maxIterations?: number
+  /** Cooperative shutdown: stop between work items, never mid-request. */
+  shouldStop?: () => boolean
 }
 
 /** `sha256(workspaceId|pageId|revisionId|kind)` from DATA_MODEL §5. */
@@ -342,6 +344,7 @@ export async function drainOutbox(options: OutboxWorkerOptions): Promise<DrainRe
   await pollRecovery(options, report)
 
   for (let iteration = 0; iteration < maxIterations; iteration += 1) {
+    if (options.shouldStop?.() === true) break
     const rows = options.store.claimOutboxBatchForKinds(DRAIN_KINDS, concurrency, nowIso(options))
     if (rows.length === 0) break
     const groups = new Map<string, OutboxRow[]>()
@@ -354,7 +357,10 @@ export async function drainOutbox(options: OutboxWorkerOptions): Promise<DrainRe
     const outcomes = await Promise.all(
       [...groups.values()].map(async (group) => {
         const groupOutcomes: Array<'done' | 'awaiting' | 'failed'> = []
-        for (const row of group) groupOutcomes.push(await processRow(options, row, report))
+        for (const row of group) {
+          if (options.shouldStop?.() === true) break
+          groupOutcomes.push(await processRow(options, row, report))
+        }
         return groupOutcomes
       })
     )
@@ -371,6 +377,7 @@ async function pollRecovery(
   report: DrainReport
 ): Promise<void> {
   for (const row of options.store.listAwaitingRecoveryOutbox()) {
+    if (options.shouldStop?.() === true) break
     const jobId = row.recovery_job_id
     if (!jobId || row.context_graph_id !== options.workspace.contextGraphId) continue
     report.polls += 1

@@ -13,7 +13,7 @@ export const LOOPBACK_BIND_HOSTS = ['127.0.0.1', '::1'] as const
 
 export function assertLoopbackBindHost(host: string): void {
   if (!(LOOPBACK_BIND_HOSTS as readonly string[]).includes(host)) {
-    throw new Error('MCP HTTP server must bind 127.0.0.1 or ::1')
+    throw new Error('HTTP server must bind 127.0.0.1 or ::1')
   }
 }
 

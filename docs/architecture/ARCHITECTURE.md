@@ -197,6 +197,15 @@ One container or systemd unit per wiki, one process. Requirements:
 - Writable `BRIDGE_DATA_DIR` (SQLite; the durable revision store)
 - Mode B: a backup target the operator controls
 
+`wikijs-dkg serve` is the single long-lived process. It binds loopback only, runs one
+serialized cycle at a time, and wakes on each workspace's `pollIntervalMs` or a
+bounded webhook hint. Planning is the default (`dryRun: true`); a live cycle first
+proves the Wiki.js token is not administrative and that the bridge agent is a current
+member of the workspace graph. `/healthz` is liveness only; `/readyz` is `200` only
+after a successful permitted cycle. Shutdown waits for an issued mutation to finish,
+then stops at the next work-item boundary. Docker/systemd packaging is a later
+increment (`docs/BACKLOG.md` D2).
+
 ### Mode C / three-node pilot
 
 ```
@@ -235,9 +244,11 @@ single workspace is out of scope for 0.1.
 ## 9. Observability
 
 - Structured Pino logs, one line per state transition, tokens redacted.
-- `/status` (Proposed): export cursor, inbound cursor, outbox depth by state,
-  conflicts (`divergent`, `blocked_locked`, `path_conflict`), open recovery requests,
-  SSE state, unacked revisions, and `delivery{local_shared, peer_acked}` counts.
+- `/status` (Implemented for the service; **tested with mocks**): effective dry-run,
+  service state, cycle timing/counters, and per-workspace outbox depth, open
+  proposals, recovery counts, unacked revisions and
+  `delivery{local_shared, peer_delivered}` counts. It reuses the same collector as
+  `workspace status`; no raw sync report, path, title, body or upstream error text.
 - Metrics (Milestone F): `capture_lag_seconds`, `apply_lag_seconds`,
   `outbox_depth{state}`, `local_shared_total`, `peer_acked_total`,
   `chunk_failures_total`, `share_recovery_open`, `divergent_pages`,

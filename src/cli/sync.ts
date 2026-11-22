@@ -33,6 +33,10 @@ export interface SyncArgs {
   direction: SyncDirection
   /** Rebuild advisory DKG heads outside Mode C; off by default in Mode A/B. */
   repairHeads?: boolean
+  /** Internal service selection; policy/known-page context still comes from all workspaces. */
+  workspaceIds?: readonly string[]
+  /** Cooperative shutdown between work items; never cancels an issued request. */
+  shouldStop?: () => boolean
 }
 
 interface PlannedPage {
@@ -167,11 +171,16 @@ export async function runSync(config: Config, args: SyncArgs, io: CliIo): Promis
   // (DKG shares, outbox drain, chat, head repair, Wiki.js apply/proposal) are
   // suppressed.
   const dryRun = config.dryRun || args.dryRun
+  const selected =
+    args.workspaceIds === undefined
+      ? config.workspaces
+      : config.workspaces.filter((workspace) => args.workspaceIds!.includes(workspace.workspaceId))
 
   if (dryRun) {
     const plans: WorkspacePlan[] = []
-    for (const workspace of config.workspaces) {
-      plans.push(await planWorkspace(workspace, config, policies, identities, knownPages, args.direction))
+    for (const workspace of selected) {
+      if (args.shouldStop?.() === true) break
+      plans.push(await planWorkspace(workspace, config, policies, identities, knownPages, args))
     }
     const report: SyncPlan = {
       dryRun: true,
@@ -193,7 +202,8 @@ export async function runSync(config: Config, args: SyncArgs, io: CliIo): Promis
   }
 
   const reports: LiveWorkspaceReport[] = []
-  for (const workspace of config.workspaces) {
+  for (const workspace of selected) {
+    if (args.shouldStop?.() === true) break
     reports.push(await liveWorkspace(workspace, config, policies, identities, knownPages, args))
   }
   const report: LiveReport = {
@@ -342,16 +352,18 @@ async function planWorkspace(
   policies: WorkspacePolicy[],
   identities: Map<string, { authorIdentity: string; nodeIdentity: string }>,
   knownPages: Map<string, KnownPage>,
-  direction: SyncDirection
+  args: SyncArgs
 ): Promise<WorkspacePlan> {
-  const context = await openCaptureContext(workspace, config, policies, identities, knownPages)
+  const { direction } = args
+  const context = await openCaptureContext(workspace, config, policies, identities, knownPages, args)
   try {
     const results = direction === 'inbound' ? [] : await scanWorkspacePages(context, 'plan')
     if (direction !== 'inbound') results.push(...(await captureDeletedPages(context, 'plan')))
     const plan = aggregatePlan(workspace, results)
     if (direction !== 'outbound') {
       plan.inbound = await scanInbound(inboundContext(workspace, config, policies, context), {
-        dryRun: true
+        dryRun: true,
+        ...(args.shouldStop === undefined ? {} : { shouldStop: args.shouldStop })
       })
     }
     plan.diff = recordDryRunDiff(context.store, workspace.workspaceId, plan.pages)
@@ -374,10 +386,8 @@ async function liveWorkspace(
   args: SyncArgs
 ): Promise<LiveWorkspaceReport> {
   const { direction } = args
-  const context = await openCaptureContext(workspace, config, policies, identities, knownPages)
+  const context = await openCaptureContext(workspace, config, policies, identities, knownPages, args)
   const dkg = new DkgClient({ baseUrl: workspace.dkg.baseUrl, token: workspace.dkg.token })
-  const now = new Date().toISOString()
-  context.store.recoverInflightOutbox(now)
 
   const captured: LiveWorkspaceReport['captured'] = []
   const skipped: SkippedPage[] = []
@@ -385,7 +395,9 @@ async function liveWorkspace(
   let unchanged = 0
 
   try {
-    if (direction !== 'inbound') {
+    // Recover inflight rows only once the store is owned by this cleanup-protected block.
+    context.store.recoverInflightOutbox(new Date().toISOString())
+    if (direction !== 'inbound' && args.shouldStop?.() !== true) {
       const results = await scanWorkspacePages(context, 'enqueue')
       results.push(...(await captureDeletedPages(context, 'enqueue')))
       for (const result of results) {
@@ -417,19 +429,29 @@ async function liveWorkspace(
       },
       concurrency: config.outboxConcurrency,
       maxKaBytes: config.maxKaBytes,
-      ...(config.recovery.peers.length === 0 ? {} : { peers: config.recovery.peers })
+      ...(config.recovery.peers.length === 0 ? {} : { peers: config.recovery.peers }),
+      ...(args.shouldStop === undefined ? {} : { shouldStop: args.shouldStop })
     }
     // Advisory heads are a Mode C repair tool; Mode A writes them only on export.
-    const repair = direction !== 'inbound' && (config.mode === 'federated' || args.repairHeads === true)
+    const repair =
+      direction !== 'inbound' &&
+      args.shouldStop?.() !== true &&
+      (config.mode === 'federated' || args.repairHeads === true)
     const headsRepaired = repair ? repairHeads(worker) : 0
-    const drain = direction === 'inbound'
+    const drain = direction === 'inbound' || args.shouldStop?.() === true
       ? emptyDrain()
       : await drainOutbox(worker)
-    const inbound = direction !== 'outbound'
-      ? await scanInbound(inboundContext(workspace, config, policies, context))
+    const inbound = direction !== 'outbound' && args.shouldStop?.() !== true
+      ? await scanInbound(inboundContext(workspace, config, policies, context), {
+          ...(args.shouldStop === undefined ? {} : { shouldStop: args.shouldStop })
+        })
       : undefined
     let chat: ChatReport | undefined
-    if (direction !== 'outbound' && config.recovery.peers.length > 0) {
+    if (
+      direction !== 'outbound' &&
+      args.shouldStop?.() !== true &&
+      config.recovery.peers.length > 0
+    ) {
       try {
         const poll = await pollChat({
           store: context.store,
@@ -523,7 +545,8 @@ async function openCaptureContext(
   config: Config,
   policies: WorkspacePolicy[],
   identities: Map<string, { authorIdentity: string; nodeIdentity: string }>,
-  knownPages: Map<string, KnownPage>
+  knownPages: Map<string, KnownPage>,
+  args: SyncArgs
 ): Promise<CaptureContext> {
   const wiki = new WikiJsClient({
     baseUrl: workspace.wikijs.baseUrl,
@@ -554,14 +577,19 @@ async function openCaptureContext(
     dataDir: config.dataDir,
     filename: workspaceStoreFilename(workspace.workspaceId)
   })
-  store.upsertWorkspace({
-    workspace_id: workspace.workspaceId,
-    site_id: workspace.wikijs.siteId,
-    context_graph_id: workspace.contextGraphId,
-    namespaces_json: JSON.stringify(workspace.namespaces),
-    role: 'primary',
-    created_at: new Date().toISOString()
-  })
+  try {
+    store.upsertWorkspace({
+      workspace_id: workspace.workspaceId,
+      site_id: workspace.wikijs.siteId,
+      context_graph_id: workspace.contextGraphId,
+      namespaces_json: JSON.stringify(workspace.namespaces),
+      role: 'primary',
+      created_at: new Date().toISOString()
+    })
+  } catch (error) {
+    store.close()
+    throw error
+  }
 
   return {
     config,
@@ -571,7 +599,8 @@ async function openCaptureContext(
     store,
     authorIdentity: identity.authorIdentity,
     nodeIdentity: identity.nodeIdentity,
-    knownPages
+    knownPages,
+    ...(args.shouldStop === undefined ? {} : { shouldStop: args.shouldStop })
   }
 }
 
@@ -589,6 +618,7 @@ async function scanWorkspacePages(
   let processed = 0
 
   while (processed < config.maxScanPages) {
+    if (context.shouldStop?.() === true) break
     const batch = await wiki.searchPages({
       limit,
       offset,
@@ -603,6 +633,7 @@ async function scanWorkspacePages(
     let consumed = 0
     const tasks: Array<() => Promise<CaptureResult>> = []
     for (const result of batch) {
+      if (context.shouldStop?.() === true) break
       consumed += 1
       processed += 1
       const knownKey = `${workspace.wikijs.siteId}\u0000${result.id}`

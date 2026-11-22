@@ -17,6 +17,7 @@ import { queueRecoveryRequest } from '../sync/chat.js'
 import { addSourceNote, getRelatedKnowledge } from '../sync/notes.js'
 import { PROPOSAL_COOLDOWN_MS, submitSuggestionSafely } from '../sync/proposals.js'
 import { renderMarkdown } from '../sync/inbound.js'
+import { assertCurrentMembership, MembershipError } from '../sync/membership.js'
 import { wikiLockKey } from '../sync/locks.js'
 import { logger } from '../logger.js'
 
@@ -43,29 +44,21 @@ class ToolRefusal extends Error {
 
 type ToolResult = ReturnType<typeof result>
 
-function normalizeAgentIdentity(value: string): string {
-  const lower = value.trim().toLowerCase()
-  return lower.startsWith('did:dkg:agent:') ? lower.slice('did:dkg:agent:'.length) : lower
-}
-
-/** Current DKG membership is authority; cached config and SQLite are not. */
+/** Keep the MCP envelope mapping while sharing the membership check with the service. */
 async function assertWorkspaceMembership(
   dkg: DkgClient,
   workspace: WorkspaceConfig
 ): Promise<void> {
-  let identity: Awaited<ReturnType<DkgClient['getAgentIdentity']>>
-  let participants: Awaited<ReturnType<DkgClient['listParticipants']>>
   try {
-    identity = await dkg.getAgentIdentity()
-    participants = await dkg.listParticipants(workspace.contextGraphId)
-  } catch {
+    await assertCurrentMembership(dkg, workspace)
+  } catch (error) {
+    if (error instanceof MembershipError) {
+      throw error.code === 'NOT_A_MEMBER'
+        ? new ToolRefusal(403, 'NOT_A_MEMBER')
+        : new ToolRefusal(503, 'MEMBERSHIP_UNAVAILABLE')
+    }
     throw new ToolRefusal(503, 'MEMBERSHIP_UNAVAILABLE')
   }
-  const self = normalizeAgentIdentity(
-    identity.agentDid ?? `did:dkg:agent:${identity.agentAddress}`
-  )
-  const members = new Set(participants.allowedAgents.map(normalizeAgentIdentity))
-  if (!members.has(self)) throw new ToolRefusal(403, 'NOT_A_MEMBER')
 }
 
 function scopeFailure(error: unknown): Record<string, unknown> {
