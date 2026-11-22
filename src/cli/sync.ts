@@ -599,9 +599,19 @@ async function scanWorkspacePages(
     for (const result of batch) {
       consumed += 1
       processed += 1
+      const knownKey = `${workspace.wikijs.siteId}\u0000${result.id}`
+      const known = context.knownPages.get(knownKey)
       const prefilter = matchPagePath(result.path, context.policies)
       if (!prefilter.allowed) {
-        if (prefilter.reason === 'EXCLUDED_PATH') {
+        if (known?.contextGraphId === workspace.contextGraphId) {
+          // The immutable site/page id names this workspace's mapping; route it
+          // through capture so the shared restriction invalidation runs even
+          // though the new path is outside policy.
+          if (!seen.has(result.id)) {
+            seen.add(result.id)
+            tasks.push(() => capturePage(context, result.id, { mode, locale: result.locale }))
+          }
+        } else if (prefilter.reason === 'EXCLUDED_PATH') {
           const owner = matchWorkspace(result.path, context.policies)
           if (owner?.workspaceId === workspace.workspaceId && isExcludedPath(result.path, owner)) {
             tasks.push(async () => ({ status: 'skipped', reason: prefilter.reason, path: result.path }))
@@ -611,6 +621,10 @@ async function scanWorkspacePages(
         continue
       }
       if (prefilter.workspace.workspaceId !== workspace.workspaceId) {
+        if (known?.contextGraphId === workspace.contextGraphId && !seen.has(result.id)) {
+          seen.add(result.id)
+          tasks.push(() => capturePage(context, result.id, { mode, locale: result.locale }))
+        }
         if (processed >= config.maxScanPages) break
         continue
       }
@@ -620,31 +634,36 @@ async function scanWorkspacePages(
       }
       seen.add(result.id)
 
-      const known = context.knownPages.get(`${workspace.wikijs.siteId}\u0000${result.id}`)
       if (known) {
         const move = detectCrossGraphMove(known.path, result.path, context.policies)
         if (!move.allowed) {
-          store.writeAudit({
-            ts: new Date().toISOString(),
-            principal: 'bridge',
-            action: 'capture',
-            context_graph_id: move.fromContextGraphId,
-            target_context_graph_id: move.toContextGraphId,
-            global_page_id: known.globalPageId,
-            revision_id: null,
-            submission_id: null,
-            ka_name: null,
-            idempotency_key: null,
-            outcome: 'blocked',
-            error_code: move.code
-          })
-          tasks.push(async () => ({
-            status: 'skipped',
-            reason: move.code,
-            path: result.path,
-            fromContextGraphId: move.fromContextGraphId,
-            toContextGraphId: move.toContextGraphId
-          }))
+          if (known.contextGraphId === workspace.contextGraphId) {
+            // Same shared path: capture restricts the source mapping under locks.
+            tasks.push(() => capturePage(context, result.id, { mode, locale: result.locale }))
+          } else {
+            // A mapping owned by another graph is not mutated here.
+            store.writeAudit({
+              ts: new Date().toISOString(),
+              principal: 'bridge',
+              action: 'capture',
+              context_graph_id: move.fromContextGraphId,
+              target_context_graph_id: move.toContextGraphId,
+              global_page_id: known.globalPageId,
+              revision_id: null,
+              submission_id: null,
+              ka_name: null,
+              idempotency_key: null,
+              outcome: 'blocked',
+              error_code: move.code
+            })
+            tasks.push(async () => ({
+              status: 'skipped',
+              reason: move.code,
+              path: result.path,
+              fromContextGraphId: move.fromContextGraphId,
+              toContextGraphId: move.toContextGraphId
+            }))
+          }
           if (processed >= config.maxScanPages) break
           continue
         }
@@ -774,7 +793,9 @@ function collectKnownPages(config: Config): Map<string, KnownPage> {
         if (!row.wiki_page_id) continue
         pages.set(`${row.wiki_site_id}\u0000${row.wiki_page_id}`, {
           globalPageId: row.global_page_id,
-          path: row.path
+          path: row.path,
+          workspaceId: workspace.workspaceId,
+          contextGraphId: workspace.contextGraphId
         })
       }
     } finally {

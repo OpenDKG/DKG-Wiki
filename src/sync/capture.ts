@@ -40,6 +40,9 @@ import {
 export interface KnownPage {
   globalPageId: string
   path: string
+  /** Workspace/graph that owns the mapping; never inferred from the new path. */
+  workspaceId?: string
+  contextGraphId?: string
 }
 
 export type CaptureSkipReason =
@@ -212,7 +215,7 @@ async function capturePageObject(
         move.fromContextGraphId,
         move.toContextGraphId
       )
-      restrictKnownMapping(context, existing, move.code)
+      restrictKnownMapping(context, existing, move.code, mode)
       return {
         status: 'skipped',
         reason: move.code,
@@ -235,18 +238,18 @@ async function capturePageObject(
   )
   if (!decision.allowed) {
     const owner = matchWorkspace(page.path, policies)
-    restrictKnownMapping(context, existing, decision.reason)
+    restrictKnownMapping(context, existing, decision.reason, mode)
     if (owner?.workspaceId === workspace.workspaceId || existing) {
       return { status: 'skipped', reason: decision.reason, path: page.path }
     }
     return { status: 'skipped', reason: decision.reason }
   }
   if (decision.workspace.workspaceId !== workspace.workspaceId) {
-    restrictKnownMapping(context, existing, 'OUTSIDE_NAMESPACE')
+    restrictKnownMapping(context, existing, 'OUTSIDE_NAMESPACE', mode)
     return { status: 'skipped', reason: 'OUTSIDE_NAMESPACE', path: page.path }
   }
   if (page.content === undefined) {
-    restrictKnownMapping(context, existing, 'PRIVATE_PAGE')
+    restrictKnownMapping(context, existing, 'PRIVATE_PAGE', mode)
     return { status: 'skipped', reason: 'PRIVATE_PAGE', path: page.path }
   }
 
@@ -268,6 +271,11 @@ async function capturePageObject(
         outcome: 'noop',
         error_code: 'ECHO_SUPPRESSED'
       })
+      if (existing.state === 'restricted') {
+        // Full live eligibility is established and the body is the applied echo:
+        // restore access without creating a revision or changing identity.
+        upsertMapping(context, page, path, existing.global_page_id, existing, nowIso(context))
+      }
     }
     return { status: 'skipped', reason: 'ECHO_SUPPRESSED', path }
   }
@@ -545,9 +553,10 @@ function chooseRevShort(store: Store, pageKey: string, revisionId: string): stri
 function restrictKnownMapping(
   context: CaptureContext,
   existing: PageStateRow | undefined,
-  reason: string
+  reason: string,
+  mode: 'plan' | 'enqueue'
 ): void {
-  if (!existing) return
+  if (!existing || mode === 'plan') return
   const acceptedHeads = (() => {
     try {
       const parsed = JSON.parse(existing.accepted_head_ids_json) as unknown

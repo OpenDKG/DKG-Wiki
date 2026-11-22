@@ -44,6 +44,8 @@ export interface FakeWikiOptions {
   approvalRulesEnabled?: boolean
   /** Status returned by PUT suggestions/self, for ambiguous-write tests. */
   suggestionFailStatus?: number
+  /** Persist the suggestion first, then return this failure status. */
+  suggestionPersistThenFailStatus?: number
   /** Page ids the search lists but a direct read answers 404 for. */
   notFoundOnGet?: string[]
   deleted?: Array<{
@@ -260,6 +262,24 @@ export async function startFakeWikijs(options: FakeWikiOptions): Promise<FakeSer
         return
       }
       if (method === 'PUT') {
+        if (options.suggestionPersistThenFailStatus !== undefined) {
+          const timestamp = nextUpdatedAt()
+          const suggestion: FakeSuggestion = {
+            id: existing?.id ?? randomUUID(),
+            pageId: page.id,
+            content: typeof body?.content === 'string' ? body.content : '',
+            status: 'pending',
+            createdAt: existing?.createdAt ?? timestamp,
+            updatedAt: timestamp
+          }
+          suggestions.set(suggestion.id, suggestion)
+          send(response, options.suggestionPersistThenFailStatus, {
+            statusCode: options.suggestionPersistThenFailStatus,
+            error: 'simulated lost suggestion response',
+            message: 'simulated lost suggestion response'
+          })
+          return
+        }
         if (options.suggestionFailStatus !== undefined) {
           send(response, options.suggestionFailStatus, {
             statusCode: options.suggestionFailStatus,

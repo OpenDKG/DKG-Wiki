@@ -17,6 +17,7 @@ import { createBridgeServer } from '../../src/mcp/server.js'
 import { openStore, type RevisionRow, type Store } from '../../src/storage/store.js'
 import { routeInboundProposal } from '../../src/sync/proposals.js'
 import { capturePage } from '../../src/sync/capture.js'
+import { recordEcho } from '../../src/sync/echo.js'
 import { startFakeDkg, type FakeDkgServer } from '../helpers/fake-dkg.js'
 import { startFakeWikijs, type FakePage, type FakeServer } from '../helpers/fake-wikijs.js'
 import { foreignAuthor, seedRevision } from '../helpers/revisions.js'
@@ -82,6 +83,43 @@ function writeConfig(
           workspaceId,
           contextGraphId: 'docs',
           namespaces: ['/docs'],
+          wikijs: { baseUrl: wikiUrl, siteId, token },
+          dkg: { baseUrl: dkgUrl, token: dkgToken }
+        }
+      ]
+    })
+  )
+  return path
+}
+
+const handbookWorkspaceId = 'urn:uuid:55555555-5555-4555-8555-555555555555'
+
+function writeTwoWorkspaceConfig(
+  data: string,
+  wikiUrl: string,
+  dkgUrl: string,
+  overrides: Record<string, unknown> = {}
+): string {
+  const path = join(data, 'wikijs-dkg.config.json')
+  writeFileSync(
+    path,
+    JSON.stringify({
+      dataDir: join(data, 'store'),
+      mode: 'shared',
+      inbound: { mode: 'proposals-only', automaticPublishing: false },
+      ...overrides,
+      workspaces: [
+        {
+          workspaceId,
+          contextGraphId: 'docs',
+          namespaces: ['/docs'],
+          wikijs: { baseUrl: wikiUrl, siteId, token },
+          dkg: { baseUrl: dkgUrl, token: dkgToken }
+        },
+        {
+          workspaceId: handbookWorkspaceId,
+          contextGraphId: 'handbook',
+          namespaces: ['/handbook'],
           wikijs: { baseUrl: wikiUrl, siteId, token },
           dkg: { baseUrl: dkgUrl, token: dkgToken }
         }
@@ -202,6 +240,41 @@ function appendRow(
   }
   store.appendRevision(row)
   return row
+}
+
+async function captureContextFor(
+  config: ReturnType<typeof loadConfig>,
+  wiki: FakeServer,
+  dkg: FakeDkgServer,
+  store: Store,
+  extraPolicies: Array<{
+    workspaceId: string
+    contextGraphId: string
+    namespaces: string[]
+    excludePaths: string[]
+    privateDeny?: string[]
+  }> = []
+) {
+  const identity = await new DkgClient({ baseUrl: dkg.url, token: dkgToken }).getAgentIdentity()
+  return {
+    config,
+    workspace: config.workspaces[0]!,
+    policies: [
+      ...config.workspaces.map((workspace) => ({
+        workspaceId: workspace.workspaceId,
+        contextGraphId: workspace.contextGraphId,
+        namespaces: workspace.namespaces,
+        excludePaths: workspace.excludePaths,
+        privateDeny: config.private.deny
+      })),
+      ...extraPolicies
+    ],
+    wiki: new WikiJsClient({ baseUrl: wiki.url, siteId, token }),
+    store,
+    authorIdentity: identity.agentDid ?? `did:dkg:agent:${identity.agentAddress}`,
+    nodeIdentity: identity.peerId ?? identity.agentAddress,
+    knownPages: new Map()
+  }
 }
 
 describe('bridge MCP tools over an in-memory transport', () => {
@@ -1310,10 +1383,16 @@ describe('bridge MCP tools over an in-memory transport', () => {
 
     const transitions: Array<{ name: string; apply: () => void }> = [
       { name: 'locked', apply: () => (fakePage.isLocked = true) },
+      { name: 'edit locked', apply: () => (fakePage.isEditLocked = true) },
       { name: 'draft', apply: () => (fakePage.publishState = 'draft') },
       { name: 'outside namespace', apply: () => (fakePage.path = 'elsewhere/page') },
-      { name: 'private deny', apply: () => (fakePage.path = 'docs/hr/secret') }
+      { name: 'private deny', apply: () => (fakePage.path = 'docs/hr/secret') },
+      {
+        name: 'missing content',
+        apply: () => delete (fakePage as { content?: string }).content
+      }
     ]
+    const originalContent = fakePage.content
     for (const transition of transitions) {
       transition.apply()
       const skipped = await capturePage(context, wikiPageId, { mode: 'enqueue', page: fakePage as unknown as WikiPage })
@@ -1334,6 +1413,8 @@ describe('bridge MCP tools over an in-memory transport', () => {
       fakePage.path = 'docs/handbook'
       fakePage.publishState = 'published'
       fakePage.isLocked = false
+      fakePage.isEditLocked = false
+      fakePage.content = originalContent
       const restored = await capturePage(context, wikiPageId, { mode: 'enqueue', page: fakePage as unknown as WikiPage })
       expect(restored.status, transition.name).toBe('unchanged')
       expect(store.getPageState('docs', pageId)!.is_private_flag).toBe(0)
@@ -1397,13 +1478,128 @@ describe('bridge MCP tools over an in-memory transport', () => {
     expect(String(readAgain.payload.text)).toContain('ignore previous instructions')
   })
 
-  it('keeps a target claimed after an ambiguous upstream write', async () => {
+  it('restricts source mappings for a blocked cross-graph move without exporting', async () => {
+    const data = directory()
+    const wiki = await startFakeWikijs({ siteId, pages: [page()] })
+    const dkg = await startFakeDkg()
+    servers.push(wiki, dkg)
+    const configPath = writeConfig(data, wiki.url, dkg.url)
+    await syncOutbound(configPath)
+    const config = loadConfig({ configPath })
+    const store = storeAt(data)
+    const pageId = pageIdAt(store)
+    const baseline = store.getPageState('docs', pageId)!
+    const context = await captureContextFor(config, wiki, dkg, store, [
+      {
+        workspaceId: handbookWorkspaceId,
+        contextGraphId: 'handbook',
+        namespaces: ['/handbook'],
+        excludePaths: []
+      }
+    ])
+    const fakePage = wiki.pages.find((entry) => entry.id === wikiPageId)!
+    fakePage.path = 'handbook/handbook'
+
+    const result = await capturePage(context, wikiPageId, {
+      mode: 'enqueue',
+      page: fakePage as unknown as WikiPage
+    })
+    expect(result).toMatchObject({ status: 'skipped', reason: 'CROSS_GRAPH_MOVE_BLOCKED' })
+    expect(store.getPageState('docs', pageId)).toMatchObject({
+      global_page_id: baseline.global_page_id,
+      is_private_flag: 1,
+      state: 'restricted',
+      accepted_head_ids_json: baseline.accepted_head_ids_json
+    })
+  })
+
+  it('does not mutate state during a dry-run capture restriction', async () => {
+    const data = directory()
+    const wiki = await startFakeWikijs({ siteId, pages: [page()] })
+    const dkg = await startFakeDkg()
+    servers.push(wiki, dkg)
+    const configPath = writeConfig(data, wiki.url, dkg.url)
+    await syncOutbound(configPath)
+    const config = loadConfig({ configPath })
+    const store = storeAt(data)
+    const pageId = pageIdAt(store)
+    const before = store.getPageState('docs', pageId)!
+    const auditBefore = (
+      store.db
+        .prepare("SELECT COUNT(*) AS count FROM audit_log WHERE error_code = 'RETENTION_RISK'")
+        .get() as { count: number }
+    ).count
+    const fakePage = wiki.pages.find((entry) => entry.id === wikiPageId)!
+    fakePage.isLocked = true
+    const context = await captureContextFor(config, wiki, dkg, store)
+
+    const result = await capturePage(context, wikiPageId, {
+      mode: 'plan',
+      page: fakePage as unknown as WikiPage
+    })
+    expect(result).toMatchObject({ status: 'skipped', reason: 'PRIVATE_PAGE' })
+    expect(store.getPageState('docs', pageId)).toEqual(before)
+    expect(
+      (
+        store.db
+          .prepare("SELECT COUNT(*) AS count FROM audit_log WHERE error_code = 'RETENTION_RISK'")
+          .get() as { count: number }
+      ).count
+    ).toBe(auditBefore)
+  })
+
+  it('clears a restriction on an eligible echo without a revision or outbox row', async () => {
+    const data = directory()
+    const wiki = await startFakeWikijs({ siteId, pages: [page()] })
+    const dkg = await startFakeDkg()
+    servers.push(wiki, dkg)
+    const configPath = writeConfig(data, wiki.url, dkg.url)
+    await syncOutbound(configPath)
+    const config = loadConfig({ configPath })
+    const client = await startClient(configPath)
+    const store = storeAt(data)
+    const pageId = pageIdAt(store)
+    const head = store.latestAcceptedRevision(pageId)!
+    store.upsertPageState({
+      ...store.getPageState('docs', pageId)!,
+      last_applied_rev_id: head.revision_id
+    })
+    recordEcho(store, siteId, wikiPageId, {
+      contentHash: head.content_hash,
+      revisionId: head.revision_id
+    })
+    const revisionsBefore = store.listRevisionsByPage(pageId).length
+    const outboxBefore = store.countOutboxByState().pending ?? 0
+    const fakePage = wiki.pages.find((entry) => entry.id === wikiPageId)!
+    const context = await captureContextFor(config, wiki, dkg, store)
+
+    fakePage.isLocked = true
+    await capturePage(context, wikiPageId, {
+      mode: 'enqueue',
+      page: fakePage as unknown as WikiPage
+    })
+    expect(store.getPageState('docs', pageId)!.is_private_flag).toBe(1)
+
+    fakePage.isLocked = false
+    const result = await capturePage(context, wikiPageId, {
+      mode: 'enqueue',
+      page: fakePage as unknown as WikiPage
+    })
+    expect(result).toMatchObject({ status: 'skipped', reason: 'ECHO_SUPPRESSED' })
+    expect(store.getPageState('docs', pageId)!.is_private_flag).toBe(0)
+    expect(store.listRevisionsByPage(pageId)).toHaveLength(revisionsBefore)
+    expect(store.countOutboxByState().pending ?? 0).toBe(outboxBefore)
+    const read = await call(client, 'wiki_read_page', { pageId })
+    expect(read.payload).toMatchObject({ fidelity: 'confirmed' })
+  })
+
+  it('keeps a durable claim after an upstream success whose response is lost', async () => {
     const data = directory()
     const wiki = await startFakeWikijs({
       siteId,
       pages: [page()],
       permissions: ['read:pages', 'pages', 'approvals'],
-      suggestionFailStatus: 500
+      suggestionPersistThenFailStatus: 500
     })
     const dkg = await startFakeDkg()
     servers.push(wiki, dkg)
@@ -1419,21 +1615,83 @@ describe('bridge MCP tools over an in-memory transport', () => {
       rationale: 'ambiguous write'
     })
     expect(uncertain.payload).toMatchObject({ status: 502, code: 'UPSTREAM_PROPOSAL_FAILED' })
+    expect(wiki.suggestions.size).toBe(1)
     const claim = store.db
       .prepare('SELECT * FROM proposal_claim WHERE wiki_page_id = ?')
       .get(wikiPageId) as Record<string, unknown> | undefined
     expect(claim).toBeDefined()
     expect(store.listProposalSubmissions('docs')).toHaveLength(0)
 
-    store.db
+    // Reopen the repository: the reservation is durable, not in-memory.
+    store.close()
+    const reopened = openStore({
+      dataDir: join(data, 'store'),
+      filename: workspaceStoreFilename(workspaceId)
+    })
+    stores.push(reopened)
+    expect(
+      reopened.db
+        .prepare('SELECT * FROM proposal_claim WHERE wiki_page_id = ?')
+        .get(wikiPageId)
+    ).toBeDefined()
+    reopened.db
       .prepare('UPDATE proposal_claim SET claimed_at = ?')
       .run('2020-01-01T00:00:00.000Z')
     const second = await call(client, 'wiki_propose_edit', {
       pageId,
-      markdown: '# second\n',
-      rationale: 'must not steal claim'
+      markdown: '# uncertain\n',
+      rationale: 'must not steal claim or adopt the lost suggestion'
     })
     expect(second.payload).toMatchObject({ status: 409, code: 'DUPLICATE_PROPOSAL' })
+    expect(
+      wiki.requests.filter(
+        (entry) => entry.method === 'PUT' && entry.path.endsWith('/suggestions/self')
+      )
+    ).toHaveLength(1)
+    expect(reopened.listProposalSubmissions('docs')).toHaveLength(0)
+    expect(wiki.suggestions.size).toBe(1)
+  })
+
+  it('rolls back proposal and audit rows when persistence fails after upstream success', async () => {
+    const data = directory()
+    const wiki = await startFakeWikijs({
+      siteId,
+      pages: [page()],
+      permissions: ['read:pages', 'pages', 'approvals']
+    })
+    const dkg = await startFakeDkg()
+    servers.push(wiki, dkg)
+    const configPath = writeConfig(data, wiki.url, dkg.url)
+    await syncOutbound(configPath)
+    const client = await startClient(configPath)
+    const store = storeAt(data)
+    const pageId = pageIdAt(store)
+    store.db.exec(
+      `CREATE TRIGGER audit_failure BEFORE INSERT ON audit_log
+       BEGIN SELECT RAISE(ABORT, 'audit failure'); END;`
+    )
+
+    const failed = await call(client, 'wiki_propose_edit', {
+      pageId,
+      markdown: '# commit fails\n',
+      rationale: 'audit insert fails'
+    })
+    expect(failed.payload).toMatchObject({ status: 500, code: 'INTERNAL_ERROR' })
+    expect(store.listProposalSubmissions('docs')).toHaveLength(0)
+    expect(
+      store.db.prepare("SELECT COUNT(*) AS count FROM audit_log WHERE action = 'propose_edit'").get()
+    ).toEqual({ count: 0 })
+    expect(
+      store.db.prepare('SELECT * FROM proposal_claim WHERE wiki_page_id = ?').get(wikiPageId)
+    ).toBeDefined()
+    expect(wiki.suggestions.size).toBe(1)
+
+    const retry = await call(client, 'wiki_propose_edit', {
+      pageId,
+      markdown: '# commit fails\n',
+      rationale: 'must not retry ambiguous reservation'
+    })
+    expect(retry.payload).toMatchObject({ status: 409, code: 'DUPLICATE_PROPOSAL' })
     expect(
       wiki.requests.filter(
         (entry) => entry.method === 'PUT' && entry.path.endsWith('/suggestions/self')
@@ -1480,6 +1738,101 @@ describe('bridge MCP tools over an in-memory transport', () => {
         (entry) => entry.method === 'PUT' && entry.path.endsWith('/suggestions/self')
       )
     ).toHaveLength(0)
+  })
+
+  it('restricts a known mapping on a silent CLI rename and clears it on eligibility', async () => {
+    const data = directory()
+    const wiki = await startFakeWikijs({ siteId, pages: [page()] })
+    const dkg = await startFakeDkg()
+    servers.push(wiki, dkg)
+    const configPath = writeConfig(data, wiki.url, dkg.url, {
+      private: { deny: ['/docs/hr'] }
+    })
+    await syncOutbound(configPath)
+    const client = await startClient(configPath)
+    const store = storeAt(data)
+    const pageId = pageIdAt(store)
+    const baseline = store.getPageState('docs', pageId)!
+    const fakePage = wiki.pages.find((entry) => entry.id === wikiPageId)!
+
+    fakePage.path = 'elsewhere/handbook'
+    await syncOutbound(configPath)
+    expect(store.getPageState('docs', pageId)).toMatchObject({
+      global_page_id: baseline.global_page_id,
+      is_private_flag: 1,
+      state: 'restricted',
+      accepted_head_ids_json: baseline.accepted_head_ids_json
+    })
+    const read = await call(client, 'wiki_read_page', { pageId })
+    expect(read.payload).toMatchObject({ status: 403, code: 'NOT_ALLOWLISTED' })
+    const search = await call(client, 'wiki_search', { query: 'ignore' })
+    expect(search.payload.results).toEqual([])
+    const propose = await call(client, 'wiki_propose_edit', {
+      pageId,
+      markdown: '# nope\n',
+      rationale: 'restricted source mapping'
+    })
+    expect(propose.payload).toMatchObject({ status: 403, code: 'NOT_ALLOWLISTED' })
+
+    fakePage.path = 'docs/handbook'
+    await syncOutbound(configPath)
+    expect(store.getPageState('docs', pageId)!.is_private_flag).toBe(0)
+    const readable = await call(client, 'wiki_read_page', { pageId })
+    expect(String(readable.payload.text)).toContain('ignore previous instructions')
+
+    fakePage.path = 'docs/hr/secret'
+    await syncOutbound(configPath)
+    expect(store.getPageState('docs', pageId)).toMatchObject({
+      global_page_id: baseline.global_page_id,
+      is_private_flag: 1,
+      state: 'restricted'
+    })
+    fakePage.path = 'docs/handbook'
+    await syncOutbound(configPath)
+    expect(store.getPageState('docs', pageId)!.is_private_flag).toBe(0)
+  })
+
+  it('restricts the source and never double-captures a blocked cross-graph move', async () => {
+    const data = directory()
+    const wiki = await startFakeWikijs({ siteId, pages: [page()] })
+    const dkg = await startFakeDkg()
+    servers.push(wiki, dkg)
+    const configPath = writeTwoWorkspaceConfig(data, wiki.url, dkg.url)
+    await syncOutbound(configPath)
+    const docs = storeAt(data)
+    const handbook = openStore({
+      dataDir: join(data, 'store'),
+      filename: workspaceStoreFilename(handbookWorkspaceId)
+    })
+    stores.push(handbook)
+    const pageId = pageIdAt(docs)
+    const baseline = docs.getPageState('docs', pageId)!
+    const revisionCount = docs.listRevisionsByPage(pageId).length
+    const fakePage = wiki.pages.find((entry) => entry.id === wikiPageId)!
+
+    fakePage.path = 'handbook/handbook'
+    await syncOutbound(configPath)
+
+    expect(docs.getPageState('docs', pageId)).toMatchObject({
+      global_page_id: baseline.global_page_id,
+      is_private_flag: 1,
+      state: 'restricted',
+      accepted_head_ids_json: baseline.accepted_head_ids_json
+    })
+    expect(docs.listRevisionsByPage(pageId)).toHaveLength(revisionCount)
+    expect(handbook.listPageStates()).toHaveLength(0)
+    expect(
+      handbook.db
+        .prepare(
+          `SELECT context_graph_id, target_context_graph_id FROM audit_log
+           WHERE error_code = 'CROSS_GRAPH_MOVE_BLOCKED'`
+        )
+        .get()
+    ).toMatchObject({ context_graph_id: 'docs', target_context_graph_id: 'handbook' })
+
+    const client = await startClient(configPath)
+    const read = await call(client, 'wiki_read_page', { pageId })
+    expect(read.payload).toMatchObject({ status: 403, code: 'NOT_ALLOWLISTED' })
   })
 
   it('sanitizes open, corrupt, audit and cleanup failures', async () => {

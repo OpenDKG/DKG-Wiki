@@ -83,3 +83,22 @@ Acceptance: real SDK/fake upstream + SQLite regressions for all five; existing
 tests updated only where they encoded false guarantees.
 
 Proof commands: same four commands above plus `git status --short`.
+
+## Review round 3 (tight fixes on f70290b)
+
+1. CLI scan prefilters must route a known mapping (immutable site+page id, owning
+   context graph) through the shared capture restriction path for outside namespace,
+   exclusions, other-workspace moves and blocked cross-graph moves. Dry-run must not
+   write restriction state. Live sync without a webhook restricts the source mapping;
+   MCP reads/mutations fail closed. No target-graph duplicate on a blocked move.
+2. Capture echo early return must clear a restriction after full live eligibility and
+   an applied-content hash match, without a revision/outbox/head change.
+3. Regression gaps: fake upstream persists a suggestion then loses the response;
+   reopen SQLite and prove the claim is durable, the second request sends no PUT and
+   does not adopt the unknown suggestion. Inject persistence/audit failure after a
+   successful PUT and prove the transaction rolls back the proposal row while the
+   claim remains; retry is refused. Cover edit-lock, missing-content, cross-graph
+   restriction and dry-run nonmutation.
+
+Acceptance: all existing tests stay green; focused CLI/MCP/capture tests cover the
+above with real SQLite and fake upstream.
