@@ -1,4 +1,4 @@
-export const SCHEMA_VERSION = 4
+export const SCHEMA_VERSION = 5
 
 /** Only `proposed -> accepted|superseded` may update a revision in place. */
 export const REVISIONS_APPEND_ONLY_TRIGGER_SQL = `
@@ -149,6 +149,7 @@ CREATE TABLE proposal_submission (
   wiki_page_id TEXT NOT NULL,
   status TEXT NOT NULL,
   rationale TEXT,
+  resulting_revision_id TEXT,
   created_at TEXT NOT NULL,
   updated_at TEXT NOT NULL,
   PRIMARY KEY (context_graph_id, global_page_id, revision_id)

@@ -40,6 +40,8 @@ export interface FakeWikiOptions {
   permissions?: string[]
   version?: string
   pages: FakePage[]
+  /** `GET .../suggestions/self` `canSubmit`; false simulates missing approval rules. */
+  approvalRulesEnabled?: boolean
   /** Page ids the search lists but a direct read answers 404 for. */
   notFoundOnGet?: string[]
   deleted?: Array<{
@@ -59,6 +61,8 @@ export interface FakeServer {
   suggestions: Map<string, FakeSuggestion>
   /** Simulate a human approving in Wiki.js; the bridge never calls this. */
   approveSuggestion(submissionId: string, reviewerName: string): FakeSuggestion
+  /** Simulate a human rejecting in Wiki.js; the bridge never calls this. */
+  rejectSuggestion(submissionId: string): FakeSuggestion
   close(): Promise<void>
 }
 
@@ -243,7 +247,7 @@ export async function startFakeWikijs(options: FakeWikiOptions): Promise<FakeSer
       )
       if (method === 'GET') {
         send(response, 200, {
-          canSubmit: true,
+          canSubmit: options.approvalRulesEnabled !== false,
           isGuest: false,
           submission:
             existing === undefined ? null : { id: existing.id, updatedAt: existing.updatedAt },
@@ -317,7 +321,7 @@ export async function startFakeWikijs(options: FakeWikiOptions): Promise<FakeSer
         description: typeof body?.description === 'string' ? body.description : '',
         content: typeof body?.content === 'string' ? body.content : '',
         tags: Array.isArray(body?.tags) ? (body.tags as string[]) : [],
-        publishState: 'published',
+        publishState: body?.publishState === 'draft' ? 'draft' : 'published',
         updatedAt: nextUpdatedAt()
       }
       pages.push(created)
@@ -413,6 +417,14 @@ export async function startFakeWikijs(options: FakeWikiOptions): Promise<FakeSer
       page.editor = reviewerName
       suggestion.status = 'approved'
       suggestion.updatedAt = page.updatedAt
+      return suggestion
+    },
+    rejectSuggestion(submissionId) {
+      const suggestion = suggestions.get(submissionId)
+      if (!suggestion) throw new Error(`no suggestion ${submissionId}`)
+      if (suggestion.status !== 'pending') throw new Error(`suggestion ${submissionId} is not pending`)
+      suggestion.status = 'rejected'
+      suggestion.updatedAt = nextUpdatedAt()
       return suggestion
     },
     close: () => close(server)

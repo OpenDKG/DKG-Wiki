@@ -106,7 +106,12 @@ export async function routeInboundProposal(
     return outcome(revision, 'skipped', 'DUPLICATE_SUBMISSION')
   }
 
-  const target = await resolveTargetPage(context, envelope.path, envelope.locale)
+  const target = await resolveTargetPage(
+    context,
+    envelope.pageId,
+    envelope.path,
+    envelope.locale
+  )
   if (!target) {
     return outcome(revision, 'skipped', 'UNMATCHED_PROPOSAL')
   }
@@ -128,10 +133,23 @@ export async function routeInboundProposal(
 
 async function resolveTargetPage(
   context: InboundContext,
+  pageId: string,
   path: string,
   locale: string
 ): Promise<WikiPage | undefined> {
   const wanted = normalizePath(path)
+  // The local mapping is the cheapest and most authoritative target.
+  const mappedByPage = context.store.getPageState(
+    context.workspace.contextGraphId,
+    pageId
+  )
+  if (mappedByPage?.wiki_page_id) {
+    try {
+      return await context.wiki.getPageById(mappedByPage.wiki_page_id, { locale })
+    } catch (error) {
+      if (!(error instanceof WikiJsError && error.status === 404)) throw error
+    }
+  }
   const mapped = context.store.getPageStateByPath(
     context.workspace.wikijs.siteId,
     wanted,
@@ -157,7 +175,7 @@ async function resolveTargetPage(
 
   // Search is an index, not the tree: a page created after the last reindex is
   // still a valid target when the tree names it.
-  const tree = await context.wiki.listTreePages({ locale })
+  const tree = await context.wiki.listTreePages({ locale, limit: 500 })
   const node = tree.find((entry) => {
     const candidate = normalizePath(
       entry.folderPath === undefined || entry.folderPath === ''
@@ -176,13 +194,10 @@ function recentSubmission(
 ): boolean {
   if (cooldownMs <= 0) return false
   const now = (context.now?.() ?? new Date()).getTime()
-  return context.store
-    .listProposalSubmissions(context.workspace.contextGraphId)
-    .some(
-      (row) =>
-        row.wiki_page_id === wikiPageId &&
-        now - Date.parse(row.created_at) < cooldownMs
-    )
+  return context.store.hasRecentProposalSubmission(
+    wikiPageId,
+    new Date(now - cooldownMs).toISOString()
+  )
 }
 
 async function submitSuggestion(
@@ -215,6 +230,7 @@ async function submitSuggestion(
     wiki_page_id: target.id,
     status: 'pending',
     rationale: `Inbound revision ${envelope.revisionId.slice(7, 23)} from ${envelope.authorIdentity}`,
+    resulting_revision_id: null,
     created_at: timestamp,
     updated_at: timestamp
   }

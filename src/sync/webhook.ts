@@ -3,12 +3,17 @@ import type { IncomingMessage, ServerResponse } from 'node:http'
 import type { WorkspaceConfig } from '../config/index.js'
 import type { Store } from '../storage/store.js'
 
-export const WEBHOOK_EVENTS = [
+export const PAGE_WEBHOOK_EVENTS = [
   'page:create',
   'page:edit',
   'page:rename',
   'page:delete'
 ] as const
+
+/** Approval events are read-only triggers: the bridge records the outcome, never approves. */
+export const SUBMISSION_WEBHOOK_EVENTS = ['submission:approve', 'submission:reject'] as const
+
+export const WEBHOOK_EVENTS = [...PAGE_WEBHOOK_EVENTS, ...SUBMISSION_WEBHOOK_EVENTS] as const
 
 export type WebhookEvent = (typeof WEBHOOK_EVENTS)[number]
 
@@ -16,6 +21,7 @@ export interface WebhookPayload {
   event: WebhookEvent
   siteId: string
   pageId: string
+  submissionId?: string
   deliveryId: string
   remoteAddr: string | null
 }
@@ -82,8 +88,22 @@ export function createWebhookHandler(
       raw.pageId,
       nested(raw.page, 'id')
     )
-    if (!event || !siteId || !pageId) {
-      send(response, 400, { error: 'event, siteId and pageId are required' })
+    const submissionId = firstString(
+      nested(data, 'submissionId'),
+      nested(nested(data, 'submission'), 'id'),
+      raw.submissionId
+    )
+    const isSubmission = event?.startsWith('submission:') === true
+    if (
+      !event ||
+      !siteId ||
+      (isSubmission ? !submissionId : !pageId)
+    ) {
+      send(response, 400, {
+        error: isSubmission
+          ? 'event, siteId and submissionId are required'
+          : 'event, siteId and pageId are required'
+      })
       return
     }
 
@@ -93,7 +113,6 @@ export function createWebhookHandler(
       `sha256:${createHash('sha256').update(body, 'utf8').digest('hex')}`
     const remoteAddr = request.socket.remoteAddress ?? null
     const receivedAt = (options.now?.() ?? new Date()).toISOString()
-    const payload: WebhookPayload = { event, siteId, pageId, deliveryId, remoteAddr }
 
     let accepted = 0
     let duplicate = true
@@ -105,13 +124,75 @@ export function createWebhookHandler(
         received_at: receivedAt,
         event,
         site_id: siteId,
-        page_id: pageId,
+        page_id: pageId ?? null,
         remote_addr: remoteAddr,
         accepted: 1
       })
       if (!fresh) continue
       duplicate = false
       accepted += 1
+
+      if (isSubmission) {
+        const proposal = store.findProposalBySubmissionId(submissionId!)
+        if (!proposal || proposal.context_graph_id !== workspace.contextGraphId) continue
+        const approved = event === 'submission:approve'
+        const status = approved ? 'approved' : 'rejected'
+        store.linkProposalCapture(
+          proposal.context_graph_id,
+          proposal.global_page_id,
+          proposal.revision_id,
+          status
+        )
+        let resultingRevisionId: string | null = null
+        if (approved) {
+          const payload: WebhookPayload = {
+            event,
+            siteId,
+            pageId: proposal.wiki_page_id,
+            submissionId: submissionId!,
+            deliveryId,
+            remoteAddr
+          }
+          try {
+            // Capture only reads the page over authenticated REST; the event body
+            // remains an unverified hint and is never used as content.
+            await options.onEvent(payload, workspace)
+          } catch {
+            // The poller remains the backstop for a failed approval trigger.
+          }
+          const state = store.getPageStateByWikiPage(
+            proposal.context_graph_id,
+            workspace.wikijs.siteId,
+            proposal.wiki_page_id
+          )
+          resultingRevisionId = state?.last_exported_rev_id ?? null
+          if (resultingRevisionId !== null) {
+            store.linkProposalCapture(
+              proposal.context_graph_id,
+              proposal.global_page_id,
+              proposal.revision_id,
+              status,
+              resultingRevisionId
+            )
+          }
+        }
+        store.writeAudit({
+          ts: receivedAt,
+          principal: 'bridge',
+          action: approved ? 'proposal_approve' : 'proposal_reject',
+          context_graph_id: proposal.context_graph_id,
+          global_page_id: proposal.global_page_id,
+          revision_id: resultingRevisionId ?? proposal.revision_id,
+          submission_id: submissionId!,
+          ka_name: null,
+          idempotency_key: null,
+          outcome: status,
+          error_code: null
+        })
+        continue
+      }
+
+      const payload: WebhookPayload = { event, siteId, pageId: pageId!, deliveryId, remoteAddr }
       try {
         await options.onEvent(payload, workspace)
       } catch {

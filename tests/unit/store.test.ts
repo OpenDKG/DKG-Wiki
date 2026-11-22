@@ -350,6 +350,7 @@ describe('sqlite store', () => {
       wiki_page_id: '22222222-2222-4222-8222-222222222222',
       status: 'pending',
       rationale: 'test',
+      resulting_revision_id: null,
       created_at: '2026-11-21T10:00:00.000Z',
       updated_at: '2026-11-21T10:00:00.000Z'
     })
@@ -484,7 +485,7 @@ describe('sqlite store', () => {
       store.getRevision('sha256:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb')
         ?.operation
     ).toBe('delete')
-    expect(store.db.prepare('SELECT version FROM schema_meta').get()).toEqual({ version: 4 })
+    expect(store.db.prepare('SELECT version FROM schema_meta').get()).toEqual({ version: 5 })
     expect(() =>
       store.db
         .prepare("UPDATE revisions SET operation = 'create' WHERE revision_id = ?")
@@ -493,7 +494,7 @@ describe('sqlite store', () => {
     store.close()
   })
 
-  it('migrates a v3 store to v4 without losing rows', () => {
+  it('migrates a v3 store to v5 without losing rows', () => {
     const directory = dataDir()
     mkdirSync(directory, { recursive: true })
     const db = new Database(join(directory, 'wikijs-dkg.sqlite'))
@@ -518,7 +519,7 @@ describe('sqlite store', () => {
     db.close()
 
     const store = openStore({ dataDir: directory })
-    expect(store.db.prepare('SELECT version FROM schema_meta').get()).toEqual({ version: 4 })
+    expect(store.db.prepare('SELECT version FROM schema_meta').get()).toEqual({ version: 5 })
     expect(store.listWorkspaces()).toHaveLength(1)
     expect(
       store.recordProposalSubmission({
@@ -529,11 +530,19 @@ describe('sqlite store', () => {
         wiki_page_id: '22222222-2222-4222-8222-222222222222',
         status: 'pending',
         rationale: 'test',
+        resulting_revision_id: null,
         created_at: '2026-11-21T10:00:00.000Z',
         updated_at: '2026-11-21T10:00:00.000Z'
       })
     ).toBe(true)
     expect(store.listProposalSubmissions('docs')).toHaveLength(1)
+    expect(
+      (
+        store.db.prepare('PRAGMA table_info(proposal_submission)').all() as Array<{
+          name: string
+        }>
+      ).map((column) => column.name)
+    ).toContain('resulting_revision_id')
     store.close()
   })
 

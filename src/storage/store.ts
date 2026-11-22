@@ -3,6 +3,7 @@ import { join } from 'node:path'
 import { deflateSync, inflateSync } from 'node:zlib'
 import Database from 'better-sqlite3'
 import type { RevisionOperation } from '../domain/revisions/envelope.js'
+import { matchPagePath, type WorkspacePolicy } from '../domain/workspaces/policy.js'
 import { REVISIONS_APPEND_ONLY_TRIGGER_SQL, SCHEMA_SQL, SCHEMA_VERSION } from './schema.js'
 
 export interface WorkspaceRow {
@@ -99,8 +100,21 @@ export interface ProposalSubmissionRow {
   wiki_page_id: string
   status: string
   rationale: string | null
+  resulting_revision_id: string | null
   created_at: string
   updated_at: string
+}
+
+export interface SearchRevisionsOptions {
+  /** When set, only pages matching this policy are searched. */
+  policies?: readonly WorkspacePolicy[]
+  includeProposed?: boolean
+  limit?: number
+}
+
+export interface NoteKaRef {
+  ka_name: string
+  ts: string
 }
 
 export interface DeliverySummary {
@@ -184,6 +198,22 @@ export interface Store {
     locale: string
   ): PageStateRow | undefined
   listPageStates(): PageStateRow[]
+  /** Page states whose path matches the workspace policy for this graph. */
+  listAllowlistedPageStates(
+    contextGraphId: string,
+    policies: readonly WorkspacePolicy[]
+  ): PageStateRow[]
+  /**
+   * Latest accepted (and optionally proposed) revision per page whose
+   * path/title/body contains every query term. Bodies stay in the store.
+   */
+  searchVerifiedRevisions(
+    contextGraphId: string,
+    query: string,
+    options?: SearchRevisionsOptions
+  ): RevisionRow[]
+  /** Latest accepted revision for a page, or `undefined` when the page has none. */
+  latestAcceptedRevision(globalPageId: string): RevisionRow | undefined
   upsertPageState(row: PageStateRow): void
   appendRevision(row: RevisionRow): boolean
   getRevision(revisionId: string): RevisionRow | undefined
@@ -222,6 +252,20 @@ export interface Store {
     status: string,
     updatedAt: string
   ): void
+  /** Record that a human approved/rejected a submission and which revision resulted. */
+  linkProposalCapture(
+    contextGraphId: string,
+    globalPageId: string,
+    revisionId: string,
+    status: string,
+    resultingRevisionId?: string | null
+  ): void
+  findProposalBySubmissionId(submissionId: string): ProposalSubmissionRow | undefined
+  /** Cooldown check that uses the `proposal_submission_page` index. */
+  hasRecentProposalSubmission(wikiPageId: string, sinceIso: string): boolean
+  /** `ka_name` rows from `audit_log`, for bridge-owned notes only. */
+  listNoteKaNames(contextGraphId: string, globalPageId: string): NoteKaRef[]
+  countOutboxByKind(kind: string): number
   getWorkspaceDeliverySummary(contextGraphId: string, hasPeers: boolean): DeliverySummary
   hasPeerMessage(messageId: string): boolean
   recordPeerMessage(row: PeerMessageRow): boolean
@@ -381,6 +425,15 @@ function initialize(db: Database.Database): void {
     })()
     version = 4
   }
+  // v5 records the revision a human approval produced, so a proposal can be
+  // traced without reading the wiki back. Additive, nullable.
+  if (version === 4) {
+    db.transaction(() => {
+      db.exec('ALTER TABLE proposal_submission ADD COLUMN resulting_revision_id TEXT')
+      db.prepare('UPDATE schema_meta SET version = 5').run()
+    })()
+    version = 5
+  }
   if (version !== SCHEMA_VERSION) {
     throw new Error(
       `Unsupported store schema version ${version ?? 'unknown'} (expected ${SCHEMA_VERSION})`
@@ -460,6 +513,80 @@ export function openStore(options: OpenStoreOptions): Store {
     },
     listPageStates() {
       return db.prepare('SELECT * FROM page_state').all() as PageStateRow[]
+    },
+    listAllowlistedPageStates(contextGraphId, policies) {
+      const rows = db
+        .prepare(
+          'SELECT * FROM page_state WHERE context_graph_id = ? ORDER BY path, locale'
+        )
+        .all(contextGraphId) as PageStateRow[]
+      return rows.filter((row) => {
+        const decision = matchPagePath(row.path, policies)
+        return decision.allowed && decision.workspace.contextGraphId === contextGraphId
+      })
+    },
+    searchVerifiedRevisions(contextGraphId, query, options = {}) {
+      const limit = Math.min(Math.max(options.limit ?? 20, 1), 50)
+      const acceptance = options.includeProposed
+        ? "r.acceptance IN ('accepted', 'proposed')"
+        : "r.acceptance = 'accepted'"
+      const rows = db
+        .prepare(
+          `SELECT r.* FROM revisions r
+           JOIN page_state p ON p.global_page_id = r.global_page_id
+             AND p.context_graph_id = ?
+           WHERE ${acceptance}
+           ORDER BY r.received_at DESC, r.revision_id DESC`
+        )
+        .all(contextGraphId) as RevisionRow[]
+      const allowed =
+        options.policies === undefined
+          ? undefined
+          : new Set(
+              (
+                db
+                  .prepare(
+                    'SELECT global_page_id, path FROM page_state WHERE context_graph_id = ?'
+                  )
+                  .all(contextGraphId) as Array<
+                  Pick<PageStateRow, 'global_page_id' | 'path'>
+                >
+              )
+                .filter((state) => {
+                  const decision = matchPagePath(state.path, options.policies!)
+                  return (
+                    decision.allowed && decision.workspace.contextGraphId === contextGraphId
+                  )
+                })
+                .map((state) => state.global_page_id)
+            )
+      const terms = query
+        .toLowerCase()
+        .split(/\s+/)
+        .filter((term) => term.length > 0)
+      const seen = new Set<string>()
+      const matches: RevisionRow[] = []
+      for (const row of rows) {
+        if (allowed !== undefined && !allowed.has(row.global_page_id)) continue
+        const body = row.body === null ? undefined : inflateSync(row.body).toString('utf8')
+        const haystack = `${row.path}\n${row.title}\n${body ?? ''}`.toLowerCase()
+        if (!terms.every((term) => haystack.includes(term))) continue
+        // Rows arrive newest-first; the first match per page is its latest match.
+        if (seen.has(row.global_page_id)) continue
+        seen.add(row.global_page_id)
+        matches.push(body === undefined ? row : { ...row, body: Buffer.from(body, 'utf8') })
+        if (matches.length >= limit) break
+      }
+      return matches
+    },
+    latestAcceptedRevision(globalPageId) {
+      const row = db
+        .prepare(
+          `SELECT * FROM revisions WHERE global_page_id = ? AND acceptance = 'accepted'
+           ORDER BY received_at DESC, revision_id DESC LIMIT 1`
+        )
+        .get(globalPageId) as RevisionRow | undefined
+      return row ? inflateRevision(row) : undefined
     },
     upsertPageState(row) {
       upsertPageStateRow(db, row)
@@ -650,6 +777,60 @@ export function openStore(options: OpenStoreOptions): Store {
         `UPDATE proposal_submission SET status = ?, updated_at = ?
          WHERE context_graph_id = ? AND global_page_id = ? AND revision_id = ?`
       ).run(status, updatedAt, contextGraphId, globalPageId, revisionId)
+    },
+    linkProposalCapture(
+      contextGraphId,
+      globalPageId,
+      revisionId,
+      status,
+      resultingRevisionId = null
+    ) {
+      db.prepare(
+        `UPDATE proposal_submission
+         SET status = ?, resulting_revision_id = COALESCE(?, resulting_revision_id), updated_at = ?
+         WHERE context_graph_id = ? AND global_page_id = ? AND revision_id = ?`
+      ).run(
+        status,
+        resultingRevisionId,
+        new Date().toISOString(),
+        contextGraphId,
+        globalPageId,
+        revisionId
+      )
+    },
+    findProposalBySubmissionId(submissionId) {
+      return db
+        .prepare('SELECT * FROM proposal_submission WHERE submission_id = ? LIMIT 1')
+        .get(submissionId) as ProposalSubmissionRow | undefined
+    },
+    hasRecentProposalSubmission(wikiPageId, sinceIso) {
+      return (
+        db
+          .prepare(
+            `SELECT 1 AS hit FROM proposal_submission
+             WHERE wiki_page_id = ? AND created_at > ? LIMIT 1`
+          )
+          .get(wikiPageId, sinceIso) !== undefined
+      )
+    },
+    listNoteKaNames(contextGraphId, globalPageId) {
+      return db
+        .prepare(
+          `SELECT ka_name, ts FROM audit_log
+           WHERE context_graph_id = ? AND global_page_id = ?
+             AND action = 'add_source' AND ka_name IS NOT NULL
+           ORDER BY ts DESC LIMIT 50`
+        )
+        .all(contextGraphId, globalPageId) as NoteKaRef[]
+    },
+    countOutboxByKind(kind) {
+      const row = db
+        .prepare(
+          `SELECT COUNT(*) AS count FROM outbox
+           WHERE kind = ? AND state IN ('pending', 'inflight', 'awaiting_recovery')`
+        )
+        .get(kind) as { count: number }
+      return row.count
     },
     getWorkspaceDeliverySummary(contextGraphId, hasPeers) {
       const count = (sql: string): number =>

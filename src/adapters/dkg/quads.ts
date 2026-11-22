@@ -228,6 +228,80 @@ export interface HeadQuadInput {
   generation: number
 }
 
+export function noteKaName(pageKey: string, noteShort: string): string {
+  return `wj-note-${pageKey}-${noteShort}`
+}
+
+export function noteIri(pageKey: string, noteShort: string): string {
+  return iri(`note/${pageKey}/${noteShort}`)
+}
+
+/** `sha256[0:16]` from a note digest, or from the note text when none is supplied. */
+export function noteShortFor(note: string, sha256?: string): string {
+  return digestHex(sha256 ?? `sha256:${sha256Hex(note)}`).slice(0, 16)
+}
+
+export interface NoteQuadInput {
+  pageId: string
+  pageKey: string
+  noteShort: string
+  note: string
+  sha256: string
+  authorIdentity: string
+  createdAt: string
+  url?: string
+}
+
+/** A bridge-owned `wjd:Note`; it names a page but never mutates one. */
+export function buildNoteQuads(input: NoteQuadInput): DkgQuad[] {
+  const subject = noteIri(input.pageKey, input.noteShort)
+  const quads: DkgQuad[] = [
+    quad(subject, RDF_TYPE, iri('Note')),
+    quad(subject, iri('pageId'), literal(input.pageId)),
+    quad(subject, iri('note'), literal(input.note)),
+    quad(subject, iri('sha256'), literal(input.sha256)),
+    quad(subject, iri('authorIdentity'), literal(input.authorIdentity)),
+    quad(subject, iri('createdAt'), literal(input.createdAt, 'dateTime'))
+  ]
+  if (input.url !== undefined) quads.push(quad(subject, iri('url'), literal(input.url)))
+  return quads
+}
+
+export interface ParsedNote {
+  subject: string
+  pageId: string | undefined
+  url: string | undefined
+  note: string | undefined
+  sha256: string | undefined
+  authorIdentity: string | undefined
+  createdAt: string | undefined
+}
+
+/** Note quads from one KA layer; non-note subjects are ignored. */
+export function parseNoteQuads(quads: readonly DkgQuad[]): ParsedNote[] {
+  const subjects = groupBySubject(quads)
+  const notes: ParsedNote[] = []
+  for (const [subject, predicates] of subjects) {
+    const isNote = (predicates.get(RDF_TYPE) ?? []).some((term) => term === iri('Note'))
+    if (!isNote) continue
+    notes.push({
+      subject,
+      pageId: firstValue(predicates, 'pageId'),
+      url: firstValue(predicates, 'url'),
+      note: firstValue(predicates, 'note'),
+      sha256: firstValue(predicates, 'sha256'),
+      authorIdentity: firstValue(predicates, 'authorIdentity'),
+      createdAt: firstValue(predicates, 'createdAt')
+    })
+  }
+  return notes
+}
+
+/** Serialized literal size of a note body; compared with `chunkBudgetBytes`. */
+export function noteLiteralBytes(note: string): number {
+  return rdfLiteralBytes(note)
+}
+
 export function buildHeadQuads(input: HeadQuadInput): DkgQuad[] {
   const pageKey = pageKeyFor(input.pageId)
   const subject = headIri(pageKey, input.workspaceShort)
