@@ -1,4 +1,5 @@
 import { spawn, execFileSync, type ChildProcess } from 'node:child_process'
+import { request as httpRequest } from 'node:http'
 import { existsSync, mkdtempSync, readdirSync, rmSync, statSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -445,6 +446,142 @@ describe('service runtime (fake Wiki.js + DKG)', () => {
     expect(logs.join('')).not.toContain(credentialSentinel)
   })
 
+  it('fails closed on unauthenticated or forbidden Wiki tokens before queued or live writes', async () => {
+    const directory = temporaryDirectory()
+    const permissions = ['read:pages', 'pages']
+    const siteA = 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa'
+    const wsA = `urn:uuid:${siteA}`
+    const wiki = await startFakeWikijs({
+      siteId: siteA,
+      pages: [page('11111111-1111-4111-8111-111111111111', 'docs/one', '# auth\n')],
+      permissions,
+      authenticated: false
+    })
+    const dkg = await startFakeDkg({ participants: { docs: [agentAddress] }, agentAddress })
+    wikis.push(wiki)
+    dkgs.push(dkg)
+    const config = configFor(
+      directory,
+      [
+        {
+          workspaceId: wsA,
+          contextGraphId: 'docs',
+          namespace: '/docs',
+          wikiUrl: wiki.url,
+          dkgUrl: dkg.url,
+          siteId: siteA,
+          pollIntervalMs: 30
+        }
+      ],
+      { dryRun: false }
+    )
+    const service = await start(config)
+
+    await until(async () => {
+      const status = await json(`${service.url}/status`)
+      return (status.body.lastCycle as { code?: string } | undefined)?.code === 'TOKEN_UNAUTHENTICATED'
+    })
+    expect((await json(`${service.url}/readyz`)).status).toBe(503)
+    expect(dkg.state.shareCalls).toBe(0)
+    expect(mutations(wiki)).toEqual([])
+
+    permissions.push('manage:pages')
+    wiki.setAuthenticated(true)
+    await until(async () => {
+      const status = await json(`${service.url}/status`)
+      return (status.body.lastCycle as { code?: string } | undefined)?.code === 'FORBIDDEN_SCOPE'
+    })
+    expect((await json(`${service.url}/readyz`)).status).toBe(503)
+    expect(dkg.state.shareCalls).toBe(0)
+
+    permissions.splice(permissions.indexOf('manage:pages'), 1)
+    await until(async () => (await json(`${service.url}/readyz`)).status === 200)
+    await until(() => dkg.state.shareCalls > 0)
+  })
+
+  it('keeps readiness degraded across multi-workspace cycles until failed workspaces recover', async () => {
+    const directory = temporaryDirectory()
+    const siteA = 'bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb'
+    const siteB = 'cccccccc-cccc-4ccc-8ccc-cccccccccccc'
+    const wikiA = await startFakeWikijs({
+      siteId: siteA,
+      pages: [page('11111111-1111-4111-8111-111111111111', 'docs/a', '# a\n')]
+    })
+    const wikiB = await startFakeWikijs({
+      siteId: siteB,
+      pages: [page('22222222-2222-4222-8222-222222222222', 'handbook/b', '# b\n')]
+    })
+    const participants: Record<string, string[]> = { docs: [agentAddress], handbook: [] }
+    const dkg = await startFakeDkg({ participants, agentAddress })
+    wikis.push(wikiA, wikiB)
+    dkgs.push(dkg)
+    const config = configFor(
+      directory,
+      [
+        {
+          workspaceId: `urn:uuid:${siteA}`,
+          contextGraphId: 'docs',
+          namespace: '/docs',
+          wikiUrl: wikiA.url,
+          dkgUrl: dkg.url,
+          siteId: siteA,
+          pollIntervalMs: 30
+        },
+        {
+          workspaceId: `urn:uuid:${siteB}`,
+          contextGraphId: 'handbook',
+          namespace: '/handbook',
+          wikiUrl: wikiB.url,
+          dkgUrl: dkg.url,
+          siteId: siteB,
+          pollIntervalMs: 5_000
+        }
+      ],
+      { dryRun: false }
+    )
+    const cycles: string[][] = []
+    const service = await start(config, (summary) => cycles.push(summary.workspaceIds))
+    await until(() => cycles.length >= 3)
+    expect((await json(`${service.url}/readyz`)).status).toBe(503)
+    expect((await json(`${service.url}/status`)).body.state).toBe('degraded')
+  })
+
+  it('rejects proxy headers, non-loopback Origin and malformed Host on service endpoints', async () => {
+    const directory = temporaryDirectory()
+    const siteA = 'dddddddd-dddd-4ddd-8ddd-dddddddddddd'
+    const wiki = await startFakeWikijs({ siteId: siteA, pages: [] })
+    const dkg = await startFakeDkg()
+    wikis.push(wiki)
+    dkgs.push(dkg)
+    const webhookToken = 'service-loopback-webhook-token'
+    const config = configFor(directory, [
+      {
+        workspaceId: `urn:uuid:${siteA}`,
+        contextGraphId: 'docs',
+        namespace: '/docs',
+        wikiUrl: wiki.url,
+        dkgUrl: dkg.url,
+        siteId: siteA,
+        webhookToken
+      }
+    ])
+    const service = await start(config)
+
+    const forwarded = await rawHttp(service.url, 'GET', '/status', {
+      'X-Forwarded-For': '203.0.113.10'
+    })
+    expect(forwarded).toBe(403)
+    const evilOrigin = await rawHttp(service.url, 'POST', '/webhook', {
+      Authorization: `Bearer ${webhookToken}`,
+      Origin: 'http://evil.example'
+    })
+    expect(evilOrigin).toBe(403)
+    const evilHost = await rawHttp(service.url, 'GET', '/status', {
+      Host: '127.0.0.1:80@evil.com'
+    })
+    expect(evilHost).toBe(403)
+  })
+
   it('closes twice while an issued share finishes, then stops', async () => {
     const directory = temporaryDirectory()
     const wiki = await startFakeWikijs({
@@ -603,4 +740,30 @@ function newestMtime(directory: string): number {
     else newest = Math.max(newest, stat.mtimeMs)
   }
   return newest
+}
+
+function rawHttp(
+  baseUrl: string,
+  method: 'GET' | 'POST',
+  path: string,
+  headers: Record<string, string>
+): Promise<number> {
+  const url = new URL(baseUrl)
+  return new Promise((resolve, reject) => {
+    const req = httpRequest(
+      {
+        hostname: url.hostname,
+        port: Number(url.port),
+        path,
+        method,
+        headers
+      },
+      (res) => {
+        res.resume()
+        res.on('end', () => resolve(res.statusCode ?? 0))
+      }
+    )
+    req.on('error', reject)
+    req.end(method === 'POST' ? '{}' : undefined)
+  })
 }

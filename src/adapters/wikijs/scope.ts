@@ -2,7 +2,11 @@ import { isForbiddenWikiJsScope } from '../../config/index.js'
 import type { WikiJsClient } from './client.js'
 
 export class WikiScopeError extends Error {
-  readonly code: 'FORBIDDEN_SCOPE' | 'TOKEN_SCOPE' | 'TOKEN_SCOPE_UNAVAILABLE'
+  readonly code:
+    | 'FORBIDDEN_SCOPE'
+    | 'TOKEN_SCOPE'
+    | 'TOKEN_SCOPE_UNAVAILABLE'
+    | 'TOKEN_UNAUTHENTICATED'
 
   constructor(code: WikiScopeError['code'], message: string) {
     super(message)
@@ -16,7 +20,12 @@ const permissionChecks = new WeakMap<WikiJsClient, Promise<string[]>>()
 async function tokenPermissions(wiki: WikiJsClient): Promise<string[]> {
   const cached = permissionChecks.get(wiki)
   if (cached) return cached
-  const check = wiki.getBootstrap().then((bootstrap) => bootstrap.user?.permissions ?? [])
+  const check = wiki.getBootstrap().then((bootstrap) => {
+    if (bootstrap.user?.authenticated !== true) {
+      throw new WikiScopeError('TOKEN_UNAUTHENTICATED', 'Wiki.js token is not authenticated')
+    }
+    return bootstrap.user.permissions ?? []
+  })
   permissionChecks.set(wiki, check)
   try {
     return await check
@@ -28,7 +37,8 @@ async function tokenPermissions(wiki: WikiJsClient): Promise<string[]> {
 
 /**
  * Bridge tokens may never hold administrator scopes, on any path that can write or
- * at MCP startup. A failed bootstrap is treated as unverifiable, never as allowed.
+ * at MCP startup. A failed or unauthenticated bootstrap is treated as unverifiable,
+ * never as allowed.
  */
 export async function assertBridgeTokenScope(
   wiki: WikiJsClient,
@@ -37,7 +47,8 @@ export async function assertBridgeTokenScope(
   let permissions: string[]
   try {
     permissions = await tokenPermissions(wiki)
-  } catch {
+  } catch (error) {
+    if (error instanceof WikiScopeError) throw error
     throw new WikiScopeError('TOKEN_SCOPE_UNAVAILABLE', 'Wiki.js token scope is unavailable')
   }
   const forbidden = permissions.filter(isForbiddenWikiJsScope)

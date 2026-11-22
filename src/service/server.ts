@@ -95,6 +95,7 @@ export async function startService(
   let activeCycle: Promise<void> | undefined
   let closing: Promise<void> | undefined
   const lastRunAt = new Map<string, number>()
+  const workspaceReady = new Map<string, boolean>()
   const pendingWorkspaceIds = new Set<string>()
 
   const effectiveDryRun = (): boolean => config.dryRun || dryRunFlag
@@ -219,7 +220,10 @@ export async function startService(
       code = 'CYCLE_FAILED'
     }
 
-    for (const id of workspaceIds) lastRunAt.set(id, Date.now())
+    for (const id of workspaceIds) {
+      lastRunAt.set(id, Date.now())
+      workspaceReady.set(id, ok)
+    }
     cycles += 1
     if (!ok) failedCycles += 1
     const record: CycleRecord = {
@@ -229,7 +233,8 @@ export async function startService(
       ...(code === undefined ? {} : { code })
     }
     lastCycle = record
-    if (!stopping) state = ok ? 'ready' : 'degraded'
+    const allReady = workspaceReady.size > 0 && [...workspaceReady.values()].every(Boolean)
+    if (!stopping) state = ok && allReady ? 'ready' : 'degraded'
     if (!ok) log.warn({ code, workspaces: workspaceIds.length }, 'service cycle not ready')
     options.onCycle?.({
       startedAt: record.startedAt,

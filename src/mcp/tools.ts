@@ -63,6 +63,7 @@ async function assertWorkspaceMembership(
 
 function scopeFailure(error: unknown): Record<string, unknown> {
   if (error instanceof WikiScopeError) {
+    if (error.code === 'TOKEN_UNAUTHENTICATED') return refusal(401, 'TOKEN_UNAUTHENTICATED')
     if (error.code === 'TOKEN_SCOPE') return refusal(403, 'TOKEN_SCOPE')
     if (error.code === 'FORBIDDEN_SCOPE') return refusal(403, 'FORBIDDEN_SCOPE')
   }

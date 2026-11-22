@@ -985,6 +985,40 @@ describe('bridge MCP tools over an in-memory transport', () => {
     ).toHaveLength(0)
   })
 
+  it('refuses an unauthenticated Wiki bootstrap before an MCP mutation', async () => {
+    const data = directory()
+    const wiki = await startFakeWikijs({
+      siteId,
+      pages: [page()],
+      permissions: ['read:pages', 'pages', 'approvals']
+    })
+    const dkg = await startFakeDkg()
+    servers.push(wiki, dkg)
+    const configPath = writeConfig(data, wiki.url, dkg.url, {
+      write: { enabled: true, paths: ['/agent-notes'], requireApprovalRules: false }
+    })
+    await syncOutbound(configPath)
+    const client = await startClient(configPath)
+    const pageId = pageIdAt(storeAt(data))
+
+    wiki.setAuthenticated(false)
+    const proposed = await call(client, 'wiki_propose_edit', {
+      pageId,
+      markdown: '# Revoked\n',
+      rationale: 'Must be refused'
+    })
+    expect(proposed.payload).toMatchObject({ status: 401, code: 'TOKEN_UNAUTHENTICATED' })
+    const drafted = await call(client, 'wiki_create_draft', {
+      path: '/agent-notes/revoked',
+      markdown: '# Revoked\n'
+    })
+    expect(drafted.payload).toMatchObject({ status: 401, code: 'TOKEN_UNAUTHENTICATED' })
+    expect(wiki.suggestions.size).toBe(0)
+    expect(
+      wiki.requests.filter((entry) => entry.method === 'POST' && entry.path.endsWith('/pages'))
+    ).toHaveLength(0)
+  })
+
   it('refuses a draft when exact approval coverage for the target is unproven', async () => {
     const data = directory()
     const wiki = await startFakeWikijs({

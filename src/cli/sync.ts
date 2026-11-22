@@ -554,7 +554,12 @@ async function openCaptureContext(
     token: workspace.wikijs.token
   })
   const bootstrap = await wiki.getBootstrap()
-  const forbidden = (bootstrap.user?.permissions ?? []).filter(isForbiddenWikiJsScope)
+  if (bootstrap.user?.authenticated !== true) {
+    throw new Error(
+      `Wiki.js token for workspace ${workspace.workspaceId} is not authenticated`
+    )
+  }
+  const forbidden = (bootstrap.user.permissions ?? []).filter(isForbiddenWikiJsScope)
   if (forbidden.length > 0) {
     throw new Error(
       `Wiki.js token for workspace ${workspace.workspaceId} holds forbidden permission(s): ${forbidden.join(', ')}`

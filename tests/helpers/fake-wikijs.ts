@@ -38,6 +38,7 @@ export interface RecordedRequest {
 export interface FakeWikiOptions {
   siteId: string
   permissions?: string[]
+  authenticated?: boolean
   version?: string
   pages: FakePage[]
   /** `GET .../suggestions/self` `canSubmit`; false simulates missing approval rules. */
@@ -67,6 +68,7 @@ export interface FakeServer {
   approveSuggestion(submissionId: string, reviewerName: string): FakeSuggestion
   /** Simulate a human rejecting in Wiki.js; the bridge never calls this. */
   rejectSuggestion(submissionId: string): FakeSuggestion
+  setAuthenticated(authenticated: boolean): void
   close(): Promise<void>
 }
 
@@ -127,6 +129,7 @@ export async function startFakeWikijs(options: FakeWikiOptions): Promise<FakeSer
   const suggestions = new Map<string, FakeSuggestion>()
   const version = options.version ?? '3.5.0'
   const permissions = options.permissions ?? ['read:pages', 'write:pages']
+  let authenticated = options.authenticated ?? true
   let writeSequence = 0
 
   const nextUpdatedAt = (): string =>
@@ -151,7 +154,11 @@ export async function startFakeWikijs(options: FakeWikiOptions): Promise<FakeSer
       send(response, 200, {
         site: { id: siteId, hostname: 'wiki.test', title: 'Test Wiki', isEnabled: true },
         flags: {},
-        user: { authenticated: true, name: 'Bridge', permissions },
+        user: {
+          authenticated,
+          name: authenticated ? 'Bridge' : 'Guest',
+          permissions: authenticated ? permissions : ['read:pages']
+        },
         locales: [{ code: 'en', name: 'English' }]
       })
       return
@@ -456,6 +463,9 @@ export async function startFakeWikijs(options: FakeWikiOptions): Promise<FakeSer
       suggestion.status = 'rejected'
       suggestion.updatedAt = nextUpdatedAt()
       return suggestion
+    },
+    setAuthenticated(value) {
+      authenticated = value
     },
     close: () => close(server)
   }
