@@ -25,6 +25,8 @@ export interface FakeWikiOptions {
   permissions?: string[]
   version?: string
   pages: FakePage[]
+  /** Page ids the search lists but a direct read answers 404 for. */
+  notFoundOnGet?: string[]
   deleted?: Array<{
     versionId: string
     pageId: string
@@ -163,7 +165,8 @@ export async function startFakeWikijs(options: FakeWikiOptions): Promise<FakeSer
     )
     if (pageMatch) {
       const page = pages.find((entry) => entry.id === pageMatch[1])
-      if (!page) {
+      const hidden = (options.notFoundOnGet ?? []).includes(pageMatch[1]!)
+      if (!page || hidden) {
         send(response, 404, { statusCode: 404, error: 'Not Found', message: 'No such page' })
         return
       }

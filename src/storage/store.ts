@@ -106,6 +106,8 @@ export interface OutboxUpdate {
   recovery_job_id?: string | null
   last_error?: string | null
   updated_at?: string
+  /** Replacement payload, e.g. recovery metadata after a 503. */
+  payloadJson?: string
 }
 
 export interface RecordRevisionExportInput {
@@ -411,6 +413,7 @@ export function openStore(options: OpenStoreOptions): Store {
       if (patch.recovery_job_id !== undefined) assign('recovery_job_id', patch.recovery_job_id)
       if (patch.last_error !== undefined) assign('last_error', patch.last_error)
       if (patch.updated_at !== undefined) assign('updated_at', patch.updated_at)
+      if (patch.payloadJson !== undefined) assign('payload_json', patch.payloadJson)
       if (columns.length === 0) return
       db.prepare(`UPDATE outbox SET ${columns.join(', ')} WHERE id = ?`).run(...values, id)
     },

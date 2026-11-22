@@ -82,7 +82,10 @@ describe('DKG v10.0.27 contract', () => {
       }
       if (request.url.pathname.endsWith('/wm/write')) return jsonResponse({ ok: true })
       if (request.url.pathname.endsWith('/swm/share')) {
-        return jsonResponse({ state: 'swm-shared', kaName: 'wj-rev-1', localOnly: true }, 201)
+        return jsonResponse(
+          { state: 'swm-shared', kaName: 'wj-rev-1', localOnly: true, swmShared: true },
+          201
+        )
       }
       if (request.url.pathname === '/api/knowledge-assets/swm/share-jobs/job-123') {
         return jsonResponse(fixture('dkg-10.0.27', 'share-job.json'))
@@ -107,7 +110,7 @@ describe('DKG v10.0.27 contract', () => {
     const finalized = await dkg.finalizeWm('wj-rev-1', { contextGraphId: 'docs' })
     expect(finalized.kaUal).toBe('did:dkg:ka:docs:1')
     const shared = await dkg.shareSwm('wj-rev-1', { contextGraphId: 'docs' })
-    expect(shared).toMatchObject({ state: 'swm-shared', localOnly: true })
+    expect(shared).toMatchObject({ state: 'swm-shared', localOnly: true, swmShared: true })
     expect((await dkg.getShareJob('job-123')).state).toBe('succeeded')
     await dkg.querySparql({
       sparql: 'SELECT * WHERE { ?s ?p ?o }',
@@ -194,6 +197,48 @@ describe('DKG v10.0.27 contract', () => {
       limitBytes: 60_000,
       actualBytes: 70_000
     })
+  })
+
+  it('rejects a 207 partial share and an unconfirmed SWM layer', async () => {
+    stub((request) => {
+      if (request.url.pathname.includes('/partial/')) {
+        return jsonResponse(
+          {
+            state: 'wm-sealed',
+            swmShared: false,
+            partial: true,
+            failedPhase: 'swm-write',
+            code: 'SWM_SHARE_PARTIAL',
+            error: 'Share is partial',
+            recoveryJobId: 'job-9'
+          },
+          207
+        )
+      }
+      if (request.url.pathname.endsWith('/swm/share')) {
+        return jsonResponse({ state: 'finalized', ok: true }, 200)
+      }
+      return jsonResponse({ error: 'unexpected' }, 404)
+    })
+
+    const partial = await client()
+      .shareSwm('partial', { contextGraphId: 'docs' })
+      .catch((caught: unknown) => caught)
+    expect(partial).toBeInstanceOf(DkgError)
+    expect(partial).toMatchObject({
+      status: 207,
+      code: 'SWM_SHARE_PARTIAL',
+      partial: true,
+      failedPhase: 'swm-write',
+      swmShared: false,
+      recoveryJobId: 'job-9'
+    })
+
+    const unconfirmed = await client()
+      .shareSwm('wj-rev-1', { contextGraphId: 'docs' })
+      .catch((caught: unknown) => caught)
+    expect(unconfirmed).toBeInstanceOf(DkgError)
+    expect(unconfirmed).toMatchObject({ status: 207, code: 'SWM_NOT_SHARED', swmShared: undefined })
   })
 
   it('types SHARE_OWNER_CONFLICT without inventing recovery metadata', async () => {

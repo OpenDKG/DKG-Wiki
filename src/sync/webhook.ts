@@ -68,8 +68,20 @@ export function createWebhookHandler(
     }
     const raw = parsed as Record<string, unknown>
     const event = webhookEvent(raw, request)
-    const siteId = firstString(raw.siteId, nested(raw.site, 'id'))
-    const pageId = firstString(raw.pageId, nested(raw.page, 'id'))
+    // Wiki.js 3.5.0 sends `{ event, sentAt, instance, data }`; older builds used flat fields.
+    const data = raw.data && typeof raw.data === 'object' ? (raw.data as Record<string, unknown>) : undefined
+    const siteId = firstString(
+      nested(data, 'siteId'),
+      nested(nested(data, 'site'), 'id'),
+      raw.siteId,
+      nested(raw.site, 'id')
+    )
+    const pageId = firstString(
+      nested(data, 'pageId'),
+      nested(data, 'id'),
+      raw.pageId,
+      nested(raw.page, 'id')
+    )
     if (!event || !siteId || !pageId) {
       send(response, 400, { error: 'event, siteId and pageId are required' })
       return

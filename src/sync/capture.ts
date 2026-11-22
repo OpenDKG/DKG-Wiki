@@ -109,6 +109,17 @@ export async function capturePage(
   wikiPageId: string,
   options: CaptureOptions
 ): Promise<CaptureResult> {
+  // Canonical per-wiki-page lock: a new page has no global id yet, and two concurrent
+  // captures must not both mint one (or both read a stale mapping).
+  const lockKey = `${context.workspace.workspaceId}\u0000wiki:${wikiPageId}`
+  return withPageLock(lockKey, () => capturePageLocked(context, wikiPageId, options))
+}
+
+async function capturePageLocked(
+  context: CaptureContext,
+  wikiPageId: string,
+  options: CaptureOptions
+): Promise<CaptureResult> {
   let page = options.page
   if (!page) {
     try {
@@ -124,16 +135,13 @@ export async function capturePage(
     }
   }
 
-  clearMissingMarker(context, wikiPageId)
+  if (options.mode === 'enqueue') clearMissingMarker(context, wikiPageId)
   const existing = context.store.getPageStateByWikiPage(
     context.workspace.contextGraphId,
     context.workspace.wikijs.siteId,
     page.id
   )
-  const lockKey = `${context.workspace.contextGraphId}\u0000${
-    existing?.global_page_id ?? `wiki:${context.workspace.wikijs.siteId}:${page.id}`
-  }`
-  return withPageLock(lockKey, () => capturePageObject(context, page!, existing, options.mode))
+  return capturePageObject(context, page, existing, options.mode)
 }
 
 async function capturePageObject(
@@ -206,11 +214,13 @@ async function capturePageObject(
   const lastExported = existing?.last_exported_rev_id
     ? store.getRevision(existing.last_exported_rev_id)
     : undefined
+  // Compare against the last exported revision, not `page_state.path`, which a scan may
+  // have refreshed before the rename was classified.
   const operation = !lastExported
     ? 'create'
     : lastExported.deleted === 1
       ? 'restore'
-      : normalizePath(existing!.path) === path
+      : normalizePath(lastExported.path) === path
         ? 'update'
         : 'rename'
 
@@ -268,7 +278,6 @@ async function capturePageObject(
   }
 
   if (mode === 'plan') {
-    upsertMapping(context, page, path, globalPageId, existing, now)
     return { status: 'planned', capture }
   }
   if (!changed) return { status: 'unchanged', capture }
@@ -305,8 +314,10 @@ async function handleMissingPage(
   if (existing.state === 'tombstoned') return { status: 'skipped', reason: 'TOMBSTONED' }
 
   const key = missingCursorKey(context, wikiPageId)
-  const misses = Number.parseInt(context.store.getCursor(key) ?? '0', 10) + 1
-  context.store.setCursor(key, String(misses))
+  const stored = Number.parseInt(context.store.getCursor(key) ?? '0', 10)
+  // A planning run never advances sync state; it reports what a live run would do.
+  const misses = (Number.isFinite(stored) && stored > 0 ? stored : 0) + 1
+  if (mode === 'enqueue') context.store.setCursor(key, String(misses))
   if (misses < 2) return { status: 'skipped', reason: 'MISSING_PAGE' }
 
   return captureTombstone(context, existing, mode)
@@ -328,27 +339,32 @@ async function captureTombstoneLocked(
   mode: 'plan' | 'enqueue'
 ): Promise<CaptureResult> {
   const { store, workspace } = context
-  if (state.state === 'tombstoned') return { status: 'skipped', reason: 'TOMBSTONED' }
-  if (state.last_exported_rev_id) {
-    const last = store.getRevision(state.last_exported_rev_id)
-    if (last?.deleted === 1) return { status: 'skipped', reason: 'TOMBSTONED' }
+  // Re-read under the lock; another capture may have diverged the page meanwhile.
+  const current = store.getPageState(state.context_graph_id, state.global_page_id) ?? state
+  if (current.state === 'divergent') {
+    return { status: 'skipped', reason: 'DIVERGENT', path: current.path }
+  }
+  if (current.state === 'tombstoned') return { status: 'skipped', reason: 'TOMBSTONED' }
+  if (current.last_exported_rev_id) {
+    const lastExport = store.getRevision(current.last_exported_rev_id)
+    if (lastExport?.deleted === 1) return { status: 'skipped', reason: 'TOMBSTONED' }
   }
 
   const now = nowIso(context)
-  const parents = JSON.parse(state.accepted_head_ids_json) as string[]
-  const last = state.last_exported_rev_id
-    ? store.getRevision(state.last_exported_rev_id)
+  const parents = JSON.parse(current.accepted_head_ids_json) as string[]
+  const last = current.last_exported_rev_id
+    ? store.getRevision(current.last_exported_rev_id)
     : undefined
   const revision = createRevisionEnvelope({
     schemaVersion: REVISION_SCHEMA_VERSION,
     workspaceId: workspace.workspaceId,
     contextGraphId: workspace.contextGraphId,
-    pageId: state.global_page_id,
+    pageId: current.global_page_id,
     parentRevisionIds: parents,
     operation: 'delete',
-    path: state.path,
-    locale: state.locale,
-    title: last?.title ?? state.path,
+    path: current.path,
+    locale: current.locale,
+    title: last?.title ?? current.path,
     description: '',
     format: 'markdown',
     content: '',
@@ -363,7 +379,7 @@ async function captureTombstoneLocked(
   })
 
   const chunks = chunkRevision(revision, context.config.chunkBudgetBytes)
-  const pageKey = pageKeyFor(state.global_page_id)
+  const pageKey = pageKeyFor(current.global_page_id)
   const short = chooseRevShort(store, pageKey, revision.revisionId)
   const parts = buildRevisionParts({
     revision,
@@ -374,7 +390,7 @@ async function captureTombstoneLocked(
   })
   const capture: CapturedRevision = {
     page: undefined,
-    globalPageId: state.global_page_id,
+    globalPageId: current.global_page_id,
     revision,
     chunks,
     parts,
@@ -386,12 +402,12 @@ async function captureTombstoneLocked(
 
   if (mode === 'plan') return { status: 'planned', capture }
   if (outboxDepth(store) >= context.config.maxOutboxDepth) {
-    return { status: 'skipped', reason: 'OUTBOX_FULL', path: state.path }
+    return { status: 'skipped', reason: 'OUTBOX_FULL', path: current.path }
   }
   const queued = enqueueRevisionExport(store, {
     workspaceId: workspace.workspaceId,
     contextGraphId: workspace.contextGraphId,
-    pageId: state.global_page_id,
+    pageId: current.global_page_id,
     pageKey,
     revShort: short,
     kaName: revisionKaName(pageKey, short),
@@ -430,7 +446,9 @@ export async function captureDeletedPages(
         entry.pageId
       )
       if (!state) continue
-      context.store.setCursor(missingCursorKey(context, entry.pageId), '2')
+      if (mode === 'enqueue') {
+        context.store.setCursor(missingCursorKey(context, entry.pageId), '2')
+      }
       results.push(await captureTombstone(context, state, mode))
     }
   }

@@ -130,6 +130,23 @@ describe('webhook ingest', () => {
     expect(harness.events.map((entry) => entry.event)).toEqual(['page:delete', 'page:rename'])
   })
 
+  it('accepts the Wiki.js 3.5.0 { event, sentAt, instance, data } payload', async () => {
+    const harness = await start()
+    const pageId = '11111111-1111-4111-8111-111111111111'
+    const response = await post(
+      harness.url,
+      {
+        event: 'page:edit',
+        sentAt: '2026-11-21T10:00:00.000Z',
+        instance: 'wiki.test',
+        data: { siteId, pageId, path: 'docs/onboarding', locale: 'en' }
+      },
+      { 'X-Webhook-Delivery': 'delivery-3.5.0' }
+    )
+    expect(response.status).toBe(202)
+    expect(harness.events[0]).toMatchObject({ event: 'page:edit', siteId, pageId })
+  })
+
   it('refuses a wrong bearer token and an unknown event', async () => {
     const harness = await start()
     const unauthorized = await fetch(harness.url, {

@@ -1,9 +1,12 @@
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 import { DkgClient } from '../../src/adapters/dkg/client.js'
 import {
+  WJD_NS,
+  headKaName,
   pageKeyFor,
   revisionKaName,
-  revisionShort
+  revisionShort,
+  workspaceShortFor
 } from '../../src/adapters/dkg/quads.js'
 import { chunkRevision, REVISION_SCHEMA_VERSION, createRevisionEnvelope } from '../../src/domain/revisions/envelope.js'
 import { openStore, type Store } from '../../src/storage/store.js'
@@ -228,5 +231,152 @@ describe('outbox worker', () => {
     const drained = await drainOutbox(worker())
     expect(drained.heads).toBe(1)
     expect([...dkg.state.kas.keys()]).toContain(headName)
+  })
+
+  it('reclaims an inflight row and then exports it', async () => {
+    const row = enqueue().row
+    const claimed = store.claimOutboxBatch(10, '2026-11-21T10:01:00.000Z')
+    expect(claimed).toHaveLength(1)
+    expect(store.getOutboxByKey(row.idempotency_key)?.state).toBe('inflight')
+
+    expect(store.recoverInflightOutbox('2026-11-21T10:02:00.000Z')).toBe(1)
+    expect(store.getOutboxByKey(row.idempotency_key)?.state).toBe('pending')
+
+    const report = await drainOutbox(worker())
+    expect(report.exported).toBe(1)
+    expect(store.getOutboxByKey(row.idempotency_key)?.state).toBe('done')
+  })
+
+  it('caps a claim at the concurrency limit and serialises one page', async () => {
+    enqueue('# one\n', 'create')
+    enqueue('# two\n', 'update')
+    const limits: number[] = []
+    const spying: Store = {
+      ...store,
+      claimOutboxBatch(limit, now) {
+        limits.push(limit)
+        return store.claimOutboxBatch(limit, now)
+      }
+    }
+
+    const report = await drainOutbox(worker({ store: spying, concurrency: 2 }))
+    expect(Math.max(...limits)).toBe(2)
+    expect(report.exported).toBe(2)
+
+    const creates = dkg.requests.filter(
+      (request) => request.method === 'POST' && request.path === '/api/knowledge-assets'
+    )
+    const shares = dkg.requests.filter(
+      (request) => request.method === 'POST' && request.path.endsWith('/swm/share')
+    )
+    expect(creates.length).toBeGreaterThanOrEqual(2)
+    // The second revision is not created before the first one is shared.
+    expect(dkg.requests.indexOf(shares[0]!)).toBeLessThan(dkg.requests.indexOf(creates[1]!))
+  })
+
+  it('backs off exponentially and stops at maxAttempts', async () => {
+    const failing = await startFakeDkg({ failStatus: 500 })
+    const failingClient = new DkgClient({ baseUrl: failing.url, token: 'dkg-token' })
+    try {
+      const row = enqueue().row
+      const first = await drainOutbox(worker({ dkg: failingClient, maxAttempts: 4 }))
+      expect(first.retried).toBe(1)
+      const afterFirst = store.getOutboxByKey(row.idempotency_key)
+      expect(afterFirst).toMatchObject({
+        state: 'pending',
+        attempts: 1,
+        next_attempt_at: '2026-11-21T10:01:00.750Z'
+      })
+
+      const throttled = await drainOutbox(worker({ dkg: failingClient, maxAttempts: 4 }))
+      expect(throttled.processed).toBe(0)
+
+      await drainOutbox(
+        worker({
+          dkg: failingClient,
+          maxAttempts: 4,
+          now: () => new Date('2026-11-21T10:01:03.000Z')
+        })
+      )
+      expect(store.getOutboxByKey(row.idempotency_key)).toMatchObject({
+        attempts: 2,
+        next_attempt_at: '2026-11-21T10:01:04.500Z'
+      })
+
+      const exhausted = await drainOutbox(
+        worker({
+          dkg: failingClient,
+          maxAttempts: 2,
+          now: () => new Date('2026-11-22T00:00:00.000Z')
+        })
+      )
+      expect(exhausted.failed).toBe(1)
+      expect(store.getOutboxByKey(row.idempotency_key)?.state).toBe('failed')
+    } finally {
+      await failing.close()
+    }
+  })
+
+  it('shares a KA that is only finalized', async () => {
+    const queued = enqueue()
+    const payload = JSON.parse(queued.row.payload_json) as {
+      kaName: string
+      pageKey: string
+      revShort: string
+      envelope: { revisionId: string }
+    }
+    dkg.state.kas.set(payload.kaName, {
+      name: payload.kaName,
+      contextGraphId: 'docs',
+      state: 'finalized',
+      quads: [
+        {
+          subject: `${WJD_NS}rev/${payload.pageKey}/${payload.revShort}`,
+          predicate: `${WJD_NS}revisionId`,
+          object: { value: payload.envelope.revisionId }
+        }
+      ]
+    })
+
+    const report = await drainOutbox(worker())
+    expect(report.exported).toBe(1)
+    expect(revisionShares()).toBe(1)
+    expect(dkg.state.kas.get(payload.kaName)?.state).toBe('swm-shared')
+  })
+
+  it('follows a head 503 recovery without re-sharing', async () => {
+    const headName = headKaName(pageKeyFor(pageId), workspaceShortFor(workspaceId))
+    dkg.state.faults.push({ kind: 'recovery', kaName: headName })
+    enqueue()
+
+    const first = await drainOutbox(worker())
+    expect(first).toMatchObject({ exported: 1, heads: 0, awaitingRecovery: 1 })
+    const headShares = () =>
+      dkg.requests.filter(
+        (request) =>
+          request.method === 'POST' &&
+          request.path.includes('/wj-head-') &&
+          request.path.endsWith('/swm/share')
+      ).length
+    expect(headShares()).toBe(1)
+    expect(store.db.prepare("SELECT state FROM outbox WHERE kind = 'head'").get()).toMatchObject({
+      state: 'awaiting_recovery'
+    })
+
+    const poll = await drainOutbox(worker())
+    expect(poll.polls).toBe(1)
+    expect(headShares()).toBe(1)
+    expect(store.db.prepare("SELECT state FROM outbox WHERE kind = 'head'").get()).toMatchObject({
+      state: 'awaiting_recovery'
+    })
+
+    dkg.state.completeJobs()
+    const third = await drainOutbox(worker())
+    expect(third.heads).toBe(1)
+    expect(headShares()).toBe(1)
+    expect(store.db.prepare("SELECT state FROM outbox WHERE kind = 'head'").get()).toMatchObject({
+      state: 'done'
+    })
+    expect(store.getCursor(headCursorKey('docs', pageId))).toContain('"generation":1')
   })
 })

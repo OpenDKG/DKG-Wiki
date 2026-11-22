@@ -238,17 +238,15 @@ describe('CLI integration against fake Wiki.js and DKG', () => {
 
     const dbFile = join(directory, 'data', `${workspaceId.replace('urn:uuid:', '')}.sqlite`)
     const store = openStore({ dataDir: join(directory, 'data'), filename: `${workspaceId.replace('urn:uuid:', '')}.sqlite` })
-    const state = store.getPageStateByWikiPage('docs', siteId, pages[0]!.id)
-    expect(state?.is_private_flag).toBe(0)
-    expect(state?.path).toBe('/docs/onboarding')
-    const firstPageId = plan.workspaces[0]!.pages[0]!.pageId
-    expect(state?.global_page_id).toBe(firstPageId)
+    // A planning run writes no mapping: the first live sync mints the identity.
+    expect(store.getPageStateByWikiPage('docs', siteId, pages[0]!.id)).toBeUndefined()
+    expect(store.listPageStates()).toHaveLength(0)
     store.close()
+    expect(plan.workspaces[0]!.pages[0]!.pageId).toMatch(/^urn:uuid:/)
 
     const second = await cli(['sync', '--dry-run', '--config', configPath, '--json'])
     const secondPlan = JSON.parse(second.out) as typeof plan
-    expect(secondPlan.workspaces[0]!.pages[0]!.pageId).toBe(firstPageId)
-    expect(secondPlan.workspaces[0]!.pages[0]!.revisionId).toBe(plan.workspaces[0]!.pages[0]!.revisionId)
+    expect(secondPlan.totals.planned).toBe(1)
     expect(existsSync(dbFile)).toBe(true)
   })
 
@@ -360,12 +358,12 @@ describe('CLI integration against fake Wiki.js and DKG', () => {
         ]
       })
 
-      const first = await cli(['sync', '--dry-run', '--config', configPath, '--json'])
+      const first = await cli(['sync', '--config', configPath, '--json'])
       expect(first.code).toBe(0)
       const firstPlan = JSON.parse(first.out) as {
-        workspaces: Array<{ pages: Array<{ pageId: string }> }>
+        workspaces: Array<{ captured: Array<{ pageId: string }> }>
       }
-      const globalId = firstPlan.workspaces[0]!.pages[0]!.pageId
+      const globalId = firstPlan.workspaces[0]!.captured[0]!.pageId
 
       secondWiki = await startFakeWikijs({
         siteId,
@@ -387,18 +385,20 @@ describe('CLI integration against fake Wiki.js and DKG', () => {
       const second = await cli(['sync', '--dry-run', '--config', renamedPath, '--json'])
       expect(second.code).toBe(0)
       const secondPlan = JSON.parse(second.out) as {
-        workspaces: Array<{ pages: Array<{ pageId: string; path: string }> }>
+        workspaces: Array<{ pages: Array<{ pageId: string; path: string; operation: string }> }>
       }
       expect(secondPlan.workspaces[0]!.pages[0]).toMatchObject({
         pageId: globalId,
-        path: '/docs/renamed'
+        path: '/docs/renamed',
+        operation: 'rename'
       })
 
       const store = openStore({
         dataDir: join(directory, 'data'),
         filename: workspaceStoreFilename(workspaceId)
       })
-      expect(store.getPageState('docs', globalId)?.path).toBe('/docs/renamed')
+      // A dry run reports the rename without moving the stored mapping.
+      expect(store.getPageState('docs', globalId)?.path).toBe('/docs/onboarding')
       store.close()
     } finally {
       await firstWiki.close()
@@ -540,7 +540,7 @@ describe('CLI integration against fake Wiki.js and DKG', () => {
       })
 
       const configPath = writeJsonConfig(directory, config(firstWiki.url))
-      await cli(['sync', '--dry-run', '--config', configPath, '--json'])
+      await cli(['sync', '--config', configPath, '--json'])
 
       secondWiki = await startFakeWikijs({
         siteId,
@@ -617,7 +617,7 @@ describe('CLI integration against fake Wiki.js and DKG', () => {
         ]
       })
       const configPath = writeJsonConfig(directory, config(firstWiki.url))
-      await cli(['sync', '--dry-run', '--config', configPath, '--json'])
+      await cli(['sync', '--config', configPath, '--json'])
 
       secondWiki = await startFakeWikijs({
         siteId,

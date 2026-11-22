@@ -31,11 +31,16 @@ export interface FakeJob {
   kaName: string
 }
 
-/** One-shot fault consumed by the next `swm/share`. */
-export type FakeDkgFault =
+/** One-shot fault consumed by the next `swm/share` (optionally only for one KA name). */
+export type FakeDkgFault = (
   | { kind: 'recovery' }
   | { kind: 'conflict'; mutation?: 'same' | 'different' }
   | { kind: 'oversized' }
+  /** 207 Multi-Status: the WM is sealed but the SWM layer is incomplete. */
+  | { kind: 'partial' }
+  /** 200 that never confirms the SWM layer. */
+  | { kind: 'unshared' }
+) & { kaName?: string }
 
 export interface FakeDkgState {
   kas: Map<string, FakeKa>
@@ -112,7 +117,12 @@ export async function startFakeDkg(options: FakeDkgOptions = {}): Promise<FakeDk
     shareCalls: 0,
     chat: [],
     completeJobs() {
-      for (const job of state.jobs.values()) job.state = 'succeeded'
+      for (const job of state.jobs.values()) {
+        job.state = 'succeeded'
+        // A completed share is what the SWM layer read will see afterwards.
+        const ka = state.kas.get(job.kaName)
+        if (ka) ka.state = 'swm-shared'
+      }
     }
   }
 
@@ -208,6 +218,11 @@ export async function startFakeDkg(options: FakeDkgOptions = {}): Promise<FakeDk
         send(response, 404, { error: 'Knowledge asset not found', code: 'NOT_FOUND' })
         return
       }
+      // Only a shared KA has an SWM layer; a WM-only KA answers 404, like the node.
+      if (layerMatch[2] === 'swm' && ka.state !== 'swm-shared') {
+        send(response, 404, { error: 'Layer not shared', code: 'LAYER_NOT_FOUND' })
+        return
+      }
       send(response, 200, { ...kaBody(ka), layer: layerMatch[2] })
       return
     }
@@ -293,7 +308,10 @@ export async function startFakeDkg(options: FakeDkgOptions = {}): Promise<FakeDk
       }
       await readJson(request)
       state.shareCalls += 1
-      const fault = state.faults.shift()
+      const faultIndex = state.faults.findIndex(
+        (candidate) => candidate.kaName === undefined || candidate.kaName === name
+      )
+      const fault = faultIndex >= 0 ? state.faults.splice(faultIndex, 1)[0] : undefined
       if (fault?.kind === 'recovery') {
         jobCounter += 1
         const jobId = `job-${jobCounter}`
@@ -323,6 +341,23 @@ export async function startFakeDkg(options: FakeDkgOptions = {}): Promise<FakeDk
         })
         return
       }
+      if (fault?.kind === 'partial') {
+        send(response, 207, {
+          state: 'wm-sealed',
+          status: 'wm-sealed',
+          swmShared: false,
+          partial: true,
+          failedPhase: 'swm-write',
+          code: 'SWM_SHARE_PARTIAL',
+          retryable: true,
+          error: 'Share is partial'
+        })
+        return
+      }
+      if (fault?.kind === 'unshared') {
+        send(response, 200, { state: 'finalized', kaName: name, swmShared: false })
+        return
+      }
       if (fault?.kind === 'conflict') {
         if (fault.mutation === 'different') {
           setRevisionId(ka, `sha256:${'f'.repeat(64)}`)
@@ -339,7 +374,8 @@ export async function startFakeDkg(options: FakeDkgOptions = {}): Promise<FakeDk
         state: 'swm-shared',
         kaName: name,
         contextGraphId: ka.contextGraphId,
-        localOnly: true
+        localOnly: true,
+        swmShared: true
       })
       return
     }

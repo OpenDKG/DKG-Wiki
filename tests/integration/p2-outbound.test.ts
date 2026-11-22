@@ -111,13 +111,148 @@ describe('P2 outbound sync', () => {
       expect(dkg.requests.every((request) => request.method === 'GET')).toBe(true)
       expect(dkg.state.kas.size).toBe(0)
 
+      // A planning run keeps sync state untouched: no mapping, no miss counter.
+      const store = storeAt(directory)
+      expect(store.listPageStates()).toEqual([])
+      const misses = store.db
+        .prepare("SELECT COUNT(*) AS count FROM sync_cursor WHERE id LIKE 'missing:%'")
+        .get() as { count: number }
+      expect(misses.count).toBe(0)
+      store.close()
+
       const second = await cli(['sync', '--dry-run', '--config', configPath, '--json'])
       const secondPlan = JSON.parse(second.out) as typeof firstPlan
-      expect(secondPlan.workspaces[0]!.pages[0]!.quadDigest).toBe(planned.quadDigest)
-      expect(secondPlan.workspaces[0]!.diff).toEqual({ added: [], changed: [], removed: [] })
+      expect(secondPlan.workspaces[0]!.pages[0]!.parts).toBe(planned.parts)
+      expect(secondPlan.workspaces[0]!.diff.removed).toEqual([])
       expect(dkg.state.kas.size).toBe(0)
     } finally {
       await wiki.close()
+      await dkg.close()
+    }
+  })
+
+  it('tombstones a page after two 404s, resets on 200, and restores it', async () => {
+    const directory = temporaryDirectory()
+    const firstWiki = await startFakeWikijs({ siteId, pages: [page()] })
+    const missingWiki = await startFakeWikijs({
+      siteId,
+      pages: [page()],
+      notFoundOnGet: [pageId]
+    })
+    const dkg = await startFakeDkg()
+    try {
+      const first = await cli(['sync', '--config', writeConfig(directory, firstWiki.url, dkg.url), '--json'])
+      expect(first.code).toBe(0)
+
+      const missingPath = writeConfig(directory, missingWiki.url, dkg.url)
+      const miss = await cli(['sync', '--config', missingPath, '--json'])
+      expect(miss.code).toBe(0)
+      expect(JSON.parse(miss.out).totals.captured).toBe(0)
+
+      // A single 404 is a miss, not a deletion.
+      let store = storeAt(directory)
+      expect(store.getPageState('docs', JSON.parse(first.out).workspaces[0]!.captured[0]!.pageId)?.state).toBe('synced')
+      expect(store.getCursor(`missing:${siteId}:${pageId}`)).toBe('1')
+      store.close()
+
+      const second = await cli(['sync', '--config', missingPath, '--json'])
+      expect(second.code).toBe(0)
+      expect(JSON.parse(second.out).totals.captured).toBe(1)
+      store = storeAt(directory)
+      expect(store.getPageState('docs', JSON.parse(first.out).workspaces[0]!.captured[0]!.pageId)?.state).toBe(
+        'tombstoned'
+      )
+      store.close()
+
+      // The page answers 200 again: clean, not a second delete, and a restore revision.
+      const restoredPath = writeConfig(directory, firstWiki.url, dkg.url)
+      const restored = await cli(['sync', '--config', restoredPath, '--json'])
+      expect(restored.code).toBe(0)
+      const restoredReport = JSON.parse(restored.out) as {
+        totals: { captured: number }
+        workspaces: Array<{ captured: Array<{ operation: string }> }>
+      }
+      expect(restoredReport.totals.captured).toBe(1)
+      expect(restoredReport.workspaces[0]!.captured[0]!.operation).toBe('restore')
+      store = storeAt(directory)
+      expect(store.getPageState('docs', JSON.parse(first.out).workspaces[0]!.captured[0]!.pageId)?.state).toBe('synced')
+      store.close()
+    } finally {
+      await firstWiki.close()
+      await missingWiki.close()
+      await dkg.close()
+    }
+  })
+
+  it('resets the missing counter when the page answers 200 again', async () => {
+    const directory = temporaryDirectory()
+    const firstWiki = await startFakeWikijs({ siteId, pages: [page()] })
+    const missingWiki = await startFakeWikijs({
+      siteId,
+      pages: [page()],
+      notFoundOnGet: [pageId]
+    })
+    const dkg = await startFakeDkg()
+    try {
+      const first = await cli(['sync', '--config', writeConfig(directory, firstWiki.url, dkg.url), '--json'])
+      expect(first.code).toBe(0)
+
+      const missingPath = writeConfig(directory, missingWiki.url, dkg.url)
+      await cli(['sync', '--config', missingPath, '--json'])
+      let store = storeAt(directory)
+      expect(store.getCursor(`missing:${siteId}:${pageId}`)).toBe('1')
+      store.close()
+
+      const back = await cli(['sync', '--config', writeConfig(directory, firstWiki.url, dkg.url), '--json'])
+      expect(back.code).toBe(0)
+      store = storeAt(directory)
+      expect(store.getCursor(`missing:${siteId}:${pageId}`)).toBe('0')
+      expect(store.getPageState('docs', JSON.parse(first.out).workspaces[0]!.captured[0]!.pageId)?.state).toBe('synced')
+      store.close()
+    } finally {
+      await firstWiki.close()
+      await missingWiki.close()
+      await dkg.close()
+    }
+  })
+
+  it('detects a rename on live sync', async () => {
+    const directory = temporaryDirectory()
+    const firstWiki = await startFakeWikijs({ siteId, pages: [page()] })
+    let secondWiki: FakeServer | undefined
+    const dkg = await startFakeDkg()
+    try {
+      const first = await cli(['sync', '--config', writeConfig(directory, firstWiki.url, dkg.url), '--json'])
+      expect(first.code).toBe(0)
+      const created = JSON.parse(first.out) as {
+        workspaces: Array<{ captured: Array<{ operation: string; pageId: string }> }>
+      }
+      expect(created.workspaces[0]!.captured[0]!.operation).toBe('create')
+
+      secondWiki = await startFakeWikijs({
+        siteId,
+        pages: [page({ path: 'docs/renamed', updatedAt: '2026-11-21T10:09:09.000Z' })]
+      })
+      const renamed = await cli([
+        'sync',
+        '--config',
+        writeConfig(directory, secondWiki.url, dkg.url),
+        '--json'
+      ])
+      expect(renamed.code).toBe(0)
+      const report = JSON.parse(renamed.out) as {
+        totals: { captured: number }
+        workspaces: Array<{ captured: Array<{ operation: string; path: string; pageId: string }> }>
+      }
+      expect(report.totals.captured).toBe(1)
+      expect(report.workspaces[0]!.captured[0]).toMatchObject({
+        operation: 'rename',
+        path: '/docs/renamed',
+        pageId: created.workspaces[0]!.captured[0]!.pageId
+      })
+    } finally {
+      await firstWiki.close()
+      if (secondWiki) await secondWiki.close()
       await dkg.close()
     }
   })

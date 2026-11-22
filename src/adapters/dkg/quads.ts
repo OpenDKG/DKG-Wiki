@@ -186,22 +186,35 @@ export function buildRevisionParts(input: RevisionPartsInput): RevisionPart[] {
   }
   if (current.length > 0 || groups.length === 0) groups.push(current)
 
-  const names = groups.map((_, index) => (index === 0 ? baseName : `${baseName}-p${index + 1}`))
-  const manifest = names.slice(1)
+  const materialize = (): RevisionPart[] => {
+    const names = groups.map((_, index) => (index === 0 ? baseName : `${baseName}-p${index + 1}`))
+    const manifest = names.slice(1)
+    return groups.map((group, index) => ({
+      index,
+      name: names[index]!,
+      chunkCount: group.length,
+      quads: [
+        // `chunkCount` is the revision total on every part, matching `wjd:total`.
+        ...envelopeQuads({
+          ...input,
+          chunks: input.chunks,
+          ...(index === 0 && manifest.length > 0 ? { partNames: manifest } : {})
+        }),
+        ...chunkQuads(input.pageKey, input.revShort, input.chunks.length, group)
+      ]
+    }))
+  }
 
-  return groups.map((group, index) => ({
-    index,
-    name: names[index]!,
-    chunkCount: group.length,
-    quads: [
-      ...envelopeQuads({
-        ...input,
-        chunks: group,
-        ...(index === 0 && manifest.length > 0 ? { partNames: manifest } : {})
-      }),
-      ...chunkQuads(input.pageKey, input.revShort, input.chunks.length, group)
-    ]
-  }))
+  let parts = materialize()
+  // The manifest lives in part 1; if it pushes the part over budget, move chunks out.
+  while (estimateKaBytes(parts[0]!.quads) > maxKaBytes) {
+    const moved = groups[0]!.pop()
+    if (!moved) throw new Error(`revision envelope plus manifest exceeds maxKaBytes (${maxKaBytes})`)
+    if (groups.length === 1) groups.push([])
+    groups[1]!.unshift(moved)
+    parts = materialize()
+  }
+  return parts
 }
 
 export interface HeadQuadInput {

@@ -14,10 +14,10 @@ import {
   headKaName,
   pageKeyFor,
   revisionIri,
-  revisionKaName,
   revisionShort,
   workspaceShortFor,
-  WJD_NS
+  WJD_NS,
+  type RevisionPart
 } from '../adapters/dkg/quads.js'
 import type { RevisionEnvelope } from '../domain/revisions/envelope.js'
 import type { OutboxRow, PageStateRow, RevisionRow, Store } from '../storage/store.js'
@@ -34,6 +34,12 @@ export interface RevisionOutboxPayload {
   kaName: string
   envelope: RevisionEnvelope
   chunks: Chunk[]
+  /** Set when a 503 interrupted a part share; `remainingParts` still need publishing. */
+  recovery?: {
+    kaName: string
+    revShort: string
+    remainingParts: string[]
+  }
 }
 
 export interface HeadOutboxPayload {
@@ -181,35 +187,6 @@ export function enqueueHeadUpdate(
   const idempotencyKey = sha256Hex(
     `${args.workspaceId}|${args.pageId}|head|${args.generation}`
   )
-  const existing = store.getOutboxByKey(idempotencyKey)
-  if (existing) {
-    const settled =
-      existing.state === 'failed' || existing.state === 'done' || existing.state === 'cancelled'
-    if (args.force === true && settled) {
-      store.updateOutbox(existing.id, {
-        state: 'pending',
-        attempts: 0,
-        next_attempt_at: null,
-        recovery_job_id: null,
-        last_error: null,
-        updated_at: args.updatedAt
-      })
-      return {
-        created: true,
-        row: {
-          ...existing,
-          state: 'pending',
-          attempts: 0,
-          next_attempt_at: null,
-          recovery_job_id: null,
-          last_error: null,
-          updated_at: args.updatedAt
-        }
-      }
-    }
-    return { created: false, row: existing }
-  }
-
   const payload: HeadOutboxPayload = {
     kind: 'head',
     workspaceId: args.workspaceId,
@@ -221,6 +198,26 @@ export function enqueueHeadUpdate(
     updatedAt: args.updatedAt,
     generation: args.generation
   }
+  const existing = store.getOutboxByKey(idempotencyKey)
+  if (existing) {
+    if (args.force !== true) return { created: false, row: existing }
+    // A forced repair republishes the current accepted head, not the stale payload.
+    const patch = {
+      state: 'pending' as const,
+      attempts: 0,
+      next_attempt_at: null,
+      recovery_job_id: null,
+      last_error: null,
+      updated_at: args.updatedAt,
+      payloadJson: JSON.stringify(payload)
+    }
+    store.updateOutbox(existing.id, patch)
+    return {
+      created: true,
+      row: { ...existing, ...patch, payload_json: patch.payloadJson }
+    }
+  }
+
   const row: OutboxRow = {
     id: `out-${randomUUID()}`,
     idempotency_key: idempotencyKey,
@@ -321,10 +318,20 @@ async function pollRecovery(
       })
       if (job.state === 'succeeded' || job.state === 'complete' || job.state === 'done') {
         const payload = parsePayload(row)
+        const kaName = payload.kind === 'head' ? payload.kaName : sharedName(payload)
+        // The job succeeded but the layer read is the proof; never re-share here.
+        if (!(await swmLayerReady(options.dkg, kaName, payload.contextGraphId))) {
+          options.store.updateOutbox(row.id, {
+            last_error: `share job ${job.state} but the swm layer is not visible yet`,
+            updated_at: nowIso(options)
+          })
+          continue
+        }
         if (payload.kind === 'head') {
-          await processHeadPayload(options, row, payload, report)
+          completeHead(options, row, payload, report)
         } else {
-          await completeRevision(options, row, payload, report)
+          await publishRemainingParts(options, payload)
+          await completeRevision(options, row, payload, report, kaName)
         }
       } else if (job.state === 'failed' || job.state === 'error') {
         options.store.updateOutbox(row.id, {
@@ -341,6 +348,39 @@ async function pollRecovery(
         updated_at: nowIso(options)
       })
     }
+  }
+}
+
+/** Base KA name of a revision export, widened or not. */
+function sharedName(payload: RevisionOutboxPayload): string {
+  return payload.recovery?.kaName ?? payload.kaName
+}
+
+/** The layer read is the proof: a KA that is only in WM answers 404 here. */
+async function swmLayerReady(
+  dkg: DkgClient,
+  name: string,
+  contextGraphId: string
+): Promise<boolean> {
+  try {
+    await dkg.getKnowledgeAssetLayer(name, 'swm', contextGraphId)
+    return true
+  } catch {
+    return false
+  }
+}
+
+/** Parts that never reached the node because a 503 interrupted the loop. */
+async function publishRemainingParts(
+  options: OutboxWorkerOptions,
+  payload: RevisionOutboxPayload
+): Promise<void> {
+  const recovery = payload.recovery
+  if (!recovery) return
+  const parts = revisionParts(options, payload, recovery.revShort.length)
+  for (const part of parts) {
+    if (!recovery.remainingParts.includes(part.name)) continue
+    await ensurePart(options, payload, part, recovery.revShort)
   }
 }
 
@@ -376,23 +416,40 @@ async function processRevisionPayload(
   let widening = listed >= 0 ? listed : 0
 
   while (true) {
+    let recovery: { kaName: string; revShort: string; remainingParts: string[] } | undefined
     try {
-      const exported = await exportRevision(options, payload, length)
+      const exported = await exportRevision(options, payload, length, (partial) => {
+        recovery = partial
+      })
       await completeRevision(options, row, payload, report, exported.kaName)
       return 'done'
     } catch (error) {
       if (!(error instanceof DkgError)) throw error
       if (error.status === 503 && error.recoveryJobId) {
+        const kaName = recovery?.kaName ?? payload.kaName
+        const stored: RevisionOutboxPayload = {
+          ...payload,
+          ...(recovery === undefined
+            ? {}
+            : {
+                recovery: {
+                  kaName: recovery.kaName,
+                  revShort: recovery.revShort,
+                  remainingParts: recovery.remainingParts
+                }
+              })
+        }
         options.store.updateOutbox(row.id, {
           state: 'awaiting_recovery',
           recovery_job_id: error.recoveryJobId,
           last_error: error.message,
-          updated_at: nowIso(options)
+          updated_at: nowIso(options),
+          payloadJson: JSON.stringify(stored)
         })
         options.store.upsertDkgJob({
           job_id: error.recoveryJobId,
           kind: 'swm-share',
-          ka_name: payload.kaName,
+          ka_name: kaName,
           state: 'queued',
           last_seen_at: nowIso(options)
         })
@@ -401,10 +458,15 @@ async function processRevisionPayload(
       if (!isConflict(error)) throw error
 
       const short = revisionShort(payload.envelope.revisionId, length)
-      const name = revisionKaName(payload.pageKey, short)
-      const ownerRevisionId = await readKaRevisionId(options.dkg, name, payload.contextGraphId, payload.pageKey, short)
-      if (ownerRevisionId === payload.envelope.revisionId) {
-        await completeRevision(options, row, payload, report, name)
+      const names = revisionParts(options, payload, length).map((part) => part.name)
+      // Every part must belong to this revision; parts[0] alone proves nothing.
+      const owners = await Promise.all(
+        names.map((name) =>
+          readKaRevisionId(options.dkg, name, payload.contextGraphId, payload.pageKey, short)
+        )
+      )
+      if (owners.every((ownerRevisionId) => ownerRevisionId === payload.envelope.revisionId)) {
+        await completeRevision(options, row, payload, report, names[0])
         return 'done'
       }
       const widened = nextShortLength(length)
@@ -421,50 +483,86 @@ async function processRevisionPayload(
   }
 }
 
-async function exportRevision(
+function revisionParts(
   options: OutboxWorkerOptions,
   payload: RevisionOutboxPayload,
   shortLength: number
-): Promise<{ kaName: string }> {
-  const contextGraphId = payload.contextGraphId
-  const short = revisionShort(payload.envelope.revisionId, shortLength)
-  const parts = buildRevisionParts({
+): RevisionPart[] {
+  return buildRevisionParts({
     revision: payload.envelope,
     pageKey: payload.pageKey,
-    revShort: short,
+    revShort: revisionShort(payload.envelope.revisionId, shortLength),
     chunks: payload.chunks,
     ...(options.maxKaBytes === undefined ? {} : { maxKaBytes: options.maxKaBytes })
   })
+}
 
-  for (const part of parts) {
-    const exists = await createPart(options.dkg, contextGraphId, part.name, part.quads)
-    if (exists) {
-      const ownerRevisionId = await readKaRevisionId(
-        options.dkg,
-        part.name,
-        contextGraphId,
-        payload.pageKey,
-        short
-      )
-      if (ownerRevisionId !== payload.envelope.revisionId) {
-        throw new DkgError({
-          message: `KA ${part.name} belongs to a different revision`,
-          status: 409,
-          code: 'SHARE_OWNER_CONFLICT'
+async function exportRevision(
+  options: OutboxWorkerOptions,
+  payload: RevisionOutboxPayload,
+  shortLength: number,
+  onPartial: (info: { kaName: string; revShort: string; remainingParts: string[] }) => void
+): Promise<{ kaName: string }> {
+  const contextGraphId = payload.contextGraphId
+  const short = revisionShort(payload.envelope.revisionId, shortLength)
+  const parts = revisionParts(options, payload, shortLength)
+  const baseName = parts[0]!.name
+
+  for (const [index, part] of parts.entries()) {
+    try {
+      await ensurePart(options, payload, part, short)
+    } catch (error) {
+      if (error instanceof DkgError && error.status === 503 && error.recoveryJobId) {
+        onPartial({
+          kaName: baseName,
+          revShort: short,
+          remainingParts: parts.slice(index + 1).map((rest) => rest.name)
         })
       }
-      try {
-        const ka = await options.dkg.getKnowledgeAsset(part.name, contextGraphId)
-        if (ka.state === 'finalized' || ka.state === 'swm' || ka.state === 'swm-shared') continue
-      } catch {
-        // A KA that cannot be read is re-finalized below.
-      }
+      throw error
     }
-    await options.dkg.finalizeWm(part.name, { contextGraphId })
-    await options.dkg.shareSwm(part.name, { contextGraphId })
   }
 
-  return { kaName: parts[0]!.name }
+  return { kaName: baseName }
+}
+
+/** Create, finalize and share one part; a KA already in SWM is left alone. */
+async function ensurePart(
+  options: OutboxWorkerOptions,
+  payload: RevisionOutboxPayload,
+  part: RevisionPart,
+  short: string
+): Promise<void> {
+  const contextGraphId = payload.contextGraphId
+  const exists = await createPart(options.dkg, contextGraphId, part.name, part.quads)
+  let state: string | undefined
+  if (exists) {
+    const ownerRevisionId = await readKaRevisionId(
+      options.dkg,
+      part.name,
+      contextGraphId,
+      payload.pageKey,
+      short
+    )
+    if (ownerRevisionId !== payload.envelope.revisionId) {
+      throw new DkgError({
+        message: `KA ${part.name} belongs to a different revision`,
+        status: 409,
+        code: 'SHARE_OWNER_CONFLICT'
+      })
+    }
+    try {
+      state = (await options.dkg.getKnowledgeAsset(part.name, contextGraphId)).state
+    } catch {
+      // A KA that cannot be read is finalized below.
+    }
+  }
+  // Only the SWM layer proves a share; `finalized` still needs `swm/share`.
+  if (state === 'swm' || state === 'swm-shared') return
+  if (state !== 'finalized') {
+    await options.dkg.finalizeWm(part.name, { contextGraphId })
+  }
+  await options.dkg.shareSwm(part.name, { contextGraphId })
 }
 
 async function createPart(
@@ -658,8 +756,46 @@ async function processHeadPayload(
     await options.dkg.writeWm(payload.kaName, { contextGraphId: payload.contextGraphId, quads })
     await options.dkg.finalizeWm(payload.kaName, { contextGraphId: payload.contextGraphId })
   }
-  await options.dkg.shareSwm(payload.kaName, { contextGraphId: payload.contextGraphId })
+  try {
+    await options.dkg.shareSwm(payload.kaName, { contextGraphId: payload.contextGraphId })
+  } catch (error) {
+    if (error instanceof DkgError && error.status === 503 && error.recoveryJobId) {
+      // The head KA name and graph live in the payload; poll the job, never re-share.
+      store.updateOutbox(row.id, {
+        state: 'awaiting_recovery',
+        recovery_job_id: error.recoveryJobId,
+        last_error: error.message,
+        updated_at: nowIso(options)
+      })
+      store.upsertDkgJob({
+        job_id: error.recoveryJobId,
+        kind: 'swm-share',
+        ka_name: payload.kaName,
+        state: 'queued',
+        last_seen_at: nowIso(options)
+      })
+      return 'awaiting'
+    }
+    throw error
+  }
 
+  completeHead(options, row, payload, report)
+  return 'done'
+}
+
+/** Record an accepted head once its KA is proven shared; shared by drain and recovery. */
+function completeHead(
+  options: OutboxWorkerOptions,
+  row: OutboxRow,
+  payload: HeadOutboxPayload,
+  report: DrainReport
+): void {
+  const store = options.store
+  const previous = readHeadState(store, payload.contextGraphId, payload.pageId)
+  if (previous && previous.generation >= payload.generation) {
+    store.updateOutbox(row.id, { state: 'done', updated_at: nowIso(options) })
+    return
+  }
   const state: HeadState = {
     kaName: payload.kaName,
     acceptedHead: payload.acceptedHead,
@@ -670,7 +806,6 @@ async function processHeadPayload(
   store.setCursor(headCursorKey(payload.contextGraphId, payload.pageId), JSON.stringify(state))
   store.updateOutbox(row.id, { state: 'done', updated_at: nowIso(options) })
   report.heads += 1
-  return 'done'
 }
 
 function retryOrFail(

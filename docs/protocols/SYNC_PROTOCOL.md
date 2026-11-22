@@ -83,7 +83,10 @@ capture(siteId, wikiPageId):
   default 5,000) bound work; above the cap a capture is skipped and the poller
   takes over.
 - `createdAt` for a captured revision is the page's `updatedAt` (falling back to
-  export time), so a dry run over an unchanged site is byte-for-byte repeatable.
+  export time), so re-capturing an unchanged page is byte-for-byte repeatable.
+- `sync --dry-run` plans without writing sync state: no `page_state` row and no
+  miss counter changes. A page that has never been exported therefore has no minted
+  `globalPageId` yet, so its planned ids are provisional until a live sync.
 - Revision assignment is **not** monotonic-per-site and not clock-derived. It is
   content-addressed and parent-linked, so a clock skew or a restore cannot reorder
   history.
@@ -115,8 +118,12 @@ POST /api/knowledge-assets/<name>/swm/share   { contextGraphId }
   hex characters; it never overwrites the existing KA.
 - Chunks are written before the head points at them, so a reader following the head
   never observes a partial revision.
-- **A `201 swm-shared` / `207 wm-sealed` answer means this node's SWM holds the KA;
-  it is not proof any peer received it.** On a zero-chain graph peers may answer
+- **Only `201 swm-shared` with `swmShared: true` counts as a local share.** A
+  `207 wm-sealed` answer, or any share response that does not confirm
+  `swmShared: true`, leaves this node's SWM unproven: the bridge raises a retryable
+  `SWM_SHARE_PARTIAL` / `SWM_NOT_SHARED` error, follows `recoveryJobId` when one is
+  present, and never marks the outbox row `done`. Even a confirmed local share is
+  **not proof any peer received the KA**: on a zero-chain graph peers may answer
   `503 CONTEXT_GRAPH_AUTHORITY_UNAVAILABLE` and read zero bindings
   (`FEASIBILITY_REPORT.md` §3.1). Peer ACK is the only replication success
   condition (§8); the local response drives only outbox retry.

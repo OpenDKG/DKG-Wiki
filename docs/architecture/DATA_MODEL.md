@@ -163,8 +163,9 @@ match its body is corruption, not "close enough".
 | N ≥ 2 | `wj-rev-<pageKey>-<revIdShort>-p<N>` | full envelope + its chunk group |
 
 - Split threshold is `maxKaBytes` (default 3 MiB) measured as the UTF-8 byte
-  length of the JSON quad array the node receives, with 1 KiB reserved for the
-  manifest.
+  length of the JSON quad array the node receives, with headroom reserved for the
+  manifest; part 1 is re-checked after its `wjd:partName` quads are appended and
+  yields chunks to part 2 if the manifest pushes it over the limit.
 - Chunk indices are global to the revision (`wjd:index` 0..n-1 across all parts);
   no body byte is truncated. P3 reads the base KA, follows every `wjd:partName`
   literal, and concatenates by `wjd:index`.

@@ -12,6 +12,8 @@ export class DkgError extends Error {
   readonly recoveryStatusUrl: string | undefined
   readonly partial: boolean | undefined
   readonly failedPhase: string | undefined
+  /** `false` when a share response did not confirm the SWM layer. */
+  readonly swmShared: boolean | undefined
   /** 400 `OVERSIZED_RDF_LITERAL` metadata. */
   readonly limitBytes: number | undefined
   readonly actualBytes: number | undefined
@@ -25,6 +27,7 @@ export class DkgError extends Error {
     recoveryStatusUrl?: string
     partial?: boolean
     failedPhase?: string
+    swmShared?: boolean
     limitBytes?: number
     actualBytes?: number
   }) {
@@ -37,6 +40,7 @@ export class DkgError extends Error {
     this.recoveryStatusUrl = args.recoveryStatusUrl
     this.partial = args.partial
     this.failedPhase = args.failedPhase
+    this.swmShared = args.swmShared
     this.limitBytes = args.limitBytes
     this.actualBytes = args.actualBytes
   }
@@ -106,7 +110,15 @@ const shareResultSchema = z
     contextGraphId: z.string().optional(),
     kaName: z.string().optional(),
     jobId: z.string().optional(),
-    localOnly: z.boolean().optional()
+    localOnly: z.boolean().optional(),
+    /** Only `true` confirms the SWM layer; anything else is a partial share. */
+    swmShared: z.boolean().optional(),
+    error: z.string().optional(),
+    partial: z.boolean().optional(),
+    failedPhase: z.string().optional(),
+    retryable: z.boolean().optional(),
+    recoveryJobId: z.string().optional(),
+    recoveryStatusUrl: z.string().optional()
   })
   .passthrough()
 
@@ -445,12 +457,27 @@ export class DkgClient {
     name: string,
     input: { contextGraphId: string; subGraphName?: string }
   ): Promise<DkgShareResult> {
-    return this.#request(
+    const result = await this.#request(
       'POST',
       `/api/knowledge-assets/${encodeURIComponent(name)}/swm/share`,
       shareResultSchema,
       compact(input)
     )
+    // Only an explicit `swmShared: true` proves the SWM layer; never infer it from `ok`/`state`.
+    if (result.swmShared !== true) {
+      throw new DkgError({
+        message: result.error ?? `SWM share of ${name} was not confirmed`,
+        status: 207,
+        code: result.partial === true ? 'SWM_SHARE_PARTIAL' : 'SWM_NOT_SHARED',
+        retryable: result.retryable === true || result.partial === true,
+        ...optional('partial', result.partial),
+        ...optional('failedPhase', result.failedPhase),
+        ...optional('swmShared', result.swmShared),
+        ...optional('recoveryJobId', result.recoveryJobId),
+        ...optional('recoveryStatusUrl', result.recoveryStatusUrl)
+      })
+    }
+    return result
   }
 
   async getShareJob(jobId: string): Promise<DkgShareJob> {
@@ -578,6 +605,21 @@ export class DkgClient {
           .join(', ')}`,
         status: response.status,
         code: 'INVALID_RESPONSE'
+      })
+    }
+    // 207 Multi-Status is a partial share on 10.0.27, never a success.
+    if (response.status === 207) {
+      const raw = result.data as Record<string, unknown>
+      throw new DkgError({
+        message: typeof raw.error === 'string' ? raw.error : 'DKG answered 207: share is partial',
+        status: 207,
+        code: typeof raw.code === 'string' ? raw.code : 'SWM_SHARE_PARTIAL',
+        retryable: raw.retryable === true || raw.partial === true,
+        ...optional('partial', booleanField(raw, 'partial')),
+        ...optional('failedPhase', stringField(raw, 'failedPhase')),
+        ...optional('swmShared', booleanField(raw, 'swmShared')),
+        ...optional('recoveryJobId', stringField(raw, 'recoveryJobId')),
+        ...optional('recoveryStatusUrl', stringField(raw, 'recoveryStatusUrl'))
       })
     }
     return result.data
