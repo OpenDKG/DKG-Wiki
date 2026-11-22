@@ -1026,6 +1026,66 @@ describe('P4 DAG and replica ACKs', () => {
     store.close()
   })
 
+  it('applies a retained gap chain hop by hop once its missing ancestor arrives', async () => {
+    const directory = temporaryDirectory()
+    const wiki = await startFakeWikijs({ siteId, pages: [fakePage('# base\n')] })
+    const dkg = await startFakeDkg({ participants: { docs: [foreignAuthor, peerId] } })
+    servers.push(wiki, dkg)
+    const base = seedRevision(dkg, {
+      pageId: pageA,
+      content: '# base\n',
+      path: '/docs/onboarding',
+      operation: 'create',
+      createdAt: stamp(-9000)
+    })
+    seedLocalPage(directory, base)
+    // `middle -> anchor -> base` and `tail -> middle`; the anchor sorts last, so
+    // both children are retained as gaps before their parent is applied.
+    const anchor = seedRevision(dkg, {
+      pageId: pageA,
+      content: '# anchor\n',
+      path: '/docs/onboarding',
+      parentRevisionIds: [base.revision.revisionId],
+      createdAt: stamp(-6000)
+    })
+    const middle = seedRevision(dkg, {
+      pageId: pageA,
+      content: '# middle\n',
+      path: '/docs/onboarding',
+      parentRevisionIds: [anchor.revision.revisionId],
+      createdAt: stamp(-8000)
+    })
+    const tail = seedRevision(dkg, {
+      pageId: pageA,
+      content: '# tail\n',
+      path: '/docs/onboarding',
+      parentRevisionIds: [middle.revision.revisionId],
+      createdAt: stamp(-7000)
+    })
+    const configPath = writeConfig(directory, wiki.url, dkg.url)
+
+    const first = await cli(['sync', '--direction', 'inbound', '--config', configPath, '--json'])
+    expect(first.code).toBe(0)
+    expect(await readWikiPage(wiki)).toBe('# anchor\n')
+
+    // Retrying the retained chain must walk it in order, not call it divergent.
+    const second = await cli(['sync', '--direction', 'inbound', '--config', configPath, '--json'])
+    expect(second.code).toBe(0)
+    const items = inboundReport(second.out).items
+    expect(items.some((item) => item.code === 'DIVERGENT' || item.code === 'MERGE_MISSING_TIP')).toBe(
+      false
+    )
+    expect(await readWikiPage(wiki)).toBe('# tail\n')
+    const store = storeAt(directory)
+    expect(store.getPageState('docs', pageA)).toMatchObject({
+      state: 'synced',
+      last_applied_rev_id: tail.revision.revisionId
+    })
+    expect(store.getRevision(middle.revision.revisionId)?.acceptance).toBe('accepted')
+    expect(store.getRevision(tail.revision.revisionId)?.acceptance).toBe('accepted')
+    store.close()
+  })
+
   it('queues no replica-ack when an apply is blocked or a parent is missing', async () => {
     const directory = temporaryDirectory()
     const pageB = 'urn:uuid:99999999-9999-4999-8999-999999999999'
