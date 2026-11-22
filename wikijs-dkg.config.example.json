@@ -1,0 +1,43 @@
+{
+  "dataDir": "./data",
+  "mode": "shared",
+  "inbound": {
+    "mode": "proposals-only",
+    "automaticPublishing": false
+  },
+  "private": {
+    "deny": ["/hr/", "/legal/privileged/"]
+  },
+  "proposals": {
+    "enabled": true,
+    "maxBytes": 262144,
+    "routeInbound": true
+  },
+  "write": {
+    "enabled": false,
+    "paths": [],
+    "requireApprovalRules": true
+  },
+  "recovery": {
+    "peers": []
+  },
+  "dryRun": true,
+  "workspaces": [
+    {
+      "workspaceId": "urn:uuid:33333333-3333-4333-8333-333333333333",
+      "contextGraphId": "team-wiki",
+      "namespaces": ["/docs", "/handbook"],
+      "excludePaths": ["/docs/private"],
+      "wikijs": {
+        "baseUrl": "https://wiki.example.org",
+        "siteId": "0f8fad5b-d9cb-469f-a165-70867728950e",
+        "token": "replace-with-a-wikijs-personal-access-token"
+      },
+      "dkg": {
+        "baseUrl": "http://127.0.0.1:9200",
+        "token": "replace-with-the-dkg-node-token",
+        "shareToSwm": true
+      }
+    }
+  ]
+}

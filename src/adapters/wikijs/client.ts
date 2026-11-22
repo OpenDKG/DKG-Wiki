@@ -123,6 +123,46 @@ export const suggestionResultSchema = z
   })
   .passthrough()
 
+/** `GET .../suggestions/self`: whether this caller may suggest, and their open one. */
+export const ownSuggestionSchema = z
+  .object({
+    canSubmit: z.boolean(),
+    isGuest: z.boolean().optional(),
+    submission: z
+      .object({ id: z.uuid(), updatedAt: z.iso.datetime() })
+      .passthrough()
+      .nullable()
+      .optional(),
+    content: z.string().optional()
+  })
+  .passthrough()
+
+/** `GET .../approvals/submissions/:id`: the reviewer's view; the bridge only reads. */
+export const submissionDetailSchema = z
+  .object({
+    id: z.uuid(),
+    createdAt: z.iso.datetime().optional(),
+    updatedAt: z.iso.datetime().optional(),
+    isStale: z.boolean().optional(),
+    content: z.string().optional(),
+    pageContent: z.string().optional(),
+    patch: z.string().optional(),
+    page: z
+      .object({ id: z.uuid(), path: z.string(), title: z.string(), locale: z.string() })
+      .passthrough()
+      .optional(),
+    author: z
+      .object({
+        id: z.uuid().nullable().optional(),
+        name: z.string(),
+        email: z.string().optional(),
+        isGuest: z.boolean().optional()
+      })
+      .passthrough()
+      .optional()
+  })
+  .passthrough()
+
 const apiVersionSchema = z
   .object({ info: z.object({ version: z.string() }).passthrough() })
   .passthrough()
@@ -132,6 +172,8 @@ export type PageSearchResult = z.infer<typeof pageSearchResultSchema>
 export type TreePage = z.infer<typeof treePageSchema>
 export type PageHistoryEntry = z.infer<typeof pageHistoryEntrySchema>
 export type DeletedPage = z.infer<typeof deletedPageSchema>
+export type OwnSuggestion = z.infer<typeof ownSuggestionSchema>
+export type SubmissionDetail = z.infer<typeof submissionDetailSchema>
 export type Bootstrap = z.infer<typeof bootstrapSchema>
 export type SiteInfo = z.infer<typeof siteInfoSchema>
 
@@ -353,6 +395,26 @@ export class WikiJsClient {
       `/sites/${this.#siteId}/pages/${pageId}/restore`,
       pageWriteResultSchema,
       compact(input)
+    )
+  }
+
+  /** Read-only: the caller's own open suggestion. Never approves or rejects. */
+  async getOwnSuggestion(
+    pageId: string,
+    options: { withContent?: boolean } = {}
+  ): Promise<OwnSuggestion> {
+    return this.#get(
+      `/sites/${this.#siteId}/pages/${pageId}/suggestions/self`,
+      ownSuggestionSchema,
+      options.withContent === undefined ? {} : { withContent: options.withContent }
+    )
+  }
+
+  /** Read-only submission status; the bridge never calls approve or reject. */
+  async getSubmission(submissionId: string): Promise<SubmissionDetail> {
+    return this.#get(
+      `/sites/${this.#siteId}/approvals/submissions/${submissionId}`,
+      submissionDetailSchema
     )
   }
 

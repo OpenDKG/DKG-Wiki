@@ -11,8 +11,21 @@ export interface FakePage {
   tags: string[]
   publishState: 'published' | 'draft' | 'scheduled'
   updatedAt: string
+  /** Last writer; a human approval sets it to the reviewer. */
+  editor?: string
   isLocked?: boolean
   isEditLocked?: boolean
+}
+
+export interface FakeSuggestion {
+  id: string
+  pageId: string
+  content: string
+  guestName?: string
+  guestEmail?: string
+  status: 'pending' | 'approved' | 'rejected'
+  createdAt: string
+  updatedAt: string
 }
 
 export interface RecordedRequest {
@@ -42,6 +55,10 @@ export interface FakeWikiOptions {
 export interface FakeServer {
   url: string
   requests: RecordedRequest[]
+  pages: FakePage[]
+  suggestions: Map<string, FakeSuggestion>
+  /** Simulate a human approving in Wiki.js; the bridge never calls this. */
+  approveSuggestion(submissionId: string, reviewerName: string): FakeSuggestion
   close(): Promise<void>
 }
 
@@ -99,6 +116,7 @@ function canWrite(permissions: readonly string[]): boolean {
 export async function startFakeWikijs(options: FakeWikiOptions): Promise<FakeServer> {
   const requests: RecordedRequest[] = []
   const pages = [...options.pages].sort((a, b) => b.updatedAt.localeCompare(a.updatedAt))
+  const suggestions = new Map<string, FakeSuggestion>()
   const version = options.version ?? '3.5.0'
   const permissions = options.permissions ?? ['read:pages', 'write:pages']
   let writeSequence = 0
@@ -181,18 +199,88 @@ export async function startFakeWikijs(options: FakeWikiOptions): Promise<FakeSer
       return
     }
 
+    const submissionMatch = url.pathname.match(
+      new RegExp(`^/_api/sites/${siteId}/approvals/submissions/([^/]+)$`)
+    )
+    if (submissionMatch && method === 'GET') {
+      const suggestion = suggestions.get(submissionMatch[1]!)
+      const page = suggestion === undefined
+        ? undefined
+        : pages.find((entry) => entry.id === suggestion.pageId)
+      if (!suggestion || !page) {
+        send(response, 404, { statusCode: 404, error: 'Not Found', message: 'No such submission' })
+        return
+      }
+      send(response, 200, {
+        id: suggestion.id,
+        createdAt: suggestion.createdAt,
+        updatedAt: suggestion.updatedAt,
+        isStale: false,
+        content: suggestion.content,
+        pageContent: page.content,
+        patch: '',
+        page: { id: page.id, path: page.path, title: page.title, locale: page.locale },
+        author: { id: null, name: 'Bridge', email: '', isGuest: false }
+      })
+      return
+    }
+
     const suggestionMatch = url.pathname.match(
       new RegExp(`^/_api/sites/${siteId}/pages/([^/]+)/suggestions/self$`)
     )
-    if (suggestionMatch && method === 'PUT') {
-      send(response, 200, {
-        ok: true,
-        submission: {
-          id: '99999999-9999-4999-8999-999999999999',
-          updatedAt: '2026-11-21T12:30:00.000Z'
+    if (suggestionMatch) {
+      const page = pages.find((entry) => entry.id === suggestionMatch[1])
+      if (!permissions.includes('approvals')) {
+        send(response, 403, { statusCode: 403, error: 'Forbidden', message: 'Insufficient scope' })
+        return
+      }
+      if (!page) {
+        send(response, 404, { statusCode: 404, error: 'Not Found', message: 'No such page' })
+        return
+      }
+      const existing = [...suggestions.values()].find(
+        (entry) => entry.pageId === page.id && entry.status === 'pending'
+      )
+      if (method === 'GET') {
+        send(response, 200, {
+          canSubmit: true,
+          isGuest: false,
+          submission:
+            existing === undefined ? null : { id: existing.id, updatedAt: existing.updatedAt },
+          ...(url.searchParams.get('withContent') === 'true' && existing !== undefined
+            ? { content: existing.content }
+            : {})
+        })
+        return
+      }
+      if (method === 'PUT') {
+        if (page.isEditLocked === true) {
+          send(response, 423, {
+            statusCode: 423,
+            error: 'Locked',
+            code: 'pageEditLocked',
+            message: 'This page is locked for edits'
+          })
+          return
         }
-      })
-      return
+        const timestamp = nextUpdatedAt()
+        const suggestion: FakeSuggestion = {
+          id: existing?.id ?? randomUUID(),
+          pageId: page.id,
+          content: typeof body?.content === 'string' ? body.content : '',
+          ...(typeof body?.guestName === 'string' ? { guestName: body.guestName } : {}),
+          ...(typeof body?.guestEmail === 'string' ? { guestEmail: body.guestEmail } : {}),
+          status: 'pending',
+          createdAt: existing?.createdAt ?? timestamp,
+          updatedAt: timestamp
+        }
+        suggestions.set(suggestion.id, suggestion)
+        send(response, 200, {
+          ok: true,
+          submission: { id: suggestion.id, updatedAt: suggestion.updatedAt }
+        })
+        return
+      }
     }
 
     // Create is collection-level and POST-only; an existing path is a 409.
@@ -309,5 +397,24 @@ export async function startFakeWikijs(options: FakeWikiOptions): Promise<FakeSer
   })
 
   const url = await listen(server)
-  return { url, requests, close: () => close(server) }
+  return {
+    url,
+    requests,
+    pages,
+    suggestions,
+    approveSuggestion(submissionId, reviewerName) {
+      const suggestion = suggestions.get(submissionId)
+      if (!suggestion) throw new Error(`no suggestion ${submissionId}`)
+      if (suggestion.status !== 'pending') throw new Error(`suggestion ${submissionId} is not pending`)
+      const page = pages.find((entry) => entry.id === suggestion.pageId)
+      if (!page) throw new Error(`no page ${suggestion.pageId}`)
+      page.content = suggestion.content
+      page.updatedAt = nextUpdatedAt()
+      page.editor = reviewerName
+      suggestion.status = 'approved'
+      suggestion.updatedAt = page.updatedAt
+      return suggestion
+    },
+    close: () => close(server)
+  }
 }

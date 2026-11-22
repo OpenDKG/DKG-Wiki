@@ -6,7 +6,7 @@ import { configPathFromEnv, loadConfig } from '../config/index.js'
 import { processIo, type CliIo } from './io.js'
 import { runDoctor } from './doctor.js'
 import { runInit } from './init.js'
-import { runWorkspaceList } from './workspace.js'
+import { runWorkspaceList, runWorkspaceStatus } from './workspace.js'
 import { runSync } from './sync.js'
 
 const USAGE = `wikijs-dkg - Wiki.js 3.x <-> OriginTrail DKG V10 bridge
@@ -19,6 +19,7 @@ Usage:
       [--namespace <prefix>]... [--exclude <prefix>]... [--data-dir <dir>] \\
       [--workspace-id <urn:uuid>] [--allow-remote] [--force] [--json]
   wikijs-dkg workspace list [--config <path>] [--json]
+  wikijs-dkg workspace status [--config <path>] [--json]
   wikijs-dkg sync [--dry-run] [--direction inbound|outbound|both] [--repair-heads] \\
       [--config <path>] [--json]
 
@@ -120,8 +121,13 @@ export async function runCli(
     }
 
     if (command === 'workspace') {
-      if (subcommand !== 'list') throw new Error('usage: wikijs-dkg workspace list [--json]')
-      return await runWorkspaceList(loadConfig({ configPath }), io, json)
+      if (subcommand === 'list') {
+        return await runWorkspaceList(loadConfig({ configPath }), io, json)
+      }
+      if (subcommand === 'status') {
+        return await runWorkspaceStatus(loadConfig({ configPath }), io, json)
+      }
+      throw new Error('usage: wikijs-dkg workspace list|status [--json]')
     }
 
     if (command === 'sync') {

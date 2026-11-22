@@ -32,14 +32,13 @@ body:
     attributes:
       label: Roadmap phase
       options:
-        - P0 Foundation
-        - P1 Wiki.js read path
-        - P2 DKG write path
-        - P3 Ingest and reconciliation
-        - P4 Agent retrieval
-        - P5 Agent write-back
-        - P6 Recovery and observability
-        - P7 Hardening and release
+        - Milestone A - Repo audit and architecture migration
+        - Milestone B - Shared Wiki MVP (Mode A)
+        - Milestone C - Agent-to-wiki proposals and approval tracking
+        - Milestone D - One-command install
+        - Milestone E - Protected Shared Wiki (Mode B)
+        - Milestone F - Production hardening and pilot
+        - Milestone G - Federated Wiki (Mode C, optional)
         - Unsure
     validations:
       required: true

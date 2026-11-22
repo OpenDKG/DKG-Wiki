@@ -71,6 +71,31 @@ export const recoveryConfigSchema = z.object({
   peers: z.array(z.string().min(1)).default([])
 })
 
+/** Deployment-level privacy gate: unknown signals never export, and `deny` is absolute. */
+export const privateConfigSchema = z
+  .object({
+    deny: z.array(z.string().min(1)).default([])
+  })
+  .default({ deny: [] })
+
+/** A proposal is a suggestion, never a page write; limits apply before any PUT. */
+export const proposalsConfigSchema = z
+  .object({
+    enabled: z.boolean().default(true),
+    maxBytes: z.number().int().min(1).default(262_144),
+    routeInbound: z.boolean().default(true)
+  })
+  .default({ enabled: true, maxBytes: 262_144, routeInbound: true })
+
+/** Direct writes stay off by default and, when on, are prefix-limited and interlocks. */
+export const writeConfigSchema = z
+  .object({
+    enabled: z.boolean().default(false),
+    paths: z.array(z.string().min(1)).default([]),
+    requireApprovalRules: z.boolean().default(true)
+  })
+  .default({ enabled: false, paths: [], requireApprovalRules: true })
+
 export const workspaceConfigSchema = z.object({
   workspaceId: urnUuid,
   contextGraphId: z.string().min(1),
@@ -109,6 +134,9 @@ export const configSchema = z
     /** DKG share is the slowest step; the global drain concurrency cap. */
     outboxConcurrency: z.number().int().min(1).max(16).default(4),
     recovery: recoveryConfigSchema.default({ peers: [] }),
+    private: privateConfigSchema,
+    proposals: proposalsConfigSchema,
+    write: writeConfigSchema,
     /** Off by default: a DKG node on a network interface is an operator decision. */
     allowRemote: z.boolean().default(false),
     /** When true (the default), `sync` only plans and never writes to DKG. */

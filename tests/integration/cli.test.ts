@@ -128,6 +128,18 @@ function forbiddenDkgRequests(): string[] {
 }
 
 describe('CLI integration against fake Wiki.js and DKG', () => {
+  it('ships an example configuration that validates as Mode A', () => {
+    const raw = JSON.parse(
+      readFileSync(new URL('../../wikijs-dkg.config.example.json', import.meta.url), 'utf8')
+    ) as unknown
+    const config = parseConfig(raw, {})
+    expect(config.mode).toBe('shared')
+    expect(config.inbound.mode).toBe('proposals-only')
+    expect(config.inbound.automaticPublishing).toBe(false)
+    expect(config.write).toEqual({ enabled: false, paths: [], requireApprovalRules: true })
+    expect(config.proposals.routeInbound).toBe(true)
+  })
+
   it('init writes an owner-only config and registers the workspace', async () => {
     const directory = temporaryDirectory()
     const configPath = join(directory, 'wikijs-dkg.config.json')

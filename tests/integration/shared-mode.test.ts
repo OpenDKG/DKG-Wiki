@@ -32,6 +32,8 @@ function context(
     dataDir: ':memory:',
     mode,
     inbound: { mode: inboundMode, automaticPublishing: false },
+    // These tests pin the A2 no-write guarantee; proposal routing has its own suite.
+    proposals: { enabled: true, maxBytes: 262144, routeInbound: false },
     workspaces: [
       {
         workspaceId,

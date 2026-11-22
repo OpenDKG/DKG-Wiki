@@ -1,4 +1,4 @@
-export const SCHEMA_VERSION = 3
+export const SCHEMA_VERSION = 4
 
 /** Only `proposed -> accepted|superseded` may update a revision in place. */
 export const REVISIONS_APPEND_ONLY_TRIGGER_SQL = `
@@ -140,6 +140,20 @@ CREATE TABLE webhook_delivery (
   remote_addr TEXT,
   accepted INTEGER NOT NULL
 );
+
+CREATE TABLE proposal_submission (
+  submission_id TEXT,
+  context_graph_id TEXT NOT NULL,
+  global_page_id TEXT NOT NULL,
+  revision_id TEXT NOT NULL,
+  wiki_page_id TEXT NOT NULL,
+  status TEXT NOT NULL,
+  rationale TEXT,
+  created_at TEXT NOT NULL,
+  updated_at TEXT NOT NULL,
+  PRIMARY KEY (context_graph_id, global_page_id, revision_id)
+);
+CREATE INDEX proposal_submission_page ON proposal_submission(wiki_page_id, created_at);
 
 CREATE TABLE audit_log (
   id INTEGER PRIMARY KEY AUTOINCREMENT,

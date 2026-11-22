@@ -2,6 +2,7 @@ import { statSync } from 'node:fs'
 import { isForbiddenWikiJsScope, type Config } from '../config/index.js'
 import { checkDkgVersion, compareVersions, DkgClient } from '../adapters/dkg/client.js'
 import { WikiJsClient } from '../adapters/wikijs/client.js'
+import { isFederatedApplyAllowed } from '../domain/workspaces/policy.js'
 import { openStore, ensureDataDir } from '../storage/store.js'
 import { workspaceStoreFilename } from './paths.js'
 import { table, type CliIo } from './io.js'
@@ -20,11 +21,58 @@ export interface DoctorCheck {
 export async function runDoctor(config: Config, io: CliIo, json: boolean): Promise<number> {
   const checks: DoctorCheck[] = []
 
+  const apply = isFederatedApplyAllowed(config.mode, config.inbound.mode)
   checks.push({
     name: 'mode',
     status: 'ok',
-    detail: `${config.mode} (inbound ${config.inbound.mode}; automatic publishing off)`
+    detail: `${config.mode} (inbound ${config.inbound.mode}; apply ${apply ? 'enabled' : 'disabled'}; automatic publishing off)`
   })
+
+  // The two switches must agree; config validation already refuses the pair, so
+  // this check exists to report the state an operator actually has.
+  checks.push({
+    name: 'inbound apply policy',
+    status: 'ok',
+    detail: apply
+      ? 'federated wiki may apply revisions'
+      : config.mode === 'federated'
+        ? 'federated wiki is proposals-only'
+        : 'shared/protected wiki never applies revisions'
+  })
+
+  checks.push(
+    config.proposals.enabled || !config.proposals.routeInbound
+      ? {
+          name: 'proposals',
+          status: 'ok',
+          detail: config.proposals.enabled
+            ? `enabled, max ${config.proposals.maxBytes} bytes, routeInbound ${config.proposals.routeInbound}`
+            : 'disabled; inbound revisions are retained, not routed'
+        }
+      : {
+          name: 'proposals',
+          status: 'warn',
+          detail: 'routeInbound is true while proposals.enabled is false; nothing will route'
+        }
+  )
+
+  checks.push(
+    !config.write.enabled
+      ? { name: 'write policy', status: 'ok', detail: 'direct writes disabled' }
+      : config.write.paths.length === 0
+        ? {
+            name: 'write policy',
+            status: 'fail',
+            detail: 'write.enabled is true but write.paths is empty; every write would be refused'
+          }
+        : {
+            name: 'write policy',
+            status: config.write.requireApprovalRules ? 'ok' : 'warn',
+            detail: `enabled for ${config.write.paths.join(', ')}; approval rules ${
+              config.write.requireApprovalRules ? 'required' : 'not required'
+            }`
+          }
+  )
 
   checks.push(
     compareVersions(process.versions.node, NODE_MIN_VERSION) >= 0

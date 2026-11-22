@@ -9,7 +9,7 @@ import {
   type BridgeMode,
   type WorkspacePolicy
 } from '../domain/workspaces/policy.js'
-import { openStore, type Store } from '../storage/store.js'
+import { openStore, type DeliverySummary, type Store } from '../storage/store.js'
 import {
   captureDeletedPages,
   capturePage,
@@ -77,6 +77,7 @@ interface WorkspacePlan {
   skipped: SkippedPage[]
   errors: Array<{ path: string; message: string }>
   diff: WorkspaceDiff
+  delivery?: DeliverySummary
   inbound?: InboundScanReport
 }
 
@@ -124,6 +125,7 @@ interface LiveWorkspaceReport {
   headsRepaired: number
   peerAcks: number
   divergent: number
+  delivery: DeliverySummary
   chat?: ChatReport
   inbound?: InboundScanReport
 }
@@ -154,6 +156,7 @@ export async function runSync(config: Config, args: SyncArgs, io: CliIo): Promis
     contextGraphId: workspace.contextGraphId,
     namespaces: workspace.namespaces,
     excludePaths: workspace.excludePaths,
+    privateDeny: config.private.deny,
     allowCrossGraphMove: workspace.allowCrossGraphMove
   }))
   const identities = new Map<string, { authorIdentity: string; nodeIdentity: string }>()
@@ -237,9 +240,14 @@ function printPlan(report: SyncPlan, io: CliIo, json: boolean, mode: BridgeMode)
   for (const plan of report.workspaces) {
     for (const skipped of plan.skipped) io.out(`skip ${skipped.path} (${skipped.reason})`)
     for (const error of plan.errors) io.out(`error ${error.path}: ${error.message}`)
+    if (plan.delivery) {
+      io.out(
+        `delivery ${plan.contextGraphId}: local-shared ${plan.delivery.localShared}, peer-delivered ${plan.delivery.peerStatus}, outbox pending ${plan.delivery.pendingOutbox}`
+      )
+    }
     if (plan.inbound) {
       io.out(
-        `inbound ${plan.contextGraphId}: planned ${plan.inbound.planned}, skipped ${plan.inbound.skipped}, rejected ${plan.inbound.rejected}`
+        `inbound ${plan.contextGraphId}: planned ${plan.inbound.planned}, proposed ${plan.inbound.proposed}, skipped ${plan.inbound.skipped}, rejected ${plan.inbound.rejected}`
       )
       for (const item of plan.inbound.items) {
         if (
@@ -294,6 +302,9 @@ function printLive(
     io.out(
       `revisions ${workspace.contextGraphId}: divergent ${workspace.divergent}, peer acks ${workspace.peerAcks}`
     )
+    io.out(
+      `delivery ${workspace.contextGraphId}: local-shared ${workspace.delivery.localShared}, peer-delivered ${workspace.delivery.peerStatus}, outbox pending ${workspace.delivery.pendingOutbox}, awaiting recovery ${workspace.delivery.awaitingRecovery}`
+    )
     if (workspace.chat) {
       io.out(
         `chat ${workspace.contextGraphId}: received ${workspace.chat.received}, acks ${workspace.chat.acks}, gaps ${workspace.chat.gaps}, available ${workspace.chat.available}, requests ${workspace.chat.requests}, sent ${workspace.chat.sent}, failed ${workspace.chat.pollFailed + workspace.chat.sendFailed}`
@@ -301,10 +312,14 @@ function printLive(
     }
     if (workspace.inbound) {
       io.out(
-        `inbound ${workspace.contextGraphId}: applied ${workspace.inbound.applied}, retained ${workspace.inbound.retained}, skipped ${workspace.inbound.skipped}, rejected ${workspace.inbound.rejected}`
+        `inbound ${workspace.contextGraphId}: applied ${workspace.inbound.applied}, proposed ${workspace.inbound.proposed}, retained ${workspace.inbound.retained}, skipped ${workspace.inbound.skipped}, rejected ${workspace.inbound.rejected}`
       )
       for (const item of workspace.inbound.items) {
-        if (item.action === 'rejected' || item.code === 'SHARED_MODE_PROPOSAL_REQUIRED') {
+        if (
+          item.action === 'rejected' ||
+          item.action === 'proposed' ||
+          item.code === 'SHARED_MODE_PROPOSAL_REQUIRED'
+        ) {
           io.out(`  ${item.action} ${item.path ?? item.pageId} (${item.code ?? 'ERROR'})`)
         }
       }
@@ -334,6 +349,10 @@ async function planWorkspace(
       })
     }
     plan.diff = recordDryRunDiff(context.store, workspace.workspaceId, plan.pages)
+    plan.delivery = context.store.getWorkspaceDeliverySummary(
+      workspace.contextGraphId,
+      config.recovery.peers.length > 0
+    )
     return plan
   } finally {
     context.store.close()
@@ -445,6 +464,10 @@ async function liveWorkspace(
       drain,
       headsRepaired,
       peerAcks: context.store.countPeerAcks(),
+      delivery: context.store.getWorkspaceDeliverySummary(
+        workspace.contextGraphId,
+        config.recovery.peers.length > 0
+      ),
       divergent: context.store
         .listPageStates()
         .filter(

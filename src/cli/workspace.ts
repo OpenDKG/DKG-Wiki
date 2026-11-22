@@ -1,5 +1,8 @@
 import type { Config } from '../config/index.js'
 import { DkgClient } from '../adapters/dkg/client.js'
+import { isFederatedApplyAllowed } from '../domain/workspaces/policy.js'
+import { openStore } from '../storage/store.js'
+import { workspaceStoreFilename } from './paths.js'
 import { table, type CliIo } from './io.js'
 
 export interface WorkspaceListEntry {
@@ -19,6 +22,83 @@ export interface WorkspaceListReport {
   workspaces: WorkspaceListEntry[]
   contextGraphs: Array<{ id: string; name: string; subscribed: boolean | null }>
   errors: string[]
+}
+
+export interface WorkspaceStatusEntry {
+  workspaceId: string
+  contextGraphId: string
+  mode: string
+  inboundMode: string
+  apply: 'enabled' | 'disabled'
+  localShared: number
+  peerDelivered: number | 'not-configured'
+  peerStatus: 'not-configured' | 'acked' | 'pending'
+  unackedRevisions: number
+  outboxPending: number
+  awaitingRecovery: number
+  openProposals: number
+  writeEnabled: boolean
+}
+
+/**
+ * Content-free delivery status: counts and states only. An empty peer list is
+ * reported as `not-configured`, never as a delivery success.
+ */
+export async function runWorkspaceStatus(
+  config: Config,
+  io: CliIo,
+  json: boolean
+): Promise<number> {
+  const hasPeers = config.recovery.peers.length > 0
+  const statuses: WorkspaceStatusEntry[] = []
+  for (const workspace of config.workspaces) {
+    const store = openStore({
+      dataDir: config.dataDir,
+      filename: workspaceStoreFilename(workspace.workspaceId)
+    })
+    try {
+      const delivery = store.getWorkspaceDeliverySummary(workspace.contextGraphId, hasPeers)
+      statuses.push({
+        workspaceId: workspace.workspaceId,
+        contextGraphId: workspace.contextGraphId,
+        mode: config.mode,
+        inboundMode: config.inbound.mode,
+        apply: isFederatedApplyAllowed(config.mode, config.inbound.mode)
+          ? 'enabled'
+          : 'disabled',
+        localShared: delivery.localShared,
+        peerDelivered:
+          delivery.peerStatus === 'not-configured' ? 'not-configured' : delivery.peerDelivered,
+        peerStatus: delivery.peerStatus,
+        unackedRevisions: delivery.unackedRevisions,
+        outboxPending: delivery.pendingOutbox,
+        awaitingRecovery: delivery.awaitingRecovery,
+        openProposals: store
+          .listProposalSubmissions(workspace.contextGraphId)
+          .filter((row) => row.status === 'pending').length,
+        writeEnabled: config.write.enabled
+      })
+    } finally {
+      store.close()
+    }
+  }
+
+  if (json) {
+    io.out(JSON.stringify({ mode: config.mode, inboundMode: config.inbound.mode, workspaces: statuses }, null, 2))
+    return 0
+  }
+  for (const status of statuses) {
+    io.out(
+      `${status.contextGraphId}: mode ${status.mode}, inbound ${status.inboundMode} (apply: ${status.apply})`
+    )
+    io.out(
+      `  outbox pending ${status.outboxPending}, awaiting recovery ${status.awaitingRecovery}, open proposals ${status.openProposals}`
+    )
+    io.out(
+      `  local-shared ${status.localShared}, peer-delivered ${status.peerDelivered}, unacked ${status.unackedRevisions}, write ${status.writeEnabled ? 'enabled' : 'disabled'}`
+    )
+  }
+  return 0
 }
 
 export async function runWorkspaceList(

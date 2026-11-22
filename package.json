@@ -2,7 +2,7 @@
   "name": "wikijs-dkg",
   "version": "0.1.0",
   "private": true,
-  "description": "Decentralized, persistent, agent-native knowledge workspaces bridging Wiki.js 3.x and OriginTrail DKG V10",
+  "description": "One authoritative Wiki.js for your team, shared decentralized memory for AI agents via OriginTrail DKG V10",
   "license": "Apache-2.0",
   "type": "module",
   "engines": {

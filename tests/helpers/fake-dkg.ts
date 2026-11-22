@@ -1,5 +1,5 @@
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from 'node:http'
-import type { FakeServer, RecordedRequest } from './fake-wikijs.js'
+import type { RecordedRequest } from './fake-wikijs.js'
 
 export interface FakeDkgOptions {
   version?: string
@@ -68,8 +68,11 @@ export interface FakeDkgState {
   completeJobs(): void
 }
 
-export interface FakeDkgServer extends FakeServer {
+export interface FakeDkgServer {
+  url: string
+  requests: RecordedRequest[]
   state: FakeDkgState
+  close(): Promise<void>
 }
 
 function send(response: import('node:http').ServerResponse, status: number, body: unknown): void {

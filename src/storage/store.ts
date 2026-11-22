@@ -91,6 +91,27 @@ export interface DkgJobRow {
   last_seen_at: string
 }
 
+export interface ProposalSubmissionRow {
+  submission_id: string | null
+  context_graph_id: string
+  global_page_id: string
+  revision_id: string
+  wiki_page_id: string
+  status: string
+  rationale: string | null
+  created_at: string
+  updated_at: string
+}
+
+export interface DeliverySummary {
+  localShared: number
+  peerDelivered: number
+  pendingOutbox: number
+  awaitingRecovery: number
+  unackedRevisions: number
+  peerStatus: 'not-configured' | 'acked' | 'pending'
+}
+
 export interface PeerAckRow {
   peer_id: string
   workspace_id: string
@@ -187,6 +208,21 @@ export interface Store {
   listPeerAcksByPage(globalPageId: string): PeerAckRow[]
   listPeerAcksByRevision(revisionId: string): PeerAckRow[]
   countPeerAcks(): number
+  recordProposalSubmission(row: ProposalSubmissionRow): boolean
+  getProposalSubmission(
+    contextGraphId: string,
+    globalPageId: string,
+    revisionId: string
+  ): ProposalSubmissionRow | undefined
+  listProposalSubmissions(contextGraphId?: string): ProposalSubmissionRow[]
+  updateProposalStatus(
+    contextGraphId: string,
+    globalPageId: string,
+    revisionId: string,
+    status: string,
+    updatedAt: string
+  ): void
+  getWorkspaceDeliverySummary(contextGraphId: string, hasPeers: boolean): DeliverySummary
   hasPeerMessage(messageId: string): boolean
   recordPeerMessage(row: PeerMessageRow): boolean
   markPeerMessageHandled(messageId: string): void
@@ -291,7 +327,8 @@ function upsertPageStateRow(db: Database.Database, row: PageStateRow): void {
   ).run(row)
 }
 
-function initialize(db: Database.Database): void {  const existing = db
+function initialize(db: Database.Database): void {
+  const existing = db
     .prepare(`SELECT name FROM sqlite_master WHERE type = 'table' AND name = 'schema_meta'`)
     .get() as { name: string } | undefined
 
@@ -306,9 +343,10 @@ function initialize(db: Database.Database): void {  const existing = db
   const row = db.prepare('SELECT version FROM schema_meta LIMIT 1').get() as
     | { version: number }
     | undefined
+  let version = row?.version
   // v3 adds revisions.operation so a retained revision keeps its intent across a
   // restart; v2 rows were never applied with a stored operation, so 'update' is safe.
-  if (row?.version === 2) {
+  if (version === 2) {
     db.transaction(() => {
       // The v2 trigger has no `operation` column to compare, so drop it, add the
       // column, backfill tombstones, then recreate the stricter trigger.
@@ -316,13 +354,36 @@ function initialize(db: Database.Database): void {  const existing = db
       db.exec("ALTER TABLE revisions ADD COLUMN operation TEXT NOT NULL DEFAULT 'update'")
       db.prepare("UPDATE revisions SET operation = 'delete' WHERE deleted = 1").run()
       db.exec(REVISIONS_APPEND_ONLY_TRIGGER_SQL)
-      db.prepare('UPDATE schema_meta SET version = ?').run(SCHEMA_VERSION)
+      db.prepare('UPDATE schema_meta SET version = 3').run()
     })()
-    return
+    version = 3
   }
-  if (row?.version !== SCHEMA_VERSION) {
+  // v4 records the Wiki.js submission behind each routed revision. It is additive,
+  // so an existing v3 store keeps every row.
+  if (version === 3) {
+    db.transaction(() => {
+      db.exec(`
+        CREATE TABLE IF NOT EXISTS proposal_submission (
+          submission_id TEXT,
+          context_graph_id TEXT NOT NULL,
+          global_page_id TEXT NOT NULL,
+          revision_id TEXT NOT NULL,
+          wiki_page_id TEXT NOT NULL,
+          status TEXT NOT NULL,
+          rationale TEXT,
+          created_at TEXT NOT NULL,
+          updated_at TEXT NOT NULL,
+          PRIMARY KEY (context_graph_id, global_page_id, revision_id)
+        );
+        CREATE INDEX IF NOT EXISTS proposal_submission_page
+          ON proposal_submission(wiki_page_id, created_at);`)
+      db.prepare('UPDATE schema_meta SET version = 4').run()
+    })()
+    version = 4
+  }
+  if (version !== SCHEMA_VERSION) {
     throw new Error(
-      `Unsupported store schema version ${row?.version ?? 'unknown'} (expected ${SCHEMA_VERSION})`
+      `Unsupported store schema version ${version ?? 'unknown'} (expected ${SCHEMA_VERSION})`
     )
   }
 }
@@ -547,6 +608,89 @@ export function openStore(options: OpenStoreOptions): Store {
     countPeerAcks() {
       const row = db.prepare('SELECT COUNT(*) AS count FROM peer_ack').get() as { count: number }
       return row.count
+    },
+    recordProposalSubmission(row) {
+      const result = db
+        .prepare(
+          `INSERT INTO proposal_submission
+             (submission_id, context_graph_id, global_page_id, revision_id, wiki_page_id, status,
+              rationale, created_at, updated_at)
+           VALUES
+             (@submission_id, @context_graph_id, @global_page_id, @revision_id, @wiki_page_id,
+              @status, @rationale, @created_at, @updated_at)
+           ON CONFLICT(context_graph_id, global_page_id, revision_id) DO NOTHING`
+        )
+        .run(row)
+      return result.changes > 0
+    },
+    getProposalSubmission(contextGraphId, globalPageId, revisionId) {
+      return db
+        .prepare(
+          `SELECT * FROM proposal_submission
+           WHERE context_graph_id = ? AND global_page_id = ? AND revision_id = ?`
+        )
+        .get(contextGraphId, globalPageId, revisionId) as ProposalSubmissionRow | undefined
+    },
+    listProposalSubmissions(contextGraphId) {
+      const rows =
+        contextGraphId === undefined
+          ? db
+              .prepare('SELECT * FROM proposal_submission ORDER BY created_at, revision_id')
+              .all()
+          : db
+              .prepare(
+                `SELECT * FROM proposal_submission WHERE context_graph_id = ?
+                 ORDER BY created_at, revision_id`
+              )
+              .all(contextGraphId)
+      return rows as ProposalSubmissionRow[]
+    },
+    updateProposalStatus(contextGraphId, globalPageId, revisionId, status, updatedAt) {
+      db.prepare(
+        `UPDATE proposal_submission SET status = ?, updated_at = ?
+         WHERE context_graph_id = ? AND global_page_id = ? AND revision_id = ?`
+      ).run(status, updatedAt, contextGraphId, globalPageId, revisionId)
+    },
+    getWorkspaceDeliverySummary(contextGraphId, hasPeers) {
+      const count = (sql: string): number =>
+        (db.prepare(sql).get(contextGraphId) as { count: number }).count
+      const localShared = count(
+        `SELECT COUNT(*) AS count FROM revisions r
+         JOIN page_state p ON p.global_page_id = r.global_page_id
+           AND p.context_graph_id = ?
+         WHERE r.acceptance = 'accepted' AND r.ka_name IS NOT NULL`
+      )
+      // A local SWM write is not delivery: only a peer ACK proves a replica holds it.
+      const peerDelivered = count(
+        `SELECT COUNT(DISTINCT a.revision_id) AS count FROM peer_ack a
+         JOIN page_state p ON p.global_page_id = a.global_page_id
+           AND p.context_graph_id = ?`
+      )
+      const unackedRevisions = count(
+        `SELECT COUNT(*) AS count FROM revisions r
+         JOIN page_state p ON p.global_page_id = r.global_page_id
+           AND p.context_graph_id = ?
+         WHERE r.acceptance = 'accepted' AND r.ka_name IS NOT NULL
+           AND NOT EXISTS (SELECT 1 FROM peer_ack a WHERE a.revision_id = r.revision_id)`
+      )
+      const outbox = db
+        .prepare(
+          `SELECT state, COUNT(*) AS count FROM outbox
+           WHERE context_graph_id = ? AND state IN ('pending', 'awaiting_recovery')
+           GROUP BY state`
+        )
+        .all(contextGraphId) as Array<{ state: string; count: number }>
+      const byState = Object.fromEntries(
+        outbox.map((entry) => [entry.state, entry.count])
+      ) as Record<string, number>
+      return {
+        localShared,
+        peerDelivered,
+        pendingOutbox: byState.pending ?? 0,
+        awaitingRecovery: byState.awaiting_recovery ?? 0,
+        unackedRevisions,
+        peerStatus: !hasPeers ? 'not-configured' : peerDelivered > 0 ? 'acked' : 'pending'
+      }
     },
     hasPeerMessage(messageId) {
       return (

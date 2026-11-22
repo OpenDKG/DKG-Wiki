@@ -16,6 +16,8 @@ export interface WorkspacePolicy {
   contextGraphId: string
   namespaces: string[]
   excludePaths: string[]
+  /** Deployment-level `private.deny`; merged with `excludePaths` for every check. */
+  privateDeny?: readonly string[]
   /** Destination paths or prefixes the operator explicitly allows across graphs. */
   allowCrossGraphMove?: readonly string[]
 }
@@ -87,7 +89,9 @@ export function matchWorkspace(
 
 export function isExcludedPath(path: string, workspace: WorkspacePolicy): boolean {
   const normalized = normalizePath(path)
-  return workspace.excludePaths.some((prefix) => matchesPrefix(normalized, prefix))
+  return [...workspace.excludePaths, ...(workspace.privateDeny ?? [])].some((prefix) =>
+    matchesPrefix(normalized, prefix)
+  )
 }
 
 export function isPrivatePage(page: PolicyPage): boolean {

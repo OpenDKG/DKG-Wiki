@@ -65,6 +65,7 @@ describe('sqlite store', () => {
       'page_state',
       'peer_ack',
       'peer_message',
+      'proposal_submission',
       'revisions',
       'schema_meta',
       'sync_cursor',
@@ -320,6 +321,88 @@ describe('sqlite store', () => {
     store.close()
   })
 
+  it('separates local sharing from peer delivery, and counts proposals', () => {
+    const store = openStore({ dataDir: dataDir() })
+    const globalPageId = 'urn:uuid:11111111-1111-4111-8111-111111111111'
+    store.upsertPageState({
+      context_graph_id: 'docs',
+      global_page_id: globalPageId,
+      wiki_site_id: workspace.site_id,
+      wiki_page_id: '22222222-2222-4222-8222-222222222222',
+      path: '/docs/guide',
+      locale: 'en',
+      is_private_flag: 0,
+      accepted_head_ids_json: '[]',
+      last_applied_rev_id: null,
+      last_exported_rev_id: null,
+      wiki_version_id: null,
+      state: 'synced',
+      last_error: null,
+      updated_at: '2026-11-21T10:00:00.000Z'
+    })
+    const row = { ...revision('6'), global_page_id: globalPageId, ka_name: 'wj-rev-test' }
+    store.appendRevision(row)
+    store.recordProposalSubmission({
+      submission_id: '99999999-9999-4999-8999-999999999999',
+      context_graph_id: 'docs',
+      global_page_id: globalPageId,
+      revision_id: row.revision_id,
+      wiki_page_id: '22222222-2222-4222-8222-222222222222',
+      status: 'pending',
+      rationale: 'test',
+      created_at: '2026-11-21T10:00:00.000Z',
+      updated_at: '2026-11-21T10:00:00.000Z'
+    })
+    store.enqueueOutbox({
+      id: 'out-delivery',
+      idempotency_key: 'delivery-key',
+      context_graph_id: 'docs',
+      global_page_id: globalPageId,
+      kind: 'revision',
+      payload_json: '{}',
+      state: 'pending',
+      attempts: 0,
+      next_attempt_at: null,
+      recovery_job_id: null,
+      last_error: null,
+      created_at: '2026-11-21T10:00:00.000Z',
+      updated_at: '2026-11-21T10:00:00.000Z'
+    })
+
+    const local = store.getWorkspaceDeliverySummary('docs', false)
+    expect(local).toMatchObject({
+      localShared: 1,
+      peerDelivered: 0,
+      unackedRevisions: 1,
+      pendingOutbox: 1,
+      peerStatus: 'not-configured'
+    })
+    expect(store.getWorkspaceDeliverySummary('docs', true).peerStatus).toBe('pending')
+
+    store.upsertPeerAck({
+      peer_id: 'peer-b',
+      workspace_id: workspace.workspace_id,
+      global_page_id: globalPageId,
+      revision_id: row.revision_id,
+      acked_at: '2026-11-21T10:01:00.000Z'
+    })
+    expect(store.getWorkspaceDeliverySummary('docs', true)).toMatchObject({
+      peerDelivered: 1,
+      unackedRevisions: 0,
+      peerStatus: 'acked'
+    })
+    expect(store.listProposalSubmissions('docs')).toHaveLength(1)
+    store.updateProposalStatus(
+      'docs',
+      globalPageId,
+      row.revision_id,
+      'approved',
+      '2026-11-21T10:02:00.000Z'
+    )
+    expect(store.getProposalSubmission('docs', globalPageId, row.revision_id)?.status).toBe('approved')
+    store.close()
+  })
+
   it('migrates a v2 store and reads a retained revision', () => {
     const directory = dataDir()
     mkdirSync(directory, { recursive: true })
@@ -401,12 +484,56 @@ describe('sqlite store', () => {
       store.getRevision('sha256:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb')
         ?.operation
     ).toBe('delete')
-    expect(store.db.prepare('SELECT version FROM schema_meta').get()).toEqual({ version: 3 })
+    expect(store.db.prepare('SELECT version FROM schema_meta').get()).toEqual({ version: 4 })
     expect(() =>
       store.db
         .prepare("UPDATE revisions SET operation = 'create' WHERE revision_id = ?")
         .run(migrated!.revision_id)
     ).toThrow('revisions are append-only')
+    store.close()
+  })
+
+  it('migrates a v3 store to v4 without losing rows', () => {
+    const directory = dataDir()
+    mkdirSync(directory, { recursive: true })
+    const db = new Database(join(directory, 'wikijs-dkg.sqlite'))
+    db.exec(`
+      CREATE TABLE schema_meta (version INTEGER NOT NULL);
+      INSERT INTO schema_meta (version) VALUES (3);
+      CREATE TABLE workspace (
+        workspace_id TEXT PRIMARY KEY,
+        site_id TEXT NOT NULL,
+        context_graph_id TEXT NOT NULL,
+        namespaces_json TEXT NOT NULL,
+        role TEXT NOT NULL,
+        created_at TEXT NOT NULL,
+        UNIQUE (site_id, context_graph_id)
+      );
+      INSERT INTO workspace VALUES (
+        'urn:uuid:33333333-3333-4333-8333-333333333333',
+        '0f8fad5b-d9cb-469f-a165-70867728950e',
+        'docs', '["/docs"]', 'primary', '2026-11-21T10:00:00.000Z'
+      );
+    `)
+    db.close()
+
+    const store = openStore({ dataDir: directory })
+    expect(store.db.prepare('SELECT version FROM schema_meta').get()).toEqual({ version: 4 })
+    expect(store.listWorkspaces()).toHaveLength(1)
+    expect(
+      store.recordProposalSubmission({
+        submission_id: '99999999-9999-4999-8999-999999999999',
+        context_graph_id: 'docs',
+        global_page_id: 'urn:uuid:11111111-1111-4111-8111-111111111111',
+        revision_id: `sha256:${'a'.repeat(64)}`,
+        wiki_page_id: '22222222-2222-4222-8222-222222222222',
+        status: 'pending',
+        rationale: 'test',
+        created_at: '2026-11-21T10:00:00.000Z',
+        updated_at: '2026-11-21T10:00:00.000Z'
+      })
+    ).toBe(true)
+    expect(store.listProposalSubmissions('docs')).toHaveLength(1)
     store.close()
   })
 

@@ -37,6 +37,7 @@ import {
   discoverInboundRevisions,
   type InboundCandidate
 } from './inbound-discovery.js'
+import { routeInboundProposal, type ProposalOutcome } from './proposals.js'
 
 /** The wiki's Markdown editor key; `editor` is required on create. */
 const WIKI_EDITOR = 'markdown'
@@ -493,7 +494,7 @@ export function renderMarkdown(markdown: string): string {
   return out.length > 0 ? out.join('\n') : '<p></p>'
 }
 
-export type ApplyAction = 'applied' | 'planned' | 'retained' | 'skipped' | 'rejected'
+export type ApplyAction = 'applied' | 'planned' | 'proposed' | 'retained' | 'skipped' | 'rejected'
 
 export interface InboundItem {
   revisionId: string
@@ -508,6 +509,7 @@ export interface InboundScanReport {
   scanned: number
   planned: number
   applied: number
+  proposed: number
   retained: number
   skipped: number
   rejected: number
@@ -529,6 +531,62 @@ function canApplyInbound(context: InboundContext): boolean {
   )
 }
 
+/**
+ * A dry run resolves the target and reports the plan; it never calls
+ * `PUT .../suggestions/self`. With routing disabled the A2 code is preserved.
+ */
+async function planProposal(
+  context: InboundContext,
+  verified: VerifiedRevision
+): Promise<InboundItem> {
+  const { envelope } = verified
+  if (!canApplyInbound(context) && context.config.proposals.routeInbound) {
+    return proposalItem(verified, await routeInboundProposal(context, verified, { dryRun: true }))
+  }
+  return {
+    revisionId: envelope.revisionId,
+    pageId: envelope.pageId,
+    path: normalizePath(envelope.path),
+    action: 'planned',
+    ...(canApplyInbound(context) ? {} : { code: 'SHARED_MODE_PROPOSAL_REQUIRED' })
+  }
+}
+
+/**
+ * `applyRetainedRevision` is the single apply choke point. In Mode A/B it refuses
+ * (`SHARED_MODE_PROPOSAL_REQUIRED`); routing then becomes a suggestion, or the
+ * refusal stands verbatim when proposal routing is switched off.
+ */
+async function routeOrApply(
+  context: InboundContext,
+  verified: VerifiedRevision
+): Promise<InboundItem> {
+  const applied = await applyRetainedRevision(context, verified)
+  if (
+    applied.code !== 'SHARED_MODE_PROPOSAL_REQUIRED' ||
+    !context.config.proposals.routeInbound
+  ) {
+    return applied
+  }
+  return proposalItem(verified, await routeInboundProposal(context, verified))
+}
+
+function proposalItem(verified: VerifiedRevision, proposal: ProposalOutcome): InboundItem {
+  return {
+    revisionId: proposal.revisionId,
+    pageId: proposal.pageId,
+    ...(proposal.path === undefined ? {} : { path: proposal.path }),
+    action:
+      proposal.action === 'planned'
+        ? 'planned'
+        : proposal.action === 'submitted'
+          ? 'proposed'
+          : 'skipped',
+    code: proposal.code,
+    ...(proposal.detail === undefined ? {} : { detail: proposal.detail })
+  }
+}
+
 /** Codes worth holding the inbound cursor for: the revision can still be applied later. */
 const RETRYABLE_CODES = new Set([
   'FETCH_FAILED',
@@ -548,8 +606,6 @@ export async function scanInbound(
   options: InboundScanOptions = {}
 ): Promise<InboundScanReport> {
   const dryRun = options.dryRun === true
-  // Dry-run reports the same retention outcome the live path would produce.
-  const retainOnly = canApplyInbound(context) ? {} : { code: 'SHARED_MODE_PROPOSAL_REQUIRED' }
   const discovered =
     options.candidates ??
     (await discoverInboundRevisions({
@@ -566,6 +622,7 @@ export async function scanInbound(
     scanned: candidates.length,
     planned: 0,
     applied: 0,
+    proposed: 0,
     retained: 0,
     skipped: 0,
     rejected: 0,
@@ -594,14 +651,8 @@ export async function scanInbound(
         if (state?.state === 'blocked_locked' || state?.state === 'path_conflict') {
           item = skip(candidate, state.state === 'blocked_locked' ? 'BLOCKED_LOCKED' : 'PATH_CONFLICT')
         } else {
-          item = dryRun
-            ? {
-                revisionId: candidate.revisionId,
-                pageId: candidate.pageId,
-                action: 'planned',
-                ...retainOnly
-              }
-            : await applyStoredRevision(context, existing)
+          const stored = verifiedFromRow(existing, context)
+          item = dryRun ? await planProposal(context, stored) : await routeOrApply(context, stored)
         }
       } else {
         const result = await verifyInboundRevision(context, candidate)
@@ -625,23 +676,17 @@ export async function scanInbound(
             }
           }
         } else if (dryRun) {
-          item = {
-            revisionId: result.revision.envelope.revisionId,
-            pageId: result.revision.envelope.pageId,
-            path: result.revision.envelope.path,
-            action: 'planned',
-            ...retainOnly
-          }
+          item = await planProposal(context, result.revision)
         } else {
           const created = retainRevision(context, result.revision)
           if (created) report.retained += 1
-          item = await applyRetainedRevision(context, result.revision)
-          // An ACK claims a replica holds the revision: only an applied, or a fully
-          // retained divergent/proposal, revision counts; a failed apply must not.
+          item = await routeOrApply(context, result.revision)
+          // An ACK claims a replica holds the revision: an applied revision, a
+          // retained proposal, or a divergent branch counts; a failed apply must not.
           if (
+            !canApplyInbound(context) ||
             item.action === 'applied' ||
-            item.code === 'DIVERGENT' ||
-            item.code === 'SHARED_MODE_PROPOSAL_REQUIRED'
+            item.code === 'DIVERGENT'
           ) {
             queueInboundAck(context, result.revision)
           }
@@ -662,6 +707,7 @@ export async function scanInbound(
     report.items.push(item)
     if (item.action === 'applied') report.applied += 1
     else if (item.action === 'planned') report.planned += 1
+    else if (item.action === 'proposed') report.proposed += 1
     else if (item.action === 'skipped') report.skipped += 1
     else if (item.action === 'rejected') report.rejected += 1
     // Never skip past a revision that can still be applied: the cursor stops just before it.
@@ -776,13 +822,6 @@ export async function applyRetainedRevision(
     held.push(...outcome.missing)
   }
   throw new Error(`inbound apply lock set did not converge for ${envelope.revisionId}`)
-}
-
-async function applyStoredRevision(
-  context: InboundContext,
-  row: RevisionRow
-): Promise<InboundItem> {
-  return applyRetainedRevision(context, verifiedFromRow(row, context))
 }
 
 function verifiedFromRow(row: RevisionRow, context: InboundContext): VerifiedRevision {
