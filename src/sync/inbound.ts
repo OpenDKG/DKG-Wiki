@@ -878,11 +878,19 @@ async function applyLocked(
     const appliedId = state?.last_applied_rev_id ?? undefined
     if (state?.wiki_page_id) {
       const echo = readEcho(context.store, siteId, state.wiki_page_id)
-      if (appliedId === undefined || echo?.revisionId !== appliedId) {
+      if (
+        envelope.revisionId !== appliedId &&
+        (appliedId === undefined || echo?.revisionId !== appliedId)
+      ) {
         clearEcho(context.store, siteId, state.wiki_page_id)
       }
     }
     const stillDivergent = tips.length > 1 && state?.state === 'divergent'
+    const acceptedHead =
+      state?.accepted_head_ids_json !== undefined &&
+      (JSON.parse(state.accepted_head_ids_json) as string[]).length > 0
+        ? state.accepted_head_ids_json
+        : JSON.stringify([classification.revisionId])
     markState(
       context,
       envelope,
@@ -896,8 +904,7 @@ async function applyLocked(
       {
         // The duplicate is accepted, but the tip it duplicates stays the applied head.
         last_applied_rev_id: appliedId ?? classification.revisionId,
-        accepted_head_ids_json:
-          state?.accepted_head_ids_json ?? JSON.stringify([classification.revisionId])
+        accepted_head_ids_json: acceptedHead
       }
     )
     queueHeadUpdate(context, envelope.pageId)

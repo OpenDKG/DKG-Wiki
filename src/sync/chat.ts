@@ -506,7 +506,8 @@ export async function pollChat(options: ChatPollOptions): Promise<ChatPollReport
     const parsed = parseCoordinationMessage(message.text)
     if (parsed === undefined) {
       // Never retain an unverified chat body; only coordination is stored.
-      report.skipped += 1
+      report.failed += 1
+      hold(sender, message.ts)
       continue
     }
     const applicable =

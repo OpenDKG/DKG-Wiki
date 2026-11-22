@@ -5,7 +5,7 @@ import { pageKeyFor, revisionKaName, revisionShort } from '../adapters/dkg/quads
 import { WikiJsClient, WikiJsError } from '../adapters/wikijs/client.js'
 import type { PageStateRow, RevisionRow, Store } from '../storage/store.js'
 import { enqueueRevisionExport } from './outbox.js'
-import { recordEcho } from './echo.js'
+import { recordEcho, clearEcho } from './echo.js'
 import { globalLockKey, pathLockKey, wikiLockKey, withOrderedLocks } from './locks.js'
 
 /**
@@ -62,6 +62,8 @@ export interface MergeRevisionInput {
   extraParentIds?: readonly string[]
   description?: string
   tags?: readonly string[]
+  /** A resolution that tombstones the page exports `delete`, not `merge`. */
+  operation?: RevisionEnvelope['operation']
 }
 
 /** A merge revision whose parents cite every tip in sorted order. */
@@ -73,7 +75,7 @@ export function buildMergeRevision(input: MergeRevisionInput): RevisionEnvelope 
     contextGraphId: input.contextGraphId,
     pageId: input.pageId,
     parentRevisionIds,
-    operation: 'merge',
+    operation: input.operation ?? 'merge',
     path: input.path,
     locale: input.locale,
     title: input.title,
@@ -132,7 +134,15 @@ export function enqueueMergeRevision(
 
 export type BranchResolution =
   | { ok: true; revision: RevisionEnvelope }
-  | { ok: false; code: 'BRANCH_MISSING' | 'BLOCKED_LOCKED' | 'PATH_CONFLICT' | 'APPLY_FAILED' }
+  | {
+      ok: false
+      code:
+        | 'BRANCH_MISSING'
+        | 'MERGE_MISSING_TIP'
+        | 'BLOCKED_LOCKED'
+        | 'PATH_CONFLICT'
+        | 'APPLY_FAILED'
+    }
 
 export interface BranchResolutionOptions {
   store: Store
@@ -159,6 +169,8 @@ export interface MergeResolutionOptions {
   nodeIdentity: string
   chunkBudgetBytes: number
   render: (markdown: string) => string
+  /** Resolve to a tombstone: the wiki page is deleted and the merge exports `delete`. */
+  deleted?: boolean
   now?: () => Date
 }
 
@@ -209,24 +221,40 @@ async function buildMergeLocked(
   if (missing.length > 0) return { kind: 'expand', missing }
 
   const timestamp = (options.now?.() ?? new Date()).toISOString()
+  const tips = collectActiveTips(store, workspace.contextGraphId, options.pageId)
+  // A head with no durable row cannot be cited safely: recover it, never drop it.
+  if (tips.some((revisionId) => store.getRevision(revisionId) === undefined)) {
+    return { kind: 'done', result: { ok: false, code: 'MERGE_MISSING_TIP' } }
+  }
+  const deleted = options.deleted === true
   const input: MergeRevisionInput = {
     workspaceId: workspace.workspaceId,
     contextGraphId: workspace.contextGraphId,
     pageId: options.pageId,
-    content: options.content,
+    content: deleted ? '' : options.content,
     path: options.path,
     locale: options.locale,
     title: options.title,
     authorIdentity: options.authorIdentity,
     originNodeIdentity: options.nodeIdentity,
     createdAt: timestamp,
-    tipIds: collectActiveTips(store, workspace.contextGraphId, options.pageId)
+    tipIds: tips,
+    ...(deleted ? { operation: 'delete' as const } : {})
   }
   const revision = buildMergeRevision(input)
 
   let wikiPageId = state.wiki_page_id
   try {
-    if (wikiPageId) {
+    if (deleted) {
+      if (wikiPageId) {
+        try {
+          await options.wiki.deletePage(wikiPageId)
+        } catch (error) {
+          if (!(error instanceof WikiJsError && error.status === 404)) throw error
+        }
+      }
+      wikiPageId = null
+    } else if (wikiPageId) {
       await options.wiki.updatePage(wikiPageId, {
         content: options.content,
         title: options.title,
@@ -248,7 +276,10 @@ async function buildMergeLocked(
   } catch (error) {
     return { kind: 'done', result: { ok: false, code: classifyApplyError(error) } }
   }
-  if (wikiPageId === null || !(await readBackMatches(options.wiki, wikiPageId, revision))) {
+  if (
+    !deleted &&
+    (wikiPageId === null || !(await readBackMatches(options.wiki, wikiPageId, revision)))
+  ) {
     return { kind: 'done', result: { ok: false, code: 'APPLY_FAILED' } }
   }
 
@@ -266,10 +297,14 @@ async function buildMergeLocked(
     queued,
     timestamp
   )
-  recordEcho(store, workspace.wikijs.siteId, wikiPageId, {
-    contentHash: revision.contentHash,
-    revisionId: revision.revisionId
-  })
+  if (deleted) {
+    if (state.wiki_page_id) clearEcho(store, workspace.wikijs.siteId, state.wiki_page_id)
+  } else if (wikiPageId !== null) {
+    recordEcho(store, workspace.wikijs.siteId, wikiPageId, {
+      contentHash: revision.contentHash,
+      revisionId: revision.revisionId
+    })
+  }
   return { kind: 'done', result: { ok: true, revision } }
 }
 
@@ -279,11 +314,12 @@ function persistResolvedMerge(
   contextGraphId: string,
   siteId: string,
   state: PageStateRow,
-  wikiPageId: string,
+  wikiPageId: string | null,
   queued: EnqueuedMerge,
   timestamp: string
 ): void {
   const { revision, chunks } = queued
+  const deleted = revision.operation === 'delete'
   store.appendRevision({
     revision_id: revision.revisionId,
     global_page_id: revision.pageId,
@@ -294,9 +330,9 @@ function persistResolvedMerge(
     path: revision.path,
     locale: revision.locale,
     title: revision.title,
-    deleted: 0,
+    deleted: deleted ? 1 : 0,
     content_hash: revision.contentHash,
-    body: Buffer.from(revision.content, 'utf8'),
+    body: deleted ? null : Buffer.from(revision.content, 'utf8'),
     chunk_hashes_json: JSON.stringify(chunks.map((chunk) => chunk.sha256)),
     ka_name: null,
     acceptance: 'accepted',
@@ -308,7 +344,7 @@ function persistResolvedMerge(
     context_graph_id: contextGraphId,
     global_page_id: revision.pageId,
     wiki_site_id: siteId,
-    wiki_page_id: wikiPageId,
+    wiki_page_id: deleted ? null : wikiPageId,
     path: revision.path,
     locale: revision.locale,
     is_private_flag: state.is_private_flag,
@@ -316,7 +352,7 @@ function persistResolvedMerge(
     last_applied_rev_id: revision.revisionId,
     last_exported_rev_id: state.last_exported_rev_id,
     wiki_version_id: null,
-    state: 'synced',
+    state: deleted ? 'tombstoned' : 'synced',
     last_error: null,
     updated_at: timestamp
   })
@@ -346,7 +382,8 @@ export async function acceptBranchResolution(
   options: BranchResolutionOptions
 ): Promise<BranchResolution> {
   const branch = options.store.getRevision(options.branchRevisionId)
-  if (!branch || branch.deleted === 1) return { ok: false, code: 'BRANCH_MISSING' }
+  if (!branch) return { ok: false, code: 'BRANCH_MISSING' }
+  const deleted = branch.deleted === 1
   return buildAndEnqueueMergeRevision({
     store: options.store,
     wiki: options.wiki,
@@ -360,6 +397,7 @@ export async function acceptBranchResolution(
     nodeIdentity: options.nodeIdentity,
     chunkBudgetBytes: options.chunkBudgetBytes,
     render: options.render,
+    deleted,
     ...(options.now === undefined ? {} : { now: options.now })
   })
 }

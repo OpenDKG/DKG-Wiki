@@ -51,9 +51,10 @@ export interface FakeDkgState {
   /** Inbound `/api/messages` rows a test wants `pollChat` to read. */
   messages: Array<{
     id: string
-    peerId: string
+    peerId?: string
     /** Sender agent identity; defaults to `peerId` when the node does not distinguish. */
     from?: string
+    peer?: string
     direction: 'in' | 'out'
     ts: number
     text: string
@@ -246,7 +247,10 @@ export async function startFakeDkg(options: FakeDkgOptions = {}): Promise<FakeDk
       let rows = state.messages.filter(
         (message) =>
           (direction === null || message.direction === direction) &&
-          (peer === null || message.peerId === peer || (message.from ?? message.peerId) === peer) &&
+          (peer === null ||
+            message.from === peer ||
+            message.peer === peer ||
+            message.peerId === peer) &&
           (!Number.isFinite(since) || message.ts >= since)
       )
       rows = [...rows].sort((left, right) => left.ts - right.ts)
@@ -254,7 +258,7 @@ export async function startFakeDkg(options: FakeDkgOptions = {}): Promise<FakeDk
       send(response, 200, {
         messages: rows.slice(0, Number.isFinite(limit) ? limit : 100).map((message) => ({
           ...message,
-          from: message.from ?? message.peerId
+          from: message.from ?? message.peer ?? message.peerId
         }))
       })
       return

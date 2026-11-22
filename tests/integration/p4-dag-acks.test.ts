@@ -758,6 +758,126 @@ describe('P4 DAG and replica ACKs', () => {
     })
     expect(captured).toMatchObject({ status: 'skipped', reason: 'ECHO_SUPPRESSED' })
   })
+
+  it('refuses a merge whose active head has no durable revision', async () => {
+    const directory = temporaryDirectory()
+    const wiki = await startFakeWikijs({ siteId, pages: [fakePage('# base\n')] })
+    servers.push(wiki)
+    const store = storeAt(directory)
+    store.upsertPageState({
+      context_graph_id: 'docs',
+      global_page_id: pageA,
+      wiki_site_id: siteId,
+      wiki_page_id: wikiPageA,
+      path: '/docs/onboarding',
+      locale: 'en',
+      is_private_flag: 0,
+      accepted_head_ids_json: JSON.stringify([`sha256:${'f'.repeat(64)}`]),
+      last_applied_rev_id: null,
+      last_exported_rev_id: null,
+      wiki_version_id: null,
+      state: 'divergent',
+      last_error: 'DIVERGENT',
+      updated_at: stamp(-3000)
+    })
+    const resolution = await buildAndEnqueueMergeRevision({
+      store,
+      wiki: new WikiJsClient({ baseUrl: wiki.url, siteId, token }),
+      workspace: { workspaceId, contextGraphId: 'docs', wikijs: { siteId } },
+      pageId: pageA,
+      content: '# resolved\n',
+      path: '/docs/onboarding',
+      locale: 'en',
+      title: 'Onboarding',
+      authorIdentity: 'did:dkg:agent:0xbridge',
+      nodeIdentity: '12D3KooWBridge',
+      chunkBudgetBytes: 48 * 1024,
+      render: (markdown) => `<p>${markdown.trim()}</p>`,
+      now: () => new Date(stamp(-1000))
+    })
+    expect(resolution).toEqual({ ok: false, code: 'MERGE_MISSING_TIP' })
+    expect(writes(wiki)).toBe(0)
+    store.close()
+  })
+
+  it('resolves a divergent tombstone branch by deleting the page', async () => {
+    const directory = temporaryDirectory()
+    const wiki = await startFakeWikijs({ siteId, pages: [fakePage('# base\n')] })
+    const dkg = await startFakeDkg()
+    servers.push(wiki, dkg)
+    const base = seedRevision(dkg, {
+      pageId: pageA,
+      content: '# base\n',
+      path: '/docs/onboarding',
+      operation: 'create',
+      createdAt: stamp(-5000)
+    })
+    const left = seedRevision(dkg, {
+      pageId: pageA,
+      content: '# left\n',
+      path: '/docs/onboarding',
+      parentRevisionIds: [base.revision.revisionId],
+      createdAt: stamp(-4000)
+    })
+    const deleted = seedRevision(dkg, {
+      pageId: pageA,
+      content: '',
+      path: '/docs/onboarding',
+      operation: 'delete',
+      parentRevisionIds: [base.revision.revisionId],
+      createdAt: stamp(-3000)
+    })
+    const store = storeAt(directory)
+    store.appendRevision(localRevisionRow(base.revision, base.chunks))
+    store.appendRevision(localRevisionRow(left.revision, left.chunks))
+    store.appendRevision(localRevisionRow(deleted.revision, deleted.chunks, 'proposed'))
+    store.upsertPageState({
+      context_graph_id: 'docs',
+      global_page_id: pageA,
+      wiki_site_id: siteId,
+      wiki_page_id: wikiPageA,
+      path: '/docs/onboarding',
+      locale: 'en',
+      is_private_flag: 0,
+      accepted_head_ids_json: JSON.stringify([left.revision.revisionId]),
+      last_applied_rev_id: left.revision.revisionId,
+      last_exported_rev_id: left.revision.revisionId,
+      wiki_version_id: null,
+      state: 'divergent',
+      last_error: 'DIVERGENT',
+      updated_at: stamp(-3000)
+    })
+
+    const resolution = await buildAndEnqueueMergeRevision({
+      store,
+      wiki: new WikiJsClient({ baseUrl: wiki.url, siteId, token }),
+      workspace: { workspaceId, contextGraphId: 'docs', wikijs: { siteId } },
+      pageId: pageA,
+      content: '',
+      path: '/docs/onboarding',
+      locale: 'en',
+      title: 'Onboarding',
+      authorIdentity: 'did:dkg:agent:0xbridge',
+      nodeIdentity: '12D3KooWBridge',
+      chunkBudgetBytes: 48 * 1024,
+      render: (markdown) => `<p>${markdown.trim()}</p>`,
+      deleted: true,
+      now: () => new Date(stamp(-1000))
+    })
+    expect(resolution.ok).toBe(true)
+    if (!resolution.ok) throw new Error('tombstone merge did not resolve')
+    expect(wiki.requests.filter((entry) => entry.method === 'DELETE')).toHaveLength(1)
+    expect(store.getPageState('docs', pageA)).toMatchObject({
+      state: 'tombstoned',
+      wiki_page_id: null,
+      last_applied_rev_id: resolution.revision.revisionId
+    })
+    expect(store.getRevision(deleted.revision.revisionId)?.acceptance).toBe('superseded')
+    expect(
+      store.db.prepare("SELECT kind FROM outbox WHERE kind = 'tombstone'").get()
+    ).toMatchObject({ kind: 'tombstone' })
+    store.close()
+  })
 })
 
 function captureContext(directory: string, dkg: FakeDkgServer, wikiUrl: string): CaptureContext {

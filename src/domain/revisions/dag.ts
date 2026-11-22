@@ -97,9 +97,11 @@ export function classifyIncomingRevision(
   )
   if (missingParentIds.length > 0) return { kind: 'missing-parent', missingParentIds }
 
-  const parents = incoming.parentRevisionIds.map(
-    (parentId) => options.tipAliases?.get(parentId) ?? parentId
-  )
+  const parents = [
+    ...new Set(incoming.parentRevisionIds.map(
+      (parentId) => options.tipAliases?.get(parentId) ?? parentId
+    ))
+  ]
   const tipIds = acceptedTips.map((tip) => tip.revisionId)
   const citesEveryTip = tipIds.every((tipId) => parents.includes(tipId))
 
