@@ -92,7 +92,8 @@ export async function runInit(args: InitArgs, io: CliIo): Promise<number> {
         wikijs: {
           baseUrl: args.wikijsUrl,
           siteId: args.siteId,
-          token
+          token,
+          ...(webhookTokenEnv === undefined ? {} : { webhookTokenEnv })
         },
         dkg: { baseUrl: args.dkgUrl, token: dkgToken }
       }

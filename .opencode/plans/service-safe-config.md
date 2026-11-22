@@ -4,6 +4,14 @@
 
 Approved execution under Revised Master Engineering Directive, Milestone D. Base: reviewed MCP `477c32867da29a6d74205a9df417a8b481322680` now merged to main. Read-only runtime audit found `runSync` checks only `args.dryRun`, while config defaults `dryRun: true`; CLI passes false without flag. `init` serializes resolved Config tokens. Fix these before an automatic runner. Do not implement service/backup/peer transport in this increment.
 
+## Review blocker checklist
+
+- [x] Resolve the optional webhook reference through the same `parseConfig` preflight as the Wiki/DKG credentials when it is configured.
+- [x] Fail absent, empty, too-short and malformed webhook references before any client, network request or file write, with sanitized errors.
+- [x] Keep an absent optional webhook flag polling-only, with no webhook environment requirement.
+- [x] Persist the webhook reference only; never persist the resolved value.
+- [x] Add init CLI tests for absent, empty, too-short, malformed and valid custom references, including sentinel absence, zero network on failure and reload with the environment.
+
 ## Changes
 
 1. Effective planning at the shared `runSync` boundary: `config.dryRun || args.dryRun`. No flag may increase authority; live sync requires explicit config `dryRun: false`. Existing planning bookkeeping (workspace registration, local scan/diff cursors) is documented, not misrepresented as filesystem read-only.

@@ -15,9 +15,13 @@ const workspaceId = 'urn:uuid:44444444-4444-4444-8444-444444444444'
 const token = 'x'.repeat(40)
 const bodySentinel = 'BODY_SENTINEL_DO_NOT_PRINT'
 const credentialSentinel = 'CREDENTIAL_SENTINEL_DO_NOT_PRINT_1234567890'
+const webhookSentinel = 'WEBHOOK_CREDENTIAL_SENTINEL_DO_NOT_PRINT_1234567890'
 const initTokenEnv = 'TEST_WIKIJS_TOKEN'
 const initDkgTokenEnv = 'TEST_DKG_TOKEN'
 const initWebhookTokenEnv = 'TEST_WIKIJS_WEBHOOK_TOKEN'
+const initWebhookMissingEnv = 'TEST_WIKIJS_WEBHOOK_MISSING'
+const initWebhookEmptyEnv = 'TEST_WIKIJS_WEBHOOK_EMPTY'
+const initWebhookShortEnv = 'TEST_WIKIJS_WEBHOOK_SHORT'
 
 const pages: FakePage[] = [
   {
@@ -73,6 +77,9 @@ afterEach(() => {
   delete process.env[initTokenEnv]
   delete process.env[initDkgTokenEnv]
   delete process.env[initWebhookTokenEnv]
+  delete process.env[initWebhookMissingEnv]
+  delete process.env[initWebhookEmptyEnv]
+  delete process.env[initWebhookShortEnv]
   for (const directory of directories.splice(0)) rmSync(directory, { recursive: true, force: true })
 })
 
@@ -175,7 +182,7 @@ describe('CLI integration against fake Wiki.js and DKG', () => {
     const configPath = join(directory, 'wikijs-dkg.config.json')
     process.env[initTokenEnv] = token
     process.env[initDkgTokenEnv] = 'dkg-token'
-    process.env[initWebhookTokenEnv] = 'webhook-token-for-init-test'
+    process.env[initWebhookTokenEnv] = webhookSentinel
     const result = await cli([
       'init',
       '--config',
@@ -226,19 +233,19 @@ describe('CLI integration against fake Wiki.js and DKG', () => {
       }
     })
     expect(result.out).not.toContain(token)
-    expect(result.out).not.toContain('webhook-token-for-init-test')
+    expect(result.out).not.toContain(webhookSentinel)
 
     expect(statSync(configPath).mode & 0o777).toBe(0o600)
     const written = readFileSync(configPath, 'utf8')
     expect(written).not.toContain(token)
     expect(written).not.toContain('dkg-token')
-    expect(written).not.toContain('webhook-token-for-init-test')
+    expect(written).not.toContain(webhookSentinel)
     expect(written).toContain(initTokenEnv)
     expect(written).toContain(initWebhookTokenEnv)
     const config = parseConfig(JSON.parse(written), process.env)
     expect(config.dataDir).toBe(join(directory, 'data'))
     expect(config.workspaces[0]!.wikijs.token).toBe(token)
-    expect(config.workspaces[0]!.wikijs.webhookToken).toBe('webhook-token-for-init-test')
+    expect(config.workspaces[0]!.wikijs.webhookToken).toBe(webhookSentinel)
     expect(config.workspaces[0]!.dkg.token).toBe('dkg-token')
     expect(config.workspaces[0]!.excludePaths).toEqual(['/docs/private'])
     expect(config.dryRun).toBe(true)
@@ -286,6 +293,84 @@ describe('CLI integration against fake Wiki.js and DKG', () => {
     ).toBe(true)
   })
 
+  it('refuses an unusable webhook reference before clients, network or file writes', async () => {
+    const directory = temporaryDirectory()
+    const shortSentinel = 'SHORT_SENTINEL'
+    const cases: Array<{
+      name: string
+      ref: string
+      value?: string
+      error: RegExp
+      secrets: string[]
+    }> = [
+      {
+        name: 'absent',
+        ref: initWebhookMissingEnv,
+        error: /TEST_WIKIJS_WEBHOOK_MISSING is not set or empty/,
+        secrets: []
+      },
+      {
+        name: 'empty',
+        ref: initWebhookEmptyEnv,
+        value: '',
+        error: /TEST_WIKIJS_WEBHOOK_EMPTY is not set or empty/,
+        secrets: []
+      },
+      {
+        name: 'short',
+        ref: initWebhookShortEnv,
+        value: shortSentinel,
+        error: /webhookToken/,
+        secrets: [shortSentinel]
+      },
+      {
+        name: 'malformed',
+        ref: 'NOT-A-WEBHOOK-VARIABLE',
+        error: /environment variable name/,
+        secrets: []
+      }
+    ]
+
+    for (const entry of cases) {
+      const configPath = join(directory, `${entry.name}.config.json`)
+      if (entry.value === undefined) delete process.env[entry.ref]
+      else process.env[entry.ref] = entry.value
+      wiki.requests.length = 0
+      dkg.requests.length = 0
+      const result = await cli([
+        'init',
+        '--config',
+        configPath,
+        '--wikijs-url',
+        wiki.url,
+        '--site-id',
+        siteId,
+        '--token',
+        token,
+        '--dkg-url',
+        dkg.url,
+        '--dkg-token',
+        'dkg-token',
+        '--webhook-token-env',
+        entry.ref,
+        '--context-graph',
+        'docs',
+        '--namespace',
+        '/docs',
+        '--workspace-id',
+        workspaceId,
+        '--data-dir',
+        join(directory, 'data')
+      ])
+      expect(result.code, entry.name).toBe(1)
+      expect(result.err, entry.name).toMatch(entry.error)
+      for (const secret of entry.secrets) expect(result.err).not.toContain(secret)
+      expect(wiki.requests, entry.name).toHaveLength(0)
+      expect(dkg.requests, entry.name).toHaveLength(0)
+      expect(existsSync(configPath), entry.name).toBe(false)
+    }
+  })
+
   it('init accepts legacy literal tokens for one check but persists references only', async () => {
     const directory = temporaryDirectory()
     const configPath = join(directory, 'legacy.config.json')
@@ -327,12 +412,22 @@ describe('CLI integration against fake Wiki.js and DKG', () => {
     expect(written).not.toContain(dkgSentinel)
     const raw = JSON.parse(written) as {
       dryRun: boolean
-      workspaces: Array<{ wikijs: { token?: string; tokenEnv?: string }; dkg: { token?: string; tokenEnv?: string } }>
+      workspaces: Array<{
+        wikijs: {
+          token?: string
+          tokenEnv?: string
+          webhookToken?: string
+          webhookTokenEnv?: string
+        }
+        dkg: { token?: string; tokenEnv?: string }
+      }>
     }
     expect(raw.dryRun).toBe(true)
     expect(raw.workspaces[0]!.wikijs).toMatchObject({ tokenEnv: 'WIKIJS_TOKEN' })
     expect(raw.workspaces[0]!.dkg).toMatchObject({ tokenEnv: 'DKG_TOKEN' })
     expect(raw.workspaces[0]!.wikijs.token).toBeUndefined()
+    expect(raw.workspaces[0]!.wikijs.webhookToken).toBeUndefined()
+    expect(raw.workspaces[0]!.wikijs.webhookTokenEnv).toBeUndefined()
     expect(raw.workspaces[0]!.dkg.token).toBeUndefined()
     expect(() => parseConfig(raw, {})).toThrow(/WIKIJS_TOKEN is not set or empty/)
   })
