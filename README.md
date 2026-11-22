@@ -24,7 +24,7 @@ Status labels used in this repository:
 | Mode | Name | What it means | Status |
 | --- | --- | --- | --- |
 | **A** | **Shared Wiki** (default) | One authoritative Wiki.js + Postgres, one bridge, one DKG node. Humans edit the wiki; the bridge exports accepted pages into the team's Context Graph for agents to read. Agents contribute back as proposals only. | **Implemented**, **tested with mocks** (mode switch + export); bridge agent surface **Implemented**, **tested with mocks** |
-| **B** | **Protected Shared Wiki** | Mode A plus backup and verified restore of Postgres, Wiki.js config, assets and bridge SQLite. | **Proposed** |
+| **B** | **Protected Shared Wiki** | Mode A plus backup and verified restore of Postgres, Wiki.js config, assets and bridge SQLite. | `backup create|verify` + runbook **Implemented**, **tested with mocks**; live restore drill **Proposed** |
 | **C** | **Federated Wiki** | Several independent Wiki.js installations replicate revisions through one graph, with a revision DAG, divergence and merges. Existing code and tests are preserved here. | **Implemented**, **tested with mocks**; optional and **deferred** |
 
 Mode C is not deleted. It is isolated behind `mode: federated` and kept as a
@@ -38,9 +38,9 @@ run it.
   SQLite store and outbox, RDF quad builder with oversized-KA splitting, typed
   Wiki.js/DKG clients, webhook ingest, outbound capture, inbound verification and
   apply, echo suppression, revision DAG decisions, and body-free ACK/inventory
-  coordination over `/api/chat`. **Implemented** and **tested with mocks** (289
+  coordination over `/api/chat`. **Implemented** and **tested with mocks** (300+
   tests over recorded `3.5.0` / `v10.0.27` fixtures, including the Mode A
-  isolation, proposal-routing, MCP and service-runtime suites).
+  isolation, proposal-routing, MCP, service-runtime and backup suites).
 - **Bridge MCP surface (B3/C)**: twelve loopback-only tools over stdio or
   `127.0.0.1`/`::1` HTTP, every result framed as untrusted data and every call
   gated by current DKG membership. Read tools use the named accepted head,
@@ -51,13 +51,17 @@ run it.
   `resultingRevisionId` from matching content or timing. **Implemented** and
   **tested with mocks**, including membership revocation/outage, the loopback/proxy
   refusal, refusal rules 3–6, 8, 12 and 16, and the propose → claim → capture trace.
-- **Service runtime (Milestone D, first increment)**: `serve` runs one loopback-only
+- **Service runtime & Docker packaging (Milestone D)**: `serve` runs one loopback-only
   Mode A process with serialized polling, bounded/coalesced webhook triggers,
-  content-free `/healthz`, `/readyz` and `/status`, and idempotent shutdown. Planning
-  stays the default; every live cycle re-checks Wiki.js token scope and current DKG
-  membership before mutating. **Implemented** and **tested with mocks**; Docker
-  packaging and production deployment are **Proposed**.
-- **P5–P7**: recovery/rehydration, hardening and the pilot are **Proposed**.
+  content-free `/healthz`, `/readyz` and `/status`, and idempotent shutdown. Multi-stage
+  `Dockerfile`, `docker-compose.yml` (bridge-only default + optional `new-wiki`
+  profile), and `.env.example` are **Implemented** and validated locally (`docker build` +
+  Compose config); live container pilot deployment remains **Proposed**.
+- **Mode B backup & verify (Milestone E1/E4)**: `backup create|verify` snapshots bridge
+  SQLite via `VACUUM INTO`, checksums optional Postgres/config/asset artefacts into
+  `manifest.json`, and verifies digests + SQLite integrity without touching DKG.
+  **Implemented** and **tested with mocks**; full live host restore drill remains **Proposed**.
+- **P5–P7**: Mode C rehydration, hardening and the 3-node pilot are **Proposed**.
 - **Mode A isolation**: `mode: shared` is the default and
   `inbound.mode: proposals-only` is enforced — a verified remote revision is retained
   and reported as `SHARED_MODE_PROPOSAL_REQUIRED`, never written to a page. The
@@ -66,7 +70,7 @@ run it.
   federated-apply` is refused at startup.
 - **Pending for Mode A**: inbound proposal routing into Wiki.js suggestions is
   **Implemented** and **tested with mocks**; native `/_mcp` remains the documented
-  Pathway A. Backup/restore is **Proposed** (Milestone E).
+  Pathway A. Live container smoke verification and pilot rollout remain **Proposed**.
 - **Live upstream evidence**: Wiki.js `3.5.0` (63/63 PoC checks) and DKG `v10.0.27`
   (zero-chain SWM findings) are **Verified against live upstream** and preserved
   unchanged in `docs/research/FEASIBILITY_REPORT.md`.
@@ -183,6 +187,22 @@ node dist/cli/index.js init --wikijs-url https://wiki.example.org \
   runs the built `serve` command; `mcp` remains a separate command. Health endpoints
   and current shutdown limits are in `docs/INSTALL.md`.
 
+## Docker and Mode B backup
+
+```bash
+cp .env.example .env                 # replace placeholders; never commit .env
+install -d -m 0700 -o 10001 -g 10001 ./data
+# set "dataDir": "/data" in wikijs-dkg.config.json
+docker compose up -d --build         # bridge only; add --profile new-wiki for Wiki.js + Postgres
+node dist/cli/index.js backup create --config ./wikijs-dkg.config.json --out ./backups/2026-11-22
+node dist/cli/index.js backup verify --manifest ./backups/2026-11-22/manifest.json
+```
+
+`docker compose down` keeps `./data`; `down --volumes` destroys the `new-wiki`
+Postgres/Wiki.js volumes. Restore order, RPO/RTO and non-goals:
+`docs/RUNBOOK_BACKUP.md`. Full install, upgrade and uninstall steps:
+`docs/INSTALL.md`.
+
 ## Development
 
 ```bash
@@ -210,6 +230,7 @@ Node `>=22.13.0`, pnpm `10.32.1`. `package.json` has no `preinstall`/`install`/
 | What can go wrong | `docs/architecture/THREAT_MODEL.md` |
 | How it is proven | `docs/TEST_PLAN.md` |
 | How to run the bridge service | `docs/INSTALL.md` |
+| How to back up and restore | `docs/RUNBOOK_BACKUP.md` |
 | What is next, item by item | `docs/BACKLOG.md` |
 | How agents drive it | `AGENTS.md`, `SKILL.md` |
 

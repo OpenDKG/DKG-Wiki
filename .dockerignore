@@ -1,0 +1,10 @@
+.git
+.env
+.env.*
+!.env.example
+.opencode
+data
+dist
+node_modules
+tests
+wikijs-dkg.config.json

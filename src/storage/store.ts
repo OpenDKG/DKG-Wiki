@@ -186,6 +186,11 @@ export interface Store {
   close(): void
   transaction<T>(fn: () => T): T
   integrityCheck(): string
+  /**
+   * Consistent hot snapshot via `VACUUM INTO`. The destination is bound as a
+   * parameter, so its path is never interpolated, and is chmod 0600 afterwards.
+   */
+  backupTo(destPath: string): void
   upsertWorkspace(row: WorkspaceRow): void
   listWorkspaces(): WorkspaceRow[]
   getPageState(contextGraphId: string, globalPageId: string): PageStateRow | undefined
@@ -512,6 +517,11 @@ export function openStore(options: OpenStoreOptions): Store {
     },
     integrityCheck(): string {
       return db.pragma('integrity_check', { simple: true }) as string
+    },
+    backupTo(destPath) {
+      // VACUUM INTO refuses an existing file; never delete a caller's path.
+      db.prepare('VACUUM INTO ?').run(destPath)
+      chmodSync(destPath, 0o600)
     },
     upsertWorkspace(row) {
       db.prepare(

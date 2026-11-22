@@ -396,9 +396,9 @@ approved it?" from the audit table.
 
 ### D1 — CLI install wizard
 
-**Status:** Init/doctor/credential references and the loopback `serve` runtime are
-**Implemented** and **tested with mocks**. Container/one-command install (D2) remains
-**Proposed**.
+**Status:** Init/doctor/credential references, the loopback `serve` runtime and the
+Compose bundle are **Implemented** and **tested with mocks**. A clean-host pilot
+remains **Proposed**.
 
 **Objective:** `wikijs-dkg init` produces a working shared configuration and explains
 failures.
@@ -428,9 +428,15 @@ outside the config file/env, never send it anywhere but the configured wiki.
 
 ### D2 — Docker Compose bundle
 
+**Status:** `Dockerfile`, `.dockerignore`, `.env.example` and `docker-compose.yml`
+are **Implemented**; image build, non-root runtime, `better-sqlite3` load and both
+Compose config profiles are exercised locally. A clean-host `docker compose up`
+against a live Wiki.js + DKG pair remains **Proposed** (Milestone F).
+
 **Objective:** Wiki.js + PostgreSQL + bridge in one inspectable file.
 
-**Existing Code:** none (no Compose in repo yet).
+**Existing Code:** `Dockerfile`, `.dockerignore`, `docker-compose.yml`,
+`.env.example`, `.github/workflows/ci.yml`; `src/service/server.ts` health endpoints.
 
 **Expected Changes:**
 - `docker-compose.yml` with health checks, volumes, `.env.example`, documented DKG
@@ -451,6 +457,11 @@ password; volume permissions documented.
 **Definition of Done:** the one-page install guide works from a clean host.
 
 ### D3 — Registry entry and ecosystem naming
+
+**Status:** `dkg-integrations` compatibility wording in `README.md` and
+`docs/INSTALL.md` is **Implemented** as documentation; no upstream registry entry is
+shipped, and the automated `service` installer remains unavailable at the pinned
+revision.
 
 **Objective:** be discoverable without depending on an unshipped installer.
 
@@ -477,10 +488,14 @@ password; volume permissions documented.
 
 ### E1 — Backup command and manifest
 
+**Status:** `backup create|verify` (`src/sync/backup.ts`, `src/cli/backup.ts`) and
+`Store.backupTo` are **Implemented** and **tested with mocks**; a live seeded-wiki
+backup and full restore drill remain **Proposed** (E2/E4).
+
 **Objective:** one command produces a checksummed backup of the four artefacts.
 
-**Existing Code:** none; `src/storage/store.ts` (SQLite can `VACUUM INTO`);
-`RECOVERY_PROTOCOL.md` §3.
+**Existing Code:** `src/sync/backup.ts`, `src/cli/backup.ts`, `Store.backupTo` in
+`src/storage/store.ts`; `RECOVERY_PROTOCOL.md` §3.
 
 **Expected Changes:**
 - `wikijs-dkg backup` (or documented scripts) for Postgres dump, config, assets,
@@ -551,6 +566,9 @@ paths outside the operator's view.
 health.
 
 ### E4 — Mode B runbook
+
+**Status:** `docs/RUNBOOK_BACKUP.md` is **Implemented** and cross-linked from the
+backup CLI; an observed dry-run with an unfamiliar operator remains **Proposed**.
 
 **Objective:** a non-author can restore the wiki.
 

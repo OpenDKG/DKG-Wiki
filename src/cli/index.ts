@@ -10,6 +10,7 @@ import { runWorkspaceList, runWorkspaceStatus } from './workspace.js'
 import { runSync } from './sync.js'
 import { runMcp } from './mcp.js'
 import { runServe } from './serve.js'
+import { runBackupCreate, runBackupVerify } from './backup.js'
 
 const USAGE = `wikijs-dkg - Wiki.js 3.x <-> OriginTrail DKG V10 bridge
 
@@ -28,6 +29,9 @@ Usage:
       [--config <path>] [--json]
   wikijs-dkg serve [--dry-run] [--host 127.0.0.1|::1] [--port <n>] [--config <path>]
   wikijs-dkg mcp [--stdio | --host 127.0.0.1|::1 --port <n>] [--config <path>]
+  wikijs-dkg backup create --out <dir> [--pg-dump <file>] [--wiki-config <file>] \\
+      [--assets-dir <dir>] [--config <path>] [--json]
+  wikijs-dkg backup verify --manifest <path> [--json]
 
 \`mode\` defaults to \`shared\` (Mode A): Wiki.js is authoritative, pages export to
 the Context Graph, and verified inbound revisions are retained as proposals instead
@@ -44,6 +48,10 @@ webhook triggers and content-free \`/healthz\`, \`/readyz\` and \`/status\`. It 
 auto-share; planning stays the default whenever \`dryRun\` is not explicitly false.
 \`mcp\` starts the bridge MCP server: stdio by default, or loopback-only HTTP when
 \`--host\`/\`--port\` are given. There is no approve, publish or page-apply tool.
+\`backup create\` snapshots each workspace SQLite database with \`VACUUM INTO\` and
+writes a SHA-256 manifest; \`backup verify\` fails closed on a missing, resized or
+modified artefact. Neither command calls Wiki.js or DKG, and the manifest holds no
+credential.
 Configuration defaults to $WIKIJS_DKG_CONFIG or ./wikijs-dkg.config.json.`
 
 interface Parsed {
@@ -88,6 +96,11 @@ export async function runCli(
         port: { type: 'string' },
         'chunk-budget': { type: 'string' },
         'max-ka-bytes': { type: 'string' },
+        out: { type: 'string' },
+        manifest: { type: 'string' },
+        'pg-dump': { type: 'string' },
+        'wiki-config': { type: 'string' },
+        'assets-dir': { type: 'string' },
         namespace: { type: 'string', multiple: true },
         exclude: { type: 'string', multiple: true }
       }
@@ -186,6 +199,29 @@ export async function runCli(
         ...(host === undefined ? {} : { host }),
         ...(port === undefined ? {} : { port })
       }, io)
+    }
+
+    if (command === 'backup') {
+      if (subcommand === 'create') {
+        const pgDumpPath = stringValue(parsed, 'pg-dump')
+        const wikiConfigPath = stringValue(parsed, 'wiki-config')
+        const assetsDir = stringValue(parsed, 'assets-dir')
+        return await runBackupCreate(
+          loadConfig({ configPath }),
+          {
+            outDir: required(parsed, 'out'),
+            ...(pgDumpPath === undefined ? {} : { pgDumpPath }),
+            ...(wikiConfigPath === undefined ? {} : { wikiConfigPath }),
+            ...(assetsDir === undefined ? {} : { assetsDir }),
+            json
+          },
+          io
+        )
+      }
+      if (subcommand === 'verify') {
+        return await runBackupVerify({ manifestPath: required(parsed, 'manifest'), json }, io)
+      }
+      throw new Error('usage: wikijs-dkg backup create|verify [--json]')
     }
 
     throw new Error(`unknown command: ${command}`)
