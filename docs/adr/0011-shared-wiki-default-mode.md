@@ -33,16 +33,16 @@ upstream evidence are the hard parts. Two teams may genuinely want them later.
 2. **Agents read the graph; they do not overwrite the wiki.** Contributions are Wiki.js
    suggestions, comments or drafts. A human approval makes text part of the wiki;
    the next capture exports the approved revision.
-3. **Mode B — Protected Shared Wiki — is Mode A plus backup and verified restore.**
-   It protects Postgres, Wiki.js config, assets and bridge SQLite. It is not a
-   replication feature.
-4. **Mode C — Federated Wiki — is preserved and optional.** The existing
-   revision-DAG, divergence, merge and late-joiner work stays in the repository,
-   reachable only through `mode: federated`. It is enabled by an explicit operator
-   decision and is deferred as a product mode.
-5. **Mode is authorization, not a preference.** `mode: shared` with
-   `inbound.mode: federated-apply` is refused at startup. A workspace cannot change mode
-   without a new enrolment.
+3. **Mode B — Protected Shared Wiki — is Mode A plus backup and verified restore**
+   (`mode: protected`). It protects Postgres, Wiki.js config, assets and bridge
+   SQLite. It is not a replication feature.
+4. **Mode C — Federated Wiki — is preserved and optional** (`mode: federated`). The
+   existing revision-DAG, divergence, merge and late-joiner work stays in the
+   repository, reachable only through that mode. It is enabled by an explicit
+   operator decision and is deferred as a product mode.
+5. **Mode is authorization, not a preference.** A non-federated mode (`shared` or
+   `protected`) with `inbound.mode: federated-apply` is refused at startup. Changing
+   mode means editing the configuration and restarting.
 
 ## Rationale
 

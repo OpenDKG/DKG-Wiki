@@ -14,8 +14,8 @@ database client (ADR-0001).
 
 | Mode | Shape | Status |
 | --- | --- | --- |
-| **A — Shared Wiki** (default) | One Wiki.js + Postgres, one bridge, one DKG node, one Shared Context Graph; coworker agents read it | **Proposed**; export path **Implemented**, **Tested with mocks** |
-| **B — Protected Shared Wiki** | Mode A + backup/restore of Postgres, config, assets, bridge SQLite | **Proposed** |
+| **A — Shared Wiki** (default) | One Wiki.js + Postgres, one bridge, one DKG node, one Shared Context Graph; coworker agents read it | Mode switch + export **Implemented**, **Tested with mocks**; agent surface **Proposed** |
+| **B — Protected Shared Wiki** | Mode A + backup/restore (`mode: protected`) | **Proposed** |
 | **C — Federated Wiki** | Several independent Wiki.js sites replicate revisions through one graph | **Implemented**, **Tested with mocks**; optional, **Deferred** |
 
 ```
