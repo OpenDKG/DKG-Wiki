@@ -102,3 +102,16 @@ Proof commands: same four commands above plus `git status --short`.
 
 Acceptance: all existing tests stay green; focused CLI/MCP/capture tests cover the
 above with real SQLite and fake upstream.
+
+## Final review (dry-run audit gating on 6e7d6f3)
+
+- `capturePageObject` must write `CROSS_GRAPH_MOVE_BLOCKED` only in `enqueue` mode.
+- The destination-workspace scan branch must write its cross-graph audit only in
+  `enqueue` mode.
+- Add direct-capture and two-workspace CLI dry-run regressions: audit counts, known
+  mapping/page_state, revisions, outbox and echo/missing cursors unchanged; no
+  DKG/Wiki mutation. Live mode still restricts the source and audits safely without
+  creating a destination mapping.
+
+Proof: `pnpm check:forbidden`, `pnpm typecheck`, `pnpm test`, `pnpm build`,
+`git status --short`.

@@ -642,20 +642,22 @@ async function scanWorkspacePages(
             tasks.push(() => capturePage(context, result.id, { mode, locale: result.locale }))
           } else {
             // A mapping owned by another graph is not mutated here.
-            store.writeAudit({
-              ts: new Date().toISOString(),
-              principal: 'bridge',
-              action: 'capture',
-              context_graph_id: move.fromContextGraphId,
-              target_context_graph_id: move.toContextGraphId,
-              global_page_id: known.globalPageId,
-              revision_id: null,
-              submission_id: null,
-              ka_name: null,
-              idempotency_key: null,
-              outcome: 'blocked',
-              error_code: move.code
-            })
+            if (mode === 'enqueue') {
+              store.writeAudit({
+                ts: new Date().toISOString(),
+                principal: 'bridge',
+                action: 'capture',
+                context_graph_id: move.fromContextGraphId,
+                target_context_graph_id: move.toContextGraphId,
+                global_page_id: known.globalPageId,
+                revision_id: null,
+                submission_id: null,
+                ka_name: null,
+                idempotency_key: null,
+                outcome: 'blocked',
+                error_code: move.code
+              })
+            }
             tasks.push(async () => ({
               status: 'skipped',
               reason: move.code,

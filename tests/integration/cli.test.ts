@@ -634,7 +634,7 @@ describe('CLI integration against fake Wiki.js and DKG', () => {
              WHERE error_code = 'CROSS_GRAPH_MOVE_BLOCKED'`
           )
           .get()
-      ).toMatchObject({ context_graph_id: 'docs', target_context_graph_id: 'handbook' })
+      ).toBeUndefined()
       handbookStore.close()
 
       const allowedPath = writeJsonConfig(directory, config(secondWiki.url, ['/handbook']))

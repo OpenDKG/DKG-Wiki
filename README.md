@@ -38,7 +38,7 @@ run it.
   SQLite store and outbox, RDF quad builder with oversized-KA splitting, typed
   Wiki.js/DKG clients, webhook ingest, outbound capture, inbound verification and
   apply, echo suppression, revision DAG decisions, and body-free ACK/inventory
-  coordination over `/api/chat`. **Implemented** and **tested with mocks** (270
+  coordination over `/api/chat`. **Implemented** and **tested with mocks** (271
   tests over recorded `3.5.0` / `v10.0.27` fixtures, including the Mode A
   isolation, proposal-routing and MCP suites).
 - **Bridge MCP surface (B3/C)**: twelve loopback-only tools over stdio or

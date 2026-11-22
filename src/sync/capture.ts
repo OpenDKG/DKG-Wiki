@@ -208,13 +208,15 @@ async function capturePageObject(
   if (previousPath) {
     const move = detectCrossGraphMove(previousPath, page.path, policies)
     if (!move.allowed) {
-      writeAudit(
-        context,
-        existing?.global_page_id ?? null,
-        move.code,
-        move.fromContextGraphId,
-        move.toContextGraphId
-      )
+      if (mode === 'enqueue') {
+        writeAudit(
+          context,
+          existing?.global_page_id ?? null,
+          move.code,
+          move.fromContextGraphId,
+          move.toContextGraphId
+        )
+      }
       restrictKnownMapping(context, existing, move.code, mode)
       return {
         status: 'skipped',

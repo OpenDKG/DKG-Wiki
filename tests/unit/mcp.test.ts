@@ -1513,6 +1513,70 @@ describe('bridge MCP tools over an in-memory transport', () => {
     })
   })
 
+  it('does not write a cross-graph audit or restrict state during a dry-run capture', async () => {
+    const data = directory()
+    const wiki = await startFakeWikijs({ siteId, pages: [page()] })
+    const dkg = await startFakeDkg()
+    servers.push(wiki, dkg)
+    const configPath = writeConfig(data, wiki.url, dkg.url)
+    await syncOutbound(configPath)
+    const config = loadConfig({ configPath })
+    const store = storeAt(data)
+    const pageId = pageIdAt(store)
+    const before = store.getPageState('docs', pageId)!
+    const revisionsBefore = store.listRevisionsByPage(pageId).length
+    const outboxBefore = store.countOutboxByState()
+    const cursorsBefore = store.db
+      .prepare('SELECT id, value FROM sync_cursor ORDER BY id')
+      .all()
+    const auditBefore = (
+      store.db.prepare('SELECT COUNT(*) AS count FROM audit_log').get() as { count: number }
+    ).count
+    const crossAuditBefore = (
+      store.db
+        .prepare("SELECT COUNT(*) AS count FROM audit_log WHERE error_code = 'CROSS_GRAPH_MOVE_BLOCKED'")
+        .get() as { count: number }
+    ).count
+    const wikiWritesBefore = wiki.requests.filter((entry) => entry.method !== 'GET').length
+    const sharesBefore = dkg.state.shareCalls
+    const context = await captureContextFor(config, wiki, dkg, store, [
+      {
+        workspaceId: handbookWorkspaceId,
+        contextGraphId: 'handbook',
+        namespaces: ['/handbook'],
+        excludePaths: []
+      }
+    ])
+    const fakePage = wiki.pages.find((entry) => entry.id === wikiPageId)!
+    fakePage.path = 'handbook/handbook'
+
+    const result = await capturePage(context, wikiPageId, {
+      mode: 'plan',
+      page: fakePage as unknown as WikiPage
+    })
+    expect(result).toMatchObject({ status: 'skipped', reason: 'CROSS_GRAPH_MOVE_BLOCKED' })
+    expect(store.getPageState('docs', pageId)).toEqual(before)
+    expect(store.listRevisionsByPage(pageId)).toHaveLength(revisionsBefore)
+    expect(store.countOutboxByState()).toEqual(outboxBefore)
+    expect(store.db.prepare('SELECT id, value FROM sync_cursor ORDER BY id').all()).toEqual(
+      cursorsBefore
+    )
+    expect(
+      (store.db.prepare('SELECT COUNT(*) AS count FROM audit_log').get() as { count: number }).count
+    ).toBe(auditBefore)
+    expect(
+      (
+        store.db
+          .prepare("SELECT COUNT(*) AS count FROM audit_log WHERE error_code = 'CROSS_GRAPH_MOVE_BLOCKED'")
+          .get() as { count: number }
+      ).count
+    ).toBe(crossAuditBefore)
+    expect(wiki.requests.filter((entry) => entry.method !== 'GET')).toHaveLength(
+      wikiWritesBefore
+    )
+    expect(dkg.state.shareCalls).toBe(sharesBefore)
+  })
+
   it('does not mutate state during a dry-run capture restriction', async () => {
     const data = directory()
     const wiki = await startFakeWikijs({ siteId, pages: [page()] })
@@ -1808,9 +1872,44 @@ describe('bridge MCP tools over an in-memory transport', () => {
     const pageId = pageIdAt(docs)
     const baseline = docs.getPageState('docs', pageId)!
     const revisionCount = docs.listRevisionsByPage(pageId).length
+    const outboxBefore = docs.countOutboxByState()
+    const cursorSnapshot = (store: Store) =>
+      store.db
+        .prepare(
+          "SELECT id, value FROM sync_cursor WHERE id LIKE 'echo:%' OR id LIKE 'missing:%' ORDER BY id"
+        )
+        .all()
+    const docsCursors = cursorSnapshot(docs)
+    const docsAudit = (
+      docs.db.prepare('SELECT COUNT(*) AS count FROM audit_log').get() as { count: number }
+    ).count
+    const handbookAudit = (
+      handbook.db.prepare('SELECT COUNT(*) AS count FROM audit_log').get() as { count: number }
+    ).count
+    const wikiWrites = wiki.requests.filter((entry) => entry.method !== 'GET').length
+    const shares = dkg.state.shareCalls
     const fakePage = wiki.pages.find((entry) => entry.id === wikiPageId)!
 
     fakePage.path = 'handbook/handbook'
+    const dryRun = await runCli(
+      ['sync', '--dry-run', '--config', configPath, '--json'],
+      { out: () => undefined, err: () => undefined }
+    )
+    expect(dryRun).toBe(0)
+    expect(docs.getPageState('docs', pageId)).toEqual(baseline)
+    expect(docs.listRevisionsByPage(pageId)).toHaveLength(revisionCount)
+    expect(docs.countOutboxByState()).toEqual(outboxBefore)
+    expect(cursorSnapshot(docs)).toEqual(docsCursors)
+    expect(
+      docs.db.prepare('SELECT COUNT(*) AS count FROM audit_log').get()
+    ).toEqual({ count: docsAudit })
+    expect(
+      handbook.db.prepare('SELECT COUNT(*) AS count FROM audit_log').get()
+    ).toEqual({ count: handbookAudit })
+    expect(handbook.listPageStates()).toHaveLength(0)
+    expect(wiki.requests.filter((entry) => entry.method !== 'GET')).toHaveLength(wikiWrites)
+    expect(dkg.state.shareCalls).toBe(shares)
+
     await syncOutbound(configPath)
 
     expect(docs.getPageState('docs', pageId)).toMatchObject({
