@@ -1,0 +1,42 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: pnpm/action-setup@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: pnpm
+      - name: Reject install lifecycle scripts
+        run: |
+          node -e '
+            const pkg = require("./package.json");
+            const found = ["preinstall", "install", "postinstall"]
+              .filter((name) => typeof pkg.scripts?.[name] === "string");
+            if (found.length) {
+              console.error("Forbidden lifecycle scripts:", found.join(", "));
+              process.exit(1);
+            }
+          '
+      - name: Assert licence and engines
+        run: |
+          node -e '
+            const pkg = require("./package.json");
+            if (pkg.license !== "Apache-2.0") throw new Error("license must be Apache-2.0");
+            if (pkg.engines?.node !== ">=22.13.0") throw new Error("unexpected engines.node");
+          '
+      - run: pnpm install --frozen-lockfile
+      - run: pnpm typecheck
+      - run: pnpm test
+      - run: pnpm build

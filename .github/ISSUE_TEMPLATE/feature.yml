@@ -1,0 +1,54 @@
+name: Feature request
+description: Propose a capability for the Wiki.js 3.x ↔ DKG V10 bridge
+title: 'feat: '
+labels: ['enhancement']
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Check `docs/ROADMAP.md` and the ADRs in `docs/adr/` first. This project
+        targets Wiki.js `>=3.2.0` and DKG `>=10.0.23` only; Wiki.js 2.x is out of scope.
+  - type: textarea
+    id: problem
+    attributes:
+      label: Problem
+      description: What cannot be done today, and who is blocked by it?
+    validations:
+      required: true
+  - type: textarea
+    id: proposal
+    attributes:
+      label: Proposed behaviour
+      description: The smallest change that solves the problem. Include API shapes if relevant.
+    validations:
+      required: true
+  - type: textarea
+    id: evidence
+    attributes:
+      label: Evidence
+      description: Pinned upstream refs, endpoints, or protocol details that support the proposal.
+  - type: dropdown
+    id: phase
+    attributes:
+      label: Roadmap phase
+      options:
+        - P0 Foundation
+        - P1 Wiki.js read path
+        - P2 DKG write path
+        - P3 Ingest and reconciliation
+        - P4 Agent retrieval
+        - P5 Agent write-back
+        - P6 Recovery and observability
+        - P7 Hardening and release
+        - Unsure
+    validations:
+      required: true
+  - type: checkboxes
+    id: invariants
+    attributes:
+      label: Invariants
+      options:
+        - label: Private Markdown is never written to an unencrypted DKG surface
+          required: true
+        - label: No new lifecycle install scripts and no new copyleft dependency
+          required: true
