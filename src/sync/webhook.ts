@@ -153,6 +153,14 @@ export function createWebhookHandler(
             deliveryId,
             remoteAddr
           }
+          // Snapshot before the trigger: an async capture may finish later, and a
+          // stale pre-approval id must never be recorded as this submission's result.
+          const previousRevId =
+            store.getPageStateByWikiPage(
+              proposal.context_graph_id,
+              workspace.wikijs.siteId,
+              proposal.wiki_page_id
+            )?.last_exported_rev_id ?? null
           try {
             // Capture only reads the page over authenticated REST; the event body
             // remains an unverified hint and is never used as content.
@@ -160,13 +168,14 @@ export function createWebhookHandler(
           } catch {
             // The poller remains the backstop for a failed approval trigger.
           }
-          const state = store.getPageStateByWikiPage(
-            proposal.context_graph_id,
-            workspace.wikijs.siteId,
-            proposal.wiki_page_id
-          )
-          resultingRevisionId = state?.last_exported_rev_id ?? null
-          if (resultingRevisionId !== null) {
+          const postRevId =
+            store.getPageStateByWikiPage(
+              proposal.context_graph_id,
+              workspace.wikijs.siteId,
+              proposal.wiki_page_id
+            )?.last_exported_rev_id ?? null
+          if (postRevId !== null && postRevId !== previousRevId) {
+            resultingRevisionId = postRevId
             store.linkProposalCapture(
               proposal.context_graph_id,
               proposal.global_page_id,

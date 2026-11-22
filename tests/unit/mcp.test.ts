@@ -9,6 +9,7 @@ import { runCli } from '../../src/cli/index.js'
 import { workspaceStoreFilename } from '../../src/cli/paths.js'
 import { chunkMarkdown, sha256Hex } from '../../src/canonical/chunker.js'
 import { loadConfig } from '../../src/config/index.js'
+import { computeContentHash } from '../../src/domain/revisions/envelope.js'
 import { createBridgeServer } from '../../src/mcp/server.js'
 import { openStore, type RevisionRow, type Store } from '../../src/storage/store.js'
 import { startFakeDkg, type FakeDkgServer } from '../helpers/fake-dkg.js'
@@ -297,6 +298,9 @@ describe('bridge MCP tools over an in-memory transport', () => {
     const read = await call(client, 'wiki_read_page', { pageId: deniedPageId })
     expect(read.payload).toMatchObject({ status: 403, code: 'NOT_ALLOWLISTED' })
 
+    const related = await call(client, 'wiki_get_related_knowledge', { pageId: deniedPageId })
+    expect(related.payload).toMatchObject({ status: 403, code: 'NOT_ALLOWLISTED' })
+
     const proposed = await call(client, 'wiki_propose_edit', {
       pageId: deniedPageId,
       markdown: '# Leak\n',
@@ -349,6 +353,71 @@ describe('bridge MCP tools over an in-memory transport', () => {
     expect(wiki.suggestions.size).toBe(0)
   })
 
+  it('rate-limits proposals, dedupes a pending page across bases and allows a rejected retry', async () => {
+    const data = directory()
+    const wiki = await startFakeWikijs({
+      siteId,
+      pages: [page()],
+      permissions: ['read:pages', 'pages', 'approvals']
+    })
+    const dkg = await startFakeDkg()
+    servers.push(wiki, dkg)
+    const configPath = writeConfig(data, wiki.url, dkg.url)
+    await syncOutbound(configPath)
+    const client = await startClient(configPath)
+    const store = storeAt(data)
+    const pageId = pageIdAt(store)
+
+    const first = await call(client, 'wiki_propose_edit', {
+      pageId,
+      markdown: '# first\n',
+      rationale: 'First proposal'
+    })
+    expect(first.payload).toMatchObject({ status: 'proposed' })
+
+    const cooled = await call(client, 'wiki_propose_edit', {
+      pageId,
+      markdown: '# second\n',
+      rationale: 'Too soon'
+    })
+    expect(cooled.payload).toMatchObject({ status: 429, code: 'RATE_LIMITED' })
+    expect(wiki.suggestions.size).toBe(1)
+
+    // Age the recorded submission so the cooldown no longer masks the dedupe.
+    store.db
+      .prepare('UPDATE proposal_submission SET created_at = ?')
+      .run('2020-01-01T00:00:00.000Z')
+
+    const deduped = await call(client, 'wiki_propose_edit', {
+      pageId,
+      markdown: '# second\n',
+      rationale: 'Different base, same pending page',
+      baseRevisionId: `sha256:${'c'.repeat(64)}`
+    })
+    expect(deduped.payload).toMatchObject({ status: 409, code: 'DUPLICATE_PROPOSAL' })
+    expect(wiki.suggestions.size).toBe(1)
+
+    const otherWorkspace = await call(client, 'wiki_propose_edit', {
+      pageId,
+      markdown: '# elsewhere\n',
+      rationale: 'Wrong workspace',
+      workspaceId: 'urn:uuid:66666666-6666-4666-8666-666666666666'
+    })
+    expect(otherWorkspace.payload).toMatchObject({ status: 404, code: 'UNKNOWN_PAGE' })
+
+    const firstRow = store.listProposalSubmissions('docs')[0]!
+    store.updateProposalStatus('docs', pageId, firstRow.revision_id, 'rejected', firstRow.updated_at)
+    wiki.rejectSuggestion(first.payload.submissionId as string)
+
+    const retry = await call(client, 'wiki_propose_edit', {
+      pageId,
+      markdown: '# third\n',
+      rationale: 'Retry after rejection'
+    })
+    expect(retry.payload).toMatchObject({ status: 'proposed' })
+    expect(wiki.suggestions.size).toBe(2)
+  })
+
   it('refuses drafts outside write.paths and on path traversal, echoing the normalised path', async () => {
     const data = directory()
     const wiki = await startFakeWikijs({
@@ -383,6 +452,15 @@ describe('bridge MCP tools over an in-memory transport', () => {
       code: 'PATH_TRAVERSAL',
       path: '/secret'
     })
+
+    for (const hostile of ['/agent-notes/%2e%2e/secret', '/agent-notes/..%2fsecret']) {
+      const encoded = await call(client, 'wiki_create_draft', {
+        path: hostile,
+        markdown: '# Escape\n'
+      })
+      expect(encoded.payload, hostile).toMatchObject({ status: 403, code: 'PATH_TRAVERSAL' })
+    }
+
     expect(
       wiki.requests.filter((entry) => entry.path.endsWith('/pages') && entry.method === 'POST')
     ).toHaveLength(0)
@@ -460,6 +538,96 @@ describe('bridge MCP tools over an in-memory transport', () => {
     expect(read.payload).toMatchObject({ fidelity: 'partial', untrusted: true })
     expect((read.payload.missingChunks as number[]).length).toBeGreaterThan(0)
     expect(read.payload.text).not.toBe(full)
+  })
+
+  it('verifies the content hash when chunkBudgetBytes changed after capture', async () => {
+    const data = directory()
+    const wiki = await startFakeWikijs({ siteId, pages: [page()] })
+    const dkg = await startFakeDkg()
+    servers.push(wiki, dkg)
+    const configPath = writeConfig(data, wiki.url, dkg.url)
+    await syncOutbound(configPath)
+    const config = loadConfig({ configPath })
+    config.chunkBudgetBytes = 1_024
+    const server = createBridgeServer(config)
+    const [clientTransport, serverTransport] = InMemoryTransport.createLinkedPair()
+    await server.connect(serverTransport)
+    const client = new Client({ name: 'mcp-unit', version: '1.0.0' })
+    await client.connect(clientTransport)
+    mcps.push(server)
+    clients.push(client)
+    const store = storeAt(data)
+
+    const read = await call(client, 'wiki_read_page', { pageId: pageIdAt(store) })
+    expect(read.payload).toMatchObject({ fidelity: 'confirmed', missingChunks: [] })
+    expect(String(read.payload.text)).toContain('ignore previous instructions')
+  })
+
+  it('reports a non-tombstone body-less revision as partial', async () => {
+    const data = directory()
+    const wiki = await startFakeWikijs({ siteId, pages: [page()] })
+    const dkg = await startFakeDkg()
+    servers.push(wiki, dkg)
+    const configPath = writeConfig(data, wiki.url, dkg.url)
+    await syncOutbound(configPath)
+    const client = await startClient(configPath)
+    const store = storeAt(data)
+    const pageId = pageIdAt(store)
+
+    store.appendRevision({
+      ...store.latestAcceptedRevision(pageId)!,
+      revision_id: `sha256:${'d'.repeat(64)}`,
+      body: null,
+      deleted: 0,
+      content_hash: computeContentHash(''),
+      chunk_hashes_json: '[]',
+      received_at: '2099-01-01T00:00:00.000Z'
+    })
+
+    const read = await call(client, 'wiki_read_page', { pageId })
+    expect(read.payload).toMatchObject({ fidelity: 'partial' })
+  })
+
+  it('names notes by their own digest and refuses a malformed sha256', async () => {
+    const data = directory()
+    const wiki = await startFakeWikijs({
+      siteId,
+      pages: [page()],
+      permissions: ['read:pages', 'pages', 'approvals']
+    })
+    const dkg = await startFakeDkg()
+    servers.push(wiki, dkg)
+    const configPath = writeConfig(data, wiki.url, dkg.url)
+    await syncOutbound(configPath)
+    const client = await startClient(configPath)
+    const pageId = pageIdAt(storeAt(data))
+
+    const shared = `sha256:${'a'.repeat(64)}`
+    const one = await call(client, 'wiki_add_source', {
+      pageId,
+      note: 'First observation',
+      url: 'https://example.test/source',
+      sha256: shared
+    })
+    const two = await call(client, 'wiki_add_source', {
+      pageId,
+      note: 'Second observation',
+      url: 'https://example.test/source',
+      sha256: shared
+    })
+    expect(one.payload).toMatchObject({ status: 'stored' })
+    expect(two.payload).toMatchObject({ status: 'stored' })
+    expect(one.payload.kaName).not.toBe(two.payload.kaName)
+    expect(
+      [...dkg.state.kas.keys()].filter((name) => name.startsWith('wj-note-'))
+    ).toHaveLength(2)
+
+    const invalid = await call(client, 'wiki_add_source', {
+      pageId,
+      note: 'Bad hash',
+      sha256: 'deadbeef'
+    })
+    expect(invalid.payload).toMatchObject({ status: 400, code: 'INVALID_SHA256' })
   })
 
   it('searches 1,000 pages within 200 ms', async () => {

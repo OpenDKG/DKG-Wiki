@@ -33,12 +33,26 @@ function hasProxyHeaders(headers: IncomingMessage['headers']): boolean {
   )
 }
 
-/** `localhost` and the two bind addresses are the only acceptable names. */
+/**
+ * `localhost` and the two bind addresses are the only acceptable names. The host
+ * is parsed, not split, so userinfo (`127.0.0.1:80@evil.com`) cannot pass.
+ */
 function isLoopbackHostName(host: string): boolean {
   const trimmed = host.trim().toLowerCase()
-  const bare = trimmed.startsWith('[')
-    ? trimmed.slice(1, trimmed.indexOf(']'))
-    : trimmed.split(':')[0] ?? trimmed
+  if (trimmed === '' || trimmed.includes('@')) return false
+  if (trimmed === '::1') return true
+  let hostname: string
+  try {
+    const parsed = new URL(`http://${trimmed}`)
+    if (parsed.username !== '' || parsed.password !== '') return false
+    hostname = parsed.hostname
+  } catch {
+    return false
+  }
+  const bare =
+    hostname.startsWith('[') && hostname.endsWith(']')
+      ? hostname.slice(1, -1)
+      : hostname
   return bare === 'localhost' || bare === '127.0.0.1' || bare === '::1'
 }
 

@@ -1,4 +1,5 @@
 import { mkdtempSync, rmSync, writeFileSync } from 'node:fs'
+import { request as httpRequest } from 'node:http'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { Client } from '@modelcontextprotocol/sdk/client/index.js'
@@ -180,6 +181,35 @@ describe('bridge MCP HTTP transport', () => {
     expect(tools.tools).toHaveLength(12)
   })
 
+  it('refuses a Host header that smuggles loopback userinfo', async () => {
+    const data = directory()
+    const wiki = await startFakeWikijs({ siteId, pages: [page()] })
+    const dkg = await startFakeDkg()
+    servers.push(wiki, dkg)
+    const config = loadConfig({ configPath: writeConfig(data, wiki.url, dkg.url) })
+    const server = await startMcpHttp(config, { host: '127.0.0.1', port: 0 })
+    httpServers.push(server)
+
+    const status = await new Promise<number>((resolve, reject) => {
+      const request = httpRequest(
+        {
+          host: '127.0.0.1',
+          port: server.port,
+          path: '/',
+          method: 'POST',
+          headers: { host: '127.0.0.1:80@evil.com', 'content-type': 'application/json' }
+        },
+        (response) => {
+          response.resume()
+          resolve(response.statusCode ?? 0)
+        }
+      )
+      request.on('error', reject)
+      request.end('{}')
+    })
+    expect(status).toBe(403)
+  })
+
   it('traces propose -> human approve -> webhook capture -> approved status and resulting revision', async () => {
     const data = directory()
     const wiki = await startFakeWikijs({
@@ -321,6 +351,10 @@ describe('bridge MCP HTTP transport', () => {
     ).toHaveLength(0)
 
     // Rejections are recorded without a capture.
+    // The cooldown is wall-clock; age the prior submission so the retry is allowed.
+    store.db
+      .prepare('UPDATE proposal_submission SET created_at = ?')
+      .run('2020-01-01T00:00:00.000Z')
     const second = await call(client, 'wiki_propose_edit', {
       pageId,
       markdown: '# v3 rejected\n',

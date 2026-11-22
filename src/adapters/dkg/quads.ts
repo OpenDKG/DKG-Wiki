@@ -236,9 +236,12 @@ export function noteIri(pageKey: string, noteShort: string): string {
   return iri(`note/${pageKey}/${noteShort}`)
 }
 
-/** `sha256[0:16]` from a note digest, or from the note text when none is supplied. */
-export function noteShortFor(note: string, sha256?: string): string {
-  return digestHex(sha256 ?? `sha256:${sha256Hex(note)}`).slice(0, 16)
+/**
+ * Note digest over the note text, URL and cited hash. The cited `sha256` alone
+ * names the source, not the observation, so it cannot select the KA name.
+ */
+export function noteShortFor(note: string, url?: string, sha256?: string): string {
+  return sha256Hex(`${note}|${url ?? ''}|${sha256 ?? ''}`).slice(0, 16)
 }
 
 export interface NoteQuadInput {

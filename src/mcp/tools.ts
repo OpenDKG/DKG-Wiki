@@ -14,6 +14,7 @@ import { openStore, type PageStateRow, type RevisionRow, type Store } from '../s
 import { workspaceStoreFilename } from '../cli/paths.js'
 import { queueRecoveryRequest } from '../sync/chat.js'
 import { addSourceNote, getRelatedKnowledge } from '../sync/notes.js'
+import { PROPOSAL_COOLDOWN_MS } from '../sync/proposals.js'
 import { renderMarkdown } from '../sync/inbound.js'
 
 interface BridgeHandle {
@@ -154,12 +155,14 @@ interface VerifiedPage {
   fidelity: 'confirmed' | 'restored' | 'partial'
 }
 
-/** Re-chunk the stored body and trust only the prefixes whose hashes match. */
+/** Verify the stored body; fall back to hash-matching chunk prefixes only on a mismatch. */
 function verifyPage(
   handle: BridgeHandle,
   row: RevisionRow,
   chunkBudgetBytes: number
 ): VerifiedPage {
+  const fidelity =
+    row.origin_workspace_id === handle.workspace.workspaceId ? 'confirmed' : 'restored'
   let expected: string[] = []
   try {
     const parsed = JSON.parse(row.chunk_hashes_json) as unknown
@@ -170,13 +173,24 @@ function verifyPage(
     expected = []
   }
   if (row.body === null) {
+    // Only a tombstone is legitimately body-free; anything else is unverified.
+    const tombstone =
+      row.deleted === 1 &&
+      expected.length === 0 &&
+      row.content_hash === computeContentHash('')
+    if (tombstone) return { text: '', missingChunks: [], fidelity }
     return {
       text: '',
       missingChunks: expected.map((_, index) => index),
-      fidelity: expected.length === 0 ? 'confirmed' : 'partial'
+      fidelity: 'partial'
     }
   }
   const body = row.body.toString('utf8')
+  // The stored content hash outranks the chunk layout: a different
+  // chunkBudgetBytes still verifies the same text.
+  if (computeContentHash(body) === row.content_hash) {
+    return { text: body, missingChunks: [], fidelity }
+  }
   const chunks = chunkMarkdown(body, chunkBudgetBytes)
   let text = ''
   const missingChunks: number[] = []
@@ -188,18 +202,8 @@ function verifyPage(
     }
     text += chunk.text
   }
-  const complete = missingChunks.length === 0 && chunks.length === expected.length
-  const hashVerified = complete && computeContentHash(body) === row.content_hash
-  if (!hashVerified) {
-    if (missingChunks.length === 0) missingChunks.push(expected.length)
-    return { text, missingChunks, fidelity: 'partial' }
-  }
-  return {
-    text,
-    missingChunks: [],
-    fidelity:
-      row.origin_workspace_id === handle.workspace.workspaceId ? 'confirmed' : 'restored'
-  }
+  if (missingChunks.length === 0) missingChunks.push(expected.length)
+  return { text, missingChunks, fidelity: 'partial' }
 }
 
 function snippetOf(row: RevisionRow): string {
@@ -229,6 +233,17 @@ function draftPrefixAllows(path: string, prefixes: readonly string[]): boolean {
       path.startsWith(`${normalized}/`)
     )
   })
+}
+
+/** Reject encoded or raw traversal before any normalisation can hide it. */
+function unsafeDraftPath(raw: string): boolean {
+  if (raw.includes('%') || /[\u0000-\u001f\u007f]/.test(raw)) return true
+  if (/(^|\/)\.\.(\/|$)/.test(raw)) return true
+  try {
+    return /(^|\/)\.\.(\/|$)/.test(decodeURIComponent(raw))
+  } catch {
+    return true
+  }
 }
 
 export function registerBridgeTools(server: McpServer, config: Config): void {
@@ -461,7 +476,8 @@ export function registerBridgeTools(server: McpServer, config: Config): void {
       }
     },
     async ({ pageId }) => {
-      const output = await withPageWorkspace(config, pageId, async (handle) => {
+      const output = await withPageWorkspace(config, pageId, async (handle, state) => {
+        if (!allowedState(handle, state)) return refusePage()
         return getRelatedKnowledge(
           {
             config,
@@ -474,6 +490,7 @@ export function registerBridgeTools(server: McpServer, config: Config): void {
         )
       })
       if (output === undefined) return fail(404, 'UNKNOWN_PAGE')
+      if ('kind' in output && output.kind === 'error') return result(output, true)
       return result(
         envelope('related', {
           pageId: output.pageId,
@@ -503,6 +520,9 @@ export function registerBridgeTools(server: McpServer, config: Config): void {
     },
     async ({ pageId, markdown, rationale, baseRevisionId, workspaceId }) => {
       const output = await withPageWorkspace(config, pageId, async (handle, state) => {
+        if (workspaceId !== undefined && workspaceId !== handle.workspace.workspaceId) {
+          return refusal(404, 'UNKNOWN_PAGE')
+        }
         if (!allowedState(handle, state)) return refusePage()
         if (!config.proposals.enabled) {
           return refusal(403, 'PROPOSALS_DISABLED')
@@ -511,6 +531,16 @@ export function registerBridgeTools(server: McpServer, config: Config): void {
           return refusal(413, 'PROPOSAL_TOO_LARGE')
         }
         if (!state.wiki_page_id) return refusal(409, 'NO_TARGET_PAGE')
+        const cutoffIso = new Date(Date.now() - PROPOSAL_COOLDOWN_MS).toISOString()
+        if (handle.store.hasRecentProposalSubmission(state.wiki_page_id, cutoffIso)) {
+          return refusal(429, 'RATE_LIMITED')
+        }
+        // A pending suggestion already occupies the page upstream, whatever base
+        // the caller now claims; a rejected one frees the page again.
+        const pending = handle.store
+          .listProposalSubmissions(handle.workspace.contextGraphId)
+          .some((row) => row.global_page_id === pageId && row.status === 'pending')
+        if (pending) return refusal(409, 'DUPLICATE_PROPOSAL')
         const base =
           baseRevisionId ??
           handle.store.latestAcceptedRevision(pageId)?.revision_id ??
@@ -520,7 +550,9 @@ export function registerBridgeTools(server: McpServer, config: Config): void {
           pageId,
           base
         )
-        if (existing) return refusal(409, 'DUPLICATE_PROPOSAL')
+        if (existing && existing.status !== 'rejected') {
+          return refusal(409, 'DUPLICATE_PROPOSAL')
+        }
         let submission
         try {
           submission = await handle.wiki.createSuggestion(state.wiki_page_id, {
@@ -537,7 +569,7 @@ export function registerBridgeTools(server: McpServer, config: Config): void {
           return refusal(502, 'UPSTREAM_PROPOSAL_FAILED')
         }
         const timestamp = new Date().toISOString()
-        const fresh = handle.store.recordProposalSubmission({
+        const record = {
           submission_id: submission.submission.id,
           context_graph_id: handle.workspace.contextGraphId,
           global_page_id: pageId,
@@ -548,7 +580,10 @@ export function registerBridgeTools(server: McpServer, config: Config): void {
           resulting_revision_id: null,
           created_at: timestamp,
           updated_at: timestamp
-        })
+        }
+        const fresh = existing
+          ? handle.store.reopenRejectedProposal(record)
+          : handle.store.recordProposalSubmission(record)
         if (!fresh) return refusal(409, 'DUPLICATE_PROPOSAL')
         handle.store.writeAudit({
           ts: timestamp,
@@ -664,10 +699,10 @@ export function registerBridgeTools(server: McpServer, config: Config): void {
     async ({ path, markdown, title, locale, workspaceId }) => {
       if (!config.write.enabled) return fail(403, 'WRITE_DISABLED')
       const raw = path.replace(/\\/g, '/')
-      const normalized = normalizePath(raw)
-      if (/(^|\/)\.\.(\/|$)/.test(raw)) {
+      if (unsafeDraftPath(raw)) {
         return fail(403, 'PATH_TRAVERSAL', { path: canonicalPath(raw) })
       }
+      const normalized = normalizePath(raw)
       const prefixes = config.write.paths.map(normalizePath)
       if (!draftPrefixAllows(normalized, prefixes)) {
         return fail(403, 'OUTSIDE_WRITE_PREFIX', { path: normalized })
@@ -762,6 +797,7 @@ export function registerBridgeTools(server: McpServer, config: Config): void {
           )
           if (!written.ok) {
             if (written.code === 'NOTE_TOO_LARGE') return refusal(413, written.code)
+            if (written.code === 'INVALID_SHA256') return refusal(400, written.code)
             return refusal(403, written.code)
           }
           return envelope('note', { status: 'stored', kaName: written.kaName })

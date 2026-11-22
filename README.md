@@ -23,7 +23,7 @@ Status labels used in this repository:
 
 | Mode | Name | What it means | Status |
 | --- | --- | --- | --- |
-| **A** | **Shared Wiki** (default) | One authoritative Wiki.js + Postgres, one bridge, one DKG node. Humans edit the wiki; the bridge exports accepted pages into the team's Context Graph for agents to read. Agents contribute back as proposals only. | **Implemented**, **tested with mocks** (mode switch + export); bridge agent surface **Proposed** |
+| **A** | **Shared Wiki** (default) | One authoritative Wiki.js + Postgres, one bridge, one DKG node. Humans edit the wiki; the bridge exports accepted pages into the team's Context Graph for agents to read. Agents contribute back as proposals only. | **Implemented**, **tested with mocks** (mode switch + export); bridge agent surface **Implemented**, **tested with mocks** |
 | **B** | **Protected Shared Wiki** | Mode A plus backup and verified restore of Postgres, Wiki.js config, assets and bridge SQLite. | **Proposed** |
 | **C** | **Federated Wiki** | Several independent Wiki.js installations replicate revisions through one graph, with a revision DAG, divergence and merges. Existing code and tests are preserved here. | **Implemented**, **tested with mocks**; optional and **deferred** |
 

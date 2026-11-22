@@ -239,6 +239,8 @@ export interface Store {
   listPeerAcksByRevision(revisionId: string): PeerAckRow[]
   countPeerAcks(): number
   recordProposalSubmission(row: ProposalSubmissionRow): boolean
+  /** Reuse a rejected submission row for the same base, so a human rejection can be retried. */
+  reopenRejectedProposal(row: ProposalSubmissionRow): boolean
   getProposalSubmission(
     contextGraphId: string,
     globalPageId: string,
@@ -746,6 +748,19 @@ export function openStore(options: OpenStoreOptions): Store {
              (@submission_id, @context_graph_id, @global_page_id, @revision_id, @wiki_page_id,
               @status, @rationale, @created_at, @updated_at)
            ON CONFLICT(context_graph_id, global_page_id, revision_id) DO NOTHING`
+        )
+        .run(row)
+      return result.changes > 0
+    },
+    reopenRejectedProposal(row) {
+      const result = db
+        .prepare(
+          `UPDATE proposal_submission
+           SET submission_id = @submission_id, wiki_page_id = @wiki_page_id, status = @status,
+               rationale = @rationale, resulting_revision_id = @resulting_revision_id,
+               created_at = @created_at, updated_at = @updated_at
+           WHERE context_graph_id = @context_graph_id AND global_page_id = @global_page_id
+             AND revision_id = @revision_id AND status = 'rejected'`
         )
         .run(row)
       return result.changes > 0

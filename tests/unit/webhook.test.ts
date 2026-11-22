@@ -188,4 +188,58 @@ describe('webhook ingest', () => {
     expect(await response.json()).toMatchObject({ duplicate: true, triggered: 0 })
     expect(harness.events).toHaveLength(0)
   })
+
+  it('does not link a stale pre-approval revision when the capture is queued', async () => {
+    const harness = await start({ onEvent: () => undefined })
+    const wikiPageId = '22222222-2222-4222-8222-222222222222'
+    const globalPageId = 'urn:uuid:77777777-7777-4777-8777-777777777777'
+    const submissionId = 'submission-stale'
+    const base = `sha256:${'a'.repeat(64)}`
+    const stale = `sha256:${'e'.repeat(64)}`
+    harness.store.upsertPageState({
+      context_graph_id: 'docs',
+      global_page_id: globalPageId,
+      wiki_site_id: siteId,
+      wiki_page_id: wikiPageId,
+      path: '/docs/handbook',
+      locale: 'en',
+      is_private_flag: 0,
+      accepted_head_ids_json: `["${stale}"]`,
+      last_applied_rev_id: stale,
+      last_exported_rev_id: stale,
+      wiki_version_id: null,
+      state: 'synced',
+      last_error: null,
+      updated_at: '2026-11-21T10:00:00.000Z'
+    })
+    harness.store.recordProposalSubmission({
+      submission_id: submissionId,
+      context_graph_id: 'docs',
+      global_page_id: globalPageId,
+      revision_id: base,
+      wiki_page_id: wikiPageId,
+      status: 'pending',
+      rationale: 'Stale link guard',
+      resulting_revision_id: null,
+      created_at: '2026-11-21T10:00:00.000Z',
+      updated_at: '2026-11-21T10:00:00.000Z'
+    })
+
+    const response = await post(
+      harness.url,
+      { event: 'submission:approve', data: { siteId, submissionId } },
+      { 'X-Webhook-Delivery': 'approval-stale' }
+    )
+    expect(response.status).toBe(202)
+
+    const row = harness.store
+      .listProposalSubmissions('docs')
+      .find((entry) => entry.submission_id === submissionId)
+    expect(row).toMatchObject({ status: 'approved', resulting_revision_id: null })
+    expect(
+      harness.store.db
+        .prepare(`SELECT * FROM audit_log WHERE action = 'proposal_approve' AND submission_id = ?`)
+        .get(submissionId)
+    ).toMatchObject({ revision_id: base })
+  })
 })

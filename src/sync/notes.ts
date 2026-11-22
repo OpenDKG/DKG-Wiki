@@ -27,7 +27,9 @@ export interface NotesContext {
 
 export type AddSourceNoteResult =
   | { ok: true; kaName: string }
-  | { ok: false; code: 'OUT_OF_SCOPE' | 'NOTE_TOO_LARGE' }
+  | { ok: false; code: 'OUT_OF_SCOPE' | 'NOTE_TOO_LARGE' | 'INVALID_SHA256' }
+
+const SHA256_PATTERN = /^sha256:[0-9a-f]{64}$/i
 
 export interface AddSourceNoteInput {
   pageId: string
@@ -55,12 +57,15 @@ export async function addSourceNote(
 ): Promise<AddSourceNoteResult> {
   const state = allowedPage(context, input.pageId)
   if (!state) return { ok: false, code: 'OUT_OF_SCOPE' }
+  if (input.sha256 !== undefined && !SHA256_PATTERN.test(input.sha256)) {
+    return { ok: false, code: 'INVALID_SHA256' }
+  }
   if (noteLiteralBytes(input.note) > context.config.chunkBudgetBytes) {
     return { ok: false, code: 'NOTE_TOO_LARGE' }
   }
 
   const sha256 = input.sha256 ?? `sha256:${sha256Hex(input.note)}`
-  const noteShort = noteShortFor(input.note, sha256)
+  const noteShort = noteShortFor(input.note, input.url, sha256)
   const pageKey = pageKeyFor(input.pageId)
   const kaName = noteKaName(pageKey, noteShort)
   let authorIdentity = context.workspace.workspaceId
