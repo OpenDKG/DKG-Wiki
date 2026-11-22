@@ -39,6 +39,8 @@ export interface FakeWikiOptions {
   siteId: string
   permissions?: string[]
   authenticated?: boolean
+  /** Return this status from `/_api/bootstrap` instead of a 200 body. */
+  bootstrapStatus?: number
   version?: string
   pages: FakePage[]
   /** `GET .../suggestions/self` `canSubmit`; false simulates missing approval rules. */
@@ -69,6 +71,7 @@ export interface FakeServer {
   /** Simulate a human rejecting in Wiki.js; the bridge never calls this. */
   rejectSuggestion(submissionId: string): FakeSuggestion
   setAuthenticated(authenticated: boolean): void
+  setBootstrapStatus(status: number | undefined): void
   close(): Promise<void>
 }
 
@@ -130,6 +133,7 @@ export async function startFakeWikijs(options: FakeWikiOptions): Promise<FakeSer
   const version = options.version ?? '3.5.0'
   const permissions = options.permissions ?? ['read:pages', 'write:pages']
   let authenticated = options.authenticated ?? true
+  let bootstrapStatus = options.bootstrapStatus
   let writeSequence = 0
 
   const nextUpdatedAt = (): string =>
@@ -151,6 +155,10 @@ export async function startFakeWikijs(options: FakeWikiOptions): Promise<FakeSer
 
     const siteId = options.siteId
     if (url.pathname === '/_api/bootstrap') {
+      if (bootstrapStatus !== undefined) {
+        send(response, bootstrapStatus, { statusCode: bootstrapStatus, error: 'Unauthorized' })
+        return
+      }
       send(response, 200, {
         site: { id: siteId, hostname: 'wiki.test', title: 'Test Wiki', isEnabled: true },
         flags: {},
@@ -466,6 +474,9 @@ export async function startFakeWikijs(options: FakeWikiOptions): Promise<FakeSer
     },
     setAuthenticated(value) {
       authenticated = value
+    },
+    setBootstrapStatus(status) {
+      bootstrapStatus = status
     },
     close: () => close(server)
   }

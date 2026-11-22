@@ -151,6 +151,16 @@ function pendingOutbox(config: Config, workspaceId: string): void {
   store.close()
 }
 
+function outboxStates(config: Config, workspaceId: string): Record<string, number> {
+  const store = openStore({
+    dataDir: config.dataDir,
+    filename: workspaceStoreFilename(workspaceId)
+  })
+  const states = store.countOutboxByState()
+  store.close()
+  return states
+}
+
 describe('service runtime (fake Wiki.js + DKG)', () => {
   it('starts in planning, keeps a pending outbox untouched and exposes counts-only status', async () => {
     const directory = temporaryDirectory()
@@ -475,6 +485,66 @@ describe('service runtime (fake Wiki.js + DKG)', () => {
       ],
       { dryRun: false }
     )
+    pendingOutbox(config, wsA)
+    const service = await start(config)
+
+    await until(async () => {
+      const status = await json(`${service.url}/status`)
+      return (status.body.lastCycle as { code?: string } | undefined)?.code === 'TOKEN_UNAUTHENTICATED'
+    })
+    expect((await json(`${service.url}/readyz`)).status).toBe(503)
+    expect(dkg.state.shareCalls).toBe(0)
+    expect(mutations(wiki)).toEqual([])
+    expect(outboxStates(config, wsA)).toMatchObject({ pending: 1 })
+
+    permissions.push('manage:pages')
+    wiki.setAuthenticated(true)
+    await until(async () => {
+      const status = await json(`${service.url}/status`)
+      return (status.body.lastCycle as { code?: string } | undefined)?.code === 'FORBIDDEN_SCOPE'
+    })
+    expect((await json(`${service.url}/readyz`)).status).toBe(503)
+    expect(dkg.state.shareCalls).toBe(0)
+    expect(outboxStates(config, wsA)).toMatchObject({ pending: 1 })
+
+    // The synthetic row would fail its own drain; drop it so recovery proves readiness.
+    const store = openStore({
+      dataDir: config.dataDir,
+      filename: workspaceStoreFilename(wsA)
+    })
+    store.db.prepare('DELETE FROM outbox').run()
+    store.close()
+    permissions.splice(permissions.indexOf('manage:pages'), 1)
+    await until(async () => (await json(`${service.url}/readyz`)).status === 200)
+    await until(() => dkg.state.shareCalls > 0)
+  })
+
+  it('treats a 401 bootstrap as an unauthenticated token and recovers', async () => {
+    const directory = temporaryDirectory()
+    const siteA = 'eeeeeeee-eeee-4eee-8eee-eeeeeeeeeeee'
+    const wiki = await startFakeWikijs({
+      siteId: siteA,
+      pages: [page('33333333-3333-4333-8333-333333333333', 'docs/one', '# 401\n')],
+      bootstrapStatus: 401
+    })
+    const dkg = await startFakeDkg({ participants: { docs: [agentAddress] }, agentAddress })
+    wikis.push(wiki)
+    dkgs.push(dkg)
+    const config = configFor(
+      directory,
+      [
+        {
+          workspaceId: `urn:uuid:${siteA}`,
+          contextGraphId: 'docs',
+          namespace: '/docs',
+          wikiUrl: wiki.url,
+          dkgUrl: dkg.url,
+          siteId: siteA,
+          pollIntervalMs: 30
+        }
+      ],
+      { dryRun: false }
+    )
     const service = await start(config)
 
     await until(async () => {
@@ -485,16 +555,7 @@ describe('service runtime (fake Wiki.js + DKG)', () => {
     expect(dkg.state.shareCalls).toBe(0)
     expect(mutations(wiki)).toEqual([])
 
-    permissions.push('manage:pages')
-    wiki.setAuthenticated(true)
-    await until(async () => {
-      const status = await json(`${service.url}/status`)
-      return (status.body.lastCycle as { code?: string } | undefined)?.code === 'FORBIDDEN_SCOPE'
-    })
-    expect((await json(`${service.url}/readyz`)).status).toBe(503)
-    expect(dkg.state.shareCalls).toBe(0)
-
-    permissions.splice(permissions.indexOf('manage:pages'), 1)
+    wiki.setBootstrapStatus(undefined)
     await until(async () => (await json(`${service.url}/readyz`)).status === 200)
     await until(() => dkg.state.shareCalls > 0)
   })

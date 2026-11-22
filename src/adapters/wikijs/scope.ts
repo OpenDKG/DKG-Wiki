@@ -1,5 +1,5 @@
 import { isForbiddenWikiJsScope } from '../../config/index.js'
-import type { WikiJsClient } from './client.js'
+import { WikiJsError, type WikiJsClient } from './client.js'
 
 export class WikiScopeError extends Error {
   readonly code:
@@ -20,12 +20,21 @@ const permissionChecks = new WeakMap<WikiJsClient, Promise<string[]>>()
 async function tokenPermissions(wiki: WikiJsClient): Promise<string[]> {
   const cached = permissionChecks.get(wiki)
   if (cached) return cached
-  const check = wiki.getBootstrap().then((bootstrap) => {
-    if (bootstrap.user?.authenticated !== true) {
-      throw new WikiScopeError('TOKEN_UNAUTHENTICATED', 'Wiki.js token is not authenticated')
+  const check = wiki.getBootstrap().then(
+    (bootstrap) => {
+      if (bootstrap.user?.authenticated !== true) {
+        throw new WikiScopeError('TOKEN_UNAUTHENTICATED', 'Wiki.js token is not authenticated')
+      }
+      return bootstrap.user.permissions ?? []
+    },
+    (error: unknown) => {
+      // A rejected token answers 401; that is revocation, not an unverifiable scope.
+      if (error instanceof WikiJsError && error.status === 401) {
+        throw new WikiScopeError('TOKEN_UNAUTHENTICATED', 'Wiki.js token is not authenticated')
+      }
+      throw error
     }
-    return bootstrap.user.permissions ?? []
-  })
+  )
   permissionChecks.set(wiki, check)
   try {
     return await check

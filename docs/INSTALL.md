@@ -35,10 +35,10 @@ The base `docker-compose.yml` starts **only the bridge** (`network_mode: host` o
 
 > **Note:** On Docker Desktop (macOS/Windows), Linux host networking is unavailable unless Docker Desktop host networking is explicitly enabled. Set `dryRun: false` in `wikijs-dkg.config.json` only after `doctor` and dry-run planning succeed.
 
-### Optional: Start a disposable or new Wiki.js 3.5.0 + PostgreSQL 18 (`new-wiki` profile)
+### Optional: Start a disposable or new Wiki.js 3.5.0 + PostgreSQL 18 (`docker-compose.new-wiki.yml`)
 
 ```bash
-docker compose --env-file .env -f docker-compose.yml --profile new-wiki up -d
+docker compose --env-file .env -f docker-compose.yml -f docker-compose.new-wiki.yml up -d
 ```
 
 - Wiki.js `3.5.0` listens on `127.0.0.1:${WIKIJS_PORT:-3000}` (`/wiki/data`, PostgreSQL `18-alpine` at `/var/lib/postgresql`).
@@ -52,7 +52,7 @@ docker compose --env-file .env -f docker-compose.yml --profile new-wiki up -d
   ```bash
   docker compose down
   ```
-  `docker compose down --volumes` (or `-v`) is irreversible: it deletes the named `wiki-pg` and `wiki-data` volumes created by the `new-wiki` profile. It does not delete the bridge's `./data` bind mount; remove that directory only when you intend to destroy the bridge's SQLite history. Never stop or remove an existing Wiki.js or DKG Edge Node when uninstalling only the bridge.
+  `docker compose down --volumes` (or `-v`) is irreversible: it deletes the named `wiki-pg` and `wiki-data` volumes created by `docker-compose.new-wiki.yml`. It does not delete the bridge's `./data` bind mount; remove that directory only when you intend to destroy the bridge's SQLite history. Never stop or remove an existing Wiki.js or DKG Edge Node when uninstalling only the bridge.
 
 ## Option 2 — Direct Node / CLI Installation
 

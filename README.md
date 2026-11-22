@@ -54,9 +54,10 @@ run it.
 - **Service runtime & Docker packaging (Milestone D)**: `serve` runs one loopback-only
   Mode A process with serialized polling, bounded/coalesced webhook triggers,
   content-free `/healthz`, `/readyz` and `/status`, and idempotent shutdown. Multi-stage
-  `Dockerfile`, `docker-compose.yml` (bridge-only default + optional `new-wiki`
-  profile), and `.env.example` are **Implemented** and validated locally (`docker build` +
-  Compose config); live container pilot deployment remains **Proposed**.
+  `Dockerfile`, `docker-compose.yml` (bridge-only default), optional
+  `docker-compose.new-wiki.yml`, and `.env.example` are **Implemented** and validated
+  locally (`docker build` + Compose config); live container pilot deployment remains
+  **Proposed**.
 - **Mode B backup & verify (Milestone E1/E4)**: `backup create|verify` snapshots bridge
   SQLite via `VACUUM INTO`, checksums optional Postgres/config/asset artefacts into
   `manifest.json`, and verifies digests + SQLite integrity without touching DKG.
@@ -193,12 +194,12 @@ node dist/cli/index.js init --wikijs-url https://wiki.example.org \
 cp .env.example .env                 # replace placeholders; never commit .env
 install -d -m 0700 -o 10001 -g 10001 ./data
 # set "dataDir": "/data" in wikijs-dkg.config.json
-docker compose up -d --build         # bridge only; add --profile new-wiki for Wiki.js + Postgres
+docker compose up -d --build         # bridge only; add -f docker-compose.yml -f docker-compose.new-wiki.yml for Wiki.js + Postgres
 node dist/cli/index.js backup create --config ./wikijs-dkg.config.json --out ./backups/2026-11-22
 node dist/cli/index.js backup verify --manifest ./backups/2026-11-22/manifest.json
 ```
 
-`docker compose down` keeps `./data`; `down --volumes` destroys the `new-wiki`
+`docker compose down` keeps `./data`; `down --volumes` destroys the `docker-compose.new-wiki.yml`
 Postgres/Wiki.js volumes. Restore order, RPO/RTO and non-goals:
 `docs/RUNBOOK_BACKUP.md`. Full install, upgrade and uninstall steps:
 `docs/INSTALL.md`.

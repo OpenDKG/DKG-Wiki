@@ -5,7 +5,7 @@ Status: `backup create|verify` is **Implemented** and **Tested with mocks**; ful
 
 ## 1. Create a Backup
 
-Take a consistent PostgreSQL dump first (if using `new-wiki` Compose or self-hosted Postgres). With Compose, run the dump inside the database container so no port needs exposing:
+Take a consistent PostgreSQL dump first (if using `docker-compose.new-wiki.yml` or self-hosted Postgres). With Compose, run the dump inside the database container so no port needs exposing:
 
 ```bash
 docker compose exec -T postgres pg_dump -Fc -U wiki wiki > /tmp/wiki.pg.dump

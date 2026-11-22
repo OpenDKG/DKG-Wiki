@@ -1069,6 +1069,32 @@ describe('CLI integration against fake Wiki.js and DKG', () => {
     }
   })
 
+  it('refuses a sync whose bootstrap reports an unauthenticated token', async () => {
+    const directory = temporaryDirectory()
+    const local = await startFakeWikijs({ siteId, pages: [], authenticated: false })
+    try {
+      const configPath = writeJsonConfig(directory, {
+        dataDir: join(directory, 'data'),
+        workspaces: [
+          {
+            workspaceId,
+            contextGraphId: 'docs',
+            namespaces: ['/docs'],
+            wikijs: { baseUrl: local.url, siteId, token },
+            dkg: { baseUrl: dkg.url, token: 'dkg-token' }
+          }
+        ]
+      })
+      dkg.requests.length = 0
+      const result = await cli(['sync', '--dry-run', '--config', configPath, '--json'])
+      expect(result.code).toBe(1)
+      expect(result.err).toMatch(/is not authenticated/)
+      expect(dkg.requests).toHaveLength(0)
+    } finally {
+      await local.close()
+    }
+  })
+
   it('refuses ambiguous credential references before any HTTP request', async () => {
     const directory = temporaryDirectory()
     const local = await startFakeWikijs({ siteId, pages: [] })
