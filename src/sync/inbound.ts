@@ -2,7 +2,7 @@ import { sha256Hex } from '../canonical/chunker.js'
 import type { Config, WorkspaceConfig } from '../config/index.js'
 import { URN_UUID_PATTERN, isForbiddenWikiJsScope } from '../config/index.js'
 import type { DkgClient, DkgQuad } from '../adapters/dkg/client.js'
-import { mergeRevisionKas, parseQuadPayload, parseRevisionQuads, type ReassembledRevision } from '../adapters/dkg/quads.js'
+import { mergeRevisionKas, parseQuadPayload, parseRevisionQuads, type ParsedRevisionKa, type ReassembledRevision } from '../adapters/dkg/quads.js'
 import { WikiJsClient, WikiJsError, type WikiPage } from '../adapters/wikijs/client.js'
 import { classifyIncomingRevision, type RevisionRef } from '../domain/revisions/dag.js'
 import {
@@ -14,8 +14,8 @@ import {
 } from '../domain/revisions/envelope.js'
 import { matchPagePath, normalizePath, type WorkspacePolicy } from '../domain/workspaces/policy.js'
 import type { PageStateRow, RevisionRow, Store } from '../storage/store.js'
-import { withPageLock } from './capture.js'
-import { recordEcho } from './echo.js'
+import { globalLockKey, pathLockKey, wikiLockKey, withOrderedLocks } from './locks.js'
+import { clearEcho, recordEcho } from './echo.js'
 import {
   advanceInboundCursor,
   discoverInboundRevisions,
@@ -110,16 +110,37 @@ async function readRevisionKas(
   const queue = [baseName]
   const seen = new Set<string>()
   const parts = []
+  let expectedRevisionId: string | undefined
   while (queue.length > 0) {
     const name = queue.shift()!
     if (seen.has(name)) continue
     if (seen.size >= 64) throw new InboundError('TAMPERED_REVISION', 'too many revision parts')
     seen.add(name)
-    const parsed = parseRevisionQuads(await fetchKaQuads(dkg, name, contextGraphId))
+    let parsed: ParsedRevisionKa
+    try {
+      parsed = parseRevisionQuads(await fetchKaQuads(dkg, name, contextGraphId))
+    } catch (error) {
+      // A referenced part that is not reachable is a partial revision, not a new schema.
+      if (name !== baseName && isMissingAsset(error)) {
+        throw new InboundError('PARTIAL_CHUNKS', `revision part ${name} is unavailable`)
+      }
+      throw error
+    }
+    if (expectedRevisionId === undefined) expectedRevisionId = parsed.revisionId
+    else if (parsed.revisionId !== expectedRevisionId) {
+      throw new InboundError('TAMPERED_REVISION', `part ${name} names a different revision`)
+    }
     parts.push(parsed)
     queue.push(...parsed.partNames)
   }
   return mergeRevisionKas(parts)
+}
+
+function isMissingAsset(error: unknown): boolean {
+  if (!(error instanceof Error)) return false
+  const status = (error as { status?: unknown }).status
+  const code = (error as { code?: unknown }).code
+  return status === 404 || code === 'NOT_FOUND' || code === 'LAYER_NOT_FOUND'
 }
 
 function envelopeFromParsed(
@@ -219,12 +240,15 @@ export async function verifyInboundRevision(
   try {
     reassembled = await readRevisionKas(context.dkg, candidate.kaName, context.workspace.contextGraphId)
   } catch (error) {
-    if (error instanceof InboundError && error.code === 'TAMPERED_REVISION') {
-      return { ok: false, code: 'TAMPERED_REVISION', detail: error.message }
+    if (
+      error instanceof InboundError &&
+      (error.code === 'TAMPERED_REVISION' || error.code === 'PARTIAL_CHUNKS')
+    ) {
+      return { ok: false, code: error.code, detail: error.message }
     }
     return {
       ok: false,
-      code: 'SCHEMA_UNSUPPORTED',
+      code: error instanceof TypeError ? 'TAMPERED_REVISION' : 'SCHEMA_UNSUPPORTED',
       detail: `cannot read ${candidate.kaName}: ${(error as Error).message}`
     }
   }
@@ -248,7 +272,16 @@ export async function verifyInboundRevision(
     }
   }
 
-  const recomputed = computeRevisionId(envelope)
+  let recomputed: string
+  try {
+    recomputed = computeRevisionId(envelope)
+  } catch (error) {
+    // Lone UTF-16 surrogates make the identity document unhashable: tampering, not transport.
+    if (error instanceof TypeError) {
+      return { ok: false, code: 'TAMPERED_REVISION', detail: `revision id is not computable: ${error.message}` }
+    }
+    throw error
+  }
   if (recomputed !== envelope.revisionId) {
     return {
       ok: false,
@@ -291,11 +324,31 @@ export async function verifyInboundRevision(
       }
     }
   }
-  if (computeContentHash(reassembled.body) !== envelope.contentHash) {
+  const bodyHash = safeContentHash(reassembled.body)
+  if (bodyHash === undefined) {
+    return { ok: false, code: 'TAMPERED_REVISION', detail: 'reassembled body is not hashable' }
+  }
+  if (bodyHash !== envelope.contentHash) {
     return {
       ok: false,
       code: 'CONTENT_HASH_MISMATCH',
       detail: 'reassembled body does not hash to contentHash'
+    }
+  }
+  if (envelope.operation === 'delete') {
+    if (envelope.contentHash !== computeContentHash('')) {
+      return {
+        ok: false,
+        code: 'CONTENT_HASH_MISMATCH',
+        detail: 'tombstone must hash the empty body'
+      }
+    }
+    if (reassembled.parsed.chunkCount !== 0) {
+      return {
+        ok: false,
+        code: 'CHUNK_COUNT_MISMATCH',
+        detail: 'tombstone must carry no chunks'
+      }
     }
   }
 
@@ -360,26 +413,31 @@ export function retainRevision(
 const scopeChecks = new WeakMap<WikiJsClient, Promise<void>>()
 
 async function assertApplyScope(wiki: WikiJsClient): Promise<void> {
-  let check = scopeChecks.get(wiki)
-  if (!check) {
-    check = (async () => {
-      const bootstrap = await wiki.getBootstrap()
-      const permissions = bootstrap.user?.permissions ?? []
-      const forbidden = permissions.filter(isForbiddenWikiJsScope)
-      if (forbidden.length > 0) {
-        throw new InboundError('TOKEN_SCOPE', `token holds forbidden permission(s): ${forbidden.join(', ')}`)
-      }
-      const canWrite =
-        permissions.includes('pages') ||
-        permissions.includes('write:pages') ||
-        permissions.includes('pages:write')
-      if (!canWrite) {
-        throw new InboundError('TOKEN_SCOPE', 'inbound apply needs the `pages` scope, not `pages:read` alone')
-      }
-    })()
-    scopeChecks.set(wiki, check)
+  const cached = scopeChecks.get(wiki)
+  if (cached) return cached
+  const check = (async () => {
+    // A transient bootstrap failure must not be cached as a permanent verdict.
+    const bootstrap = await wiki.getBootstrap()
+    const permissions = bootstrap.user?.permissions ?? []
+    const forbidden = permissions.filter(isForbiddenWikiJsScope)
+    if (forbidden.length > 0) {
+      throw new InboundError('TOKEN_SCOPE', `token holds forbidden permission(s): ${forbidden.join(', ')}`)
+    }
+    const canWrite =
+      permissions.includes('pages') ||
+      permissions.includes('write:pages') ||
+      permissions.includes('pages:write')
+    if (!canWrite) {
+      throw new InboundError('TOKEN_SCOPE', 'inbound apply needs the `pages` scope, not `pages:read` alone')
+    }
+  })()
+  scopeChecks.set(wiki, check)
+  try {
+    await check
+  } catch (error) {
+    if (scopeChecks.get(wiki) === check) scopeChecks.delete(wiki)
+    throw error
   }
-  return check
 }
 
 /** Minimal, escaped HTML so a create never stores an empty render. */
@@ -442,12 +500,26 @@ export interface InboundScanOptions {
   candidates?: InboundCandidate[]
 }
 
+/** Codes worth holding the inbound cursor for: the revision can still be applied later. */
+const RETRYABLE_CODES = new Set([
+  'FETCH_FAILED',
+  'MEMBERSHIP_UNAVAILABLE',
+  'PARTIAL_CHUNKS',
+  'READ_BACK_MISMATCH',
+  'APPLY_FAILED',
+  'MISSING_PARENT',
+  'DIVERGENT',
+  'BLOCKED_LOCKED',
+  'PATH_CONFLICT',
+  'TOKEN_SCOPE'
+])
+
 export async function scanInbound(
   context: InboundContext,
   options: InboundScanOptions = {}
 ): Promise<InboundScanReport> {
   const dryRun = options.dryRun === true
-  const candidates =
+  const discovered =
     options.candidates ??
     (await discoverInboundRevisions({
       dkg: context.dkg,
@@ -456,6 +528,8 @@ export async function scanInbound(
       ...(options.since === undefined ? {} : { since: options.since }),
       ...(context.now === undefined ? {} : { now: context.now() })
     }))
+  // Retained revisions outlive the SPARQL overlap window; retry them from SQLite.
+  const candidates = withProposedRevisions(context, discovered)
 
   const report: InboundScanReport = {
     scanned: candidates.length,
@@ -467,17 +541,20 @@ export async function scanInbound(
     items: [],
     cursor: context.store.getCursor(`inbound:${context.workspace.contextGraphId}`)
   }
-  const newest = candidates.reduce(
-    (max, candidate) => (candidate.createdAt > max ? candidate.createdAt : max),
-    ''
-  )
-
+  let newest: string | undefined
+  let holdAt: string | undefined
   for (const candidate of candidates) {
+    const at = Date.parse(candidate.createdAt)
+    if (Number.isFinite(at)) {
+      if (newest === undefined || at > (Date.parse(newest) || 0)) newest = candidate.createdAt
+    }
     const existing = context.store.getRevision(candidate.revisionId)
     let item: InboundItem
     try {
       if (existing?.acceptance === 'accepted') {
         item = skip(candidate, 'ALREADY_ACCEPTED')
+      } else if (existing?.acceptance === 'superseded') {
+        item = skip(candidate, 'SUPERSEDED')
       } else if (existing?.acceptance === 'proposed') {
         const state = context.store.getPageState(
           context.workspace.contextGraphId,
@@ -541,13 +618,51 @@ export async function scanInbound(
     else if (item.action === 'planned') report.planned += 1
     else if (item.action === 'skipped') report.skipped += 1
     else if (item.action === 'rejected') report.rejected += 1
+    // Never skip past a revision that can still be applied: the cursor stops just before it.
+    if (item.code !== undefined && RETRYABLE_CODES.has(item.code)) {
+      const heldMs = Date.parse(candidate.createdAt)
+      if (Number.isFinite(heldMs) && (holdAt === undefined || heldMs < Date.parse(holdAt))) {
+        holdAt = candidate.createdAt
+      }
+    }
   }
 
-  if (!dryRun && newest !== '') {
-    advanceInboundCursor(context.store, context.workspace.contextGraphId, newest)
-    report.cursor = context.store.getCursor(`inbound:${context.workspace.contextGraphId}`)
+  if (!dryRun) {
+    const target = holdAt === undefined ? newest : justBefore(holdAt)
+    if (target !== undefined && target !== '') {
+      advanceInboundCursor(context.store, context.workspace.contextGraphId, target)
+      report.cursor = context.store.getCursor(`inbound:${context.workspace.contextGraphId}`)
+    }
   }
   return report
+}
+
+function withProposedRevisions(
+  context: InboundContext,
+  discovered: readonly InboundCandidate[]
+): InboundCandidate[] {
+  const seen = new Set(discovered.map((candidate) => candidate.revisionId))
+  const retained = context.store.listProposedRevisions().flatMap((row): InboundCandidate[] => {
+    if (seen.has(row.revision_id)) return []
+    seen.add(row.revision_id)
+    return [
+      {
+        revisionId: row.revision_id,
+        pageId: row.global_page_id,
+        createdAt: row.received_at,
+        parentRevisionIds: JSON.parse(row.parents_json) as string[],
+        kaName: row.ka_name ?? ''
+      }
+    ]
+  })
+  return [...discovered, ...retained].sort(
+    (left, right) => Date.parse(left.createdAt) - Date.parse(right.createdAt)
+  )
+}
+
+function justBefore(createdAt: string): string | undefined {
+  const at = Date.parse(createdAt)
+  return Number.isFinite(at) ? new Date(at - 1).toISOString() : undefined
 }
 
 function skip(candidate: InboundCandidate, code: string): InboundItem {
@@ -579,12 +694,31 @@ function auditRejection(
   })
 }
 
+type ApplyOutcome =
+  | { kind: 'done'; item: InboundItem }
+  | { kind: 'expand'; missing: string[] }
+
 export async function applyRetainedRevision(
   context: InboundContext,
   verified: VerifiedRevision
 ): Promise<InboundItem> {
-  const key = `${context.workspace.contextGraphId}\u0000${verified.envelope.pageId}`
-  return withPageLock(key, () => applyLocked(context, verified))
+  const { envelope } = verified
+  const siteId = context.workspace.wikijs.siteId
+  const known = context.store.getPageState(context.workspace.contextGraphId, envelope.pageId)
+  const held = [
+    globalLockKey(context.workspace.contextGraphId, envelope.pageId),
+    pathLockKey(siteId, envelope.locale, envelope.path),
+    ...(known?.wiki_page_id ? [wikiLockKey(siteId, known.wiki_page_id)] : [])
+  ]
+  // Re-read under the locks: a first apply may reveal a wiki page to serialise against.
+  for (let attempt = 0; attempt < 4; attempt += 1) {
+    const outcome = await withOrderedLocks(held, () =>
+      applyLocked(context, verified, new Set(held))
+    )
+    if (outcome.kind === 'done') return outcome.item
+    held.push(...outcome.missing)
+  }
+  throw new Error(`inbound apply lock set did not converge for ${envelope.revisionId}`)
 }
 
 async function applyStoredRevision(
@@ -630,8 +764,9 @@ function verifiedFromRow(row: RevisionRow, context: InboundContext): VerifiedRev
 
 async function applyLocked(
   context: InboundContext,
-  verified: VerifiedRevision
-): Promise<InboundItem> {
+  verified: VerifiedRevision,
+  held: ReadonlySet<string>
+): Promise<ApplyOutcome> {
   const { envelope } = verified
   const base = {
     revisionId: envelope.revisionId,
@@ -642,6 +777,14 @@ async function applyLocked(
     context.workspace.contextGraphId,
     envelope.pageId
   )
+  const siteId = context.workspace.wikijs.siteId
+  const missing = [
+    globalLockKey(context.workspace.contextGraphId, envelope.pageId),
+    pathLockKey(siteId, envelope.locale, envelope.path),
+    ...(state?.wiki_page_id ? [wikiLockKey(siteId, state.wiki_page_id)] : [])
+  ].filter((key) => !held.has(key))
+  if (missing.length > 0) return { kind: 'expand', missing }
+  const done = (item: InboundItem): ApplyOutcome => ({ kind: 'done', item })
 
   const pathConflict = context.store.getPageStateByPath(
     context.workspace.wikijs.siteId,
@@ -664,14 +807,14 @@ async function applyLocked(
       outcome: 'blocked',
       error_code: 'PATH_CONFLICT'
     })
-    return { ...base, action: 'retained', code: 'PATH_CONFLICT' }
+    return done({ ...base, action: 'retained', code: 'PATH_CONFLICT' })
   }
 
   if (
     state?.last_applied_rev_id === envelope.revisionId &&
     context.store.getRevision(envelope.revisionId)?.acceptance === 'accepted'
   ) {
-    return { ...base, action: 'applied', code: 'ALREADY_APPLIED' }
+    return done({ ...base, action: 'applied', code: 'ALREADY_APPLIED' })
   }
 
   const rows = context.store.listRevisionsByPage(envelope.pageId)
@@ -689,24 +832,25 @@ async function applyLocked(
 
   if (classification.kind === 'missing-parent') {
     markState(context, envelope, state, 'pending', 'MISSING_PARENT')
-    return {
+    return done({
       ...base,
       action: 'retained',
       code: 'MISSING_PARENT',
       detail: classification.missingParentIds.join(', ')
-    }
+    })
   }
   if (classification.kind === 'divergent') {
     markState(context, envelope, state, 'divergent', 'DIVERGENT')
-    return { ...base, action: 'retained', code: 'DIVERGENT' }
+    return done({ ...base, action: 'retained', code: 'DIVERGENT' })
   }
   if (classification.kind === 'content-equal') {
     context.store.markAccepted(envelope.revisionId, nowIso(context))
+    if (state?.wiki_page_id) clearEcho(context.store, siteId, state.wiki_page_id)
     markState(context, envelope, state, state?.state === 'tombstoned' ? 'tombstoned' : 'synced', null, {
       last_applied_rev_id: classification.revisionId,
       accepted_head_ids_json: JSON.stringify([classification.revisionId])
     })
-    return { ...base, action: 'applied', code: 'CONTENT_EQUAL' }
+    return done({ ...base, action: 'applied', code: 'CONTENT_EQUAL' })
   }
 
   try {
@@ -714,11 +858,11 @@ async function applyLocked(
   } catch (error) {
     const code = error instanceof InboundError ? error.code : 'TOKEN_SCOPE'
     markState(context, envelope, state, 'error', code)
-    return { ...base, action: 'retained', code }
+    return done({ ...base, action: 'retained', code })
   }
 
   if (envelope.operation === 'delete') {
-    return applyTombstone(context, verified, state)
+    return done(await applyTombstone(context, verified, state))
   }
 
   try {
@@ -732,7 +876,7 @@ async function applyLocked(
         publishState: 'published',
         render: renderMarkdown(envelope.content)
       })
-      return finishApply(context, verified, state, created.page?.id ?? undefined)
+      return done(await finishApply(context, verified, state, created.page?.id ?? undefined))
     }
 
     await context.wiki.updatePage(state.wiki_page_id, {
@@ -740,9 +884,9 @@ async function applyLocked(
       title: envelope.title,
       render: renderMarkdown(envelope.content)
     })
-    return finishApply(context, verified, state, state.wiki_page_id)
+    return done(await finishApply(context, verified, state, state.wiki_page_id))
   } catch (error) {
-    return handleApplyError(context, verified, state, error)
+    return done(handleApplyError(context, verified, state, error))
   }
 }
 
@@ -770,19 +914,15 @@ async function applyTombstone(
   }
 
   context.store.markAccepted(envelope.revisionId, nowIso(context))
+  // `null` forces a later restore through `POST /pages` instead of a PATCH to a dead id.
+  if (wikiPageId) clearEcho(context.store, context.workspace.wikijs.siteId, wikiPageId)
   upsertState(context, envelope, state, {
-    wiki_page_id: wikiPageId,
+    wiki_page_id: null,
     state: 'tombstoned',
     last_error: null,
     last_applied_rev_id: envelope.revisionId,
     accepted_head_ids_json: JSON.stringify([envelope.revisionId])
   })
-  if (wikiPageId) {
-    recordEcho(context.store, context.workspace.wikijs.siteId, wikiPageId, {
-      contentHash: envelope.contentHash,
-      revisionId: envelope.revisionId
-    })
-  }
   return { ...base, action: 'applied' }
 }
 
@@ -908,26 +1048,39 @@ function markState(
   errorCode: string | null,
   patch: Partial<StatePatch> = {}
 ): void {
-  upsertState(context, envelope, state, {
-    state: nextState,
-    last_error: errorCode,
-    ...patch
-  })
+  // The revision is retained in `revisions`; a page with no local row has nothing to mark.
+  if (errorCode === 'MISSING_PARENT' && !state) return
+  upsertState(
+    context,
+    envelope,
+    state,
+    {
+      state: nextState,
+      last_error: errorCode,
+      ...patch
+    },
+    // An unapplied revision never moves the local page it has not written to.
+    true
+  )
 }
 
 function upsertState(
   context: InboundContext,
   envelope: RevisionEnvelope,
   state: PageStateRow | undefined,
-  patch: StatePatch
+  patch: StatePatch,
+  preserveLocation = false
 ): void {
   context.store.upsertPageState({
     context_graph_id: context.workspace.contextGraphId,
     global_page_id: envelope.pageId,
     wiki_site_id: context.workspace.wikijs.siteId,
-    wiki_page_id: patch.wiki_page_id ?? state?.wiki_page_id ?? null,
-    path: normalizePath(envelope.path),
-    locale: envelope.locale,
+    wiki_page_id:
+      'wiki_page_id' in patch
+        ? (patch.wiki_page_id ?? null)
+        : (state?.wiki_page_id ?? null),
+    path: preserveLocation && state ? state.path : normalizePath(envelope.path),
+    locale: preserveLocation && state ? state.locale : envelope.locale,
     is_private_flag: state?.is_private_flag ?? 0,
     accepted_head_ids_json:
       patch.accepted_head_ids_json ?? state?.accepted_head_ids_json ?? '[]',
@@ -942,4 +1095,13 @@ function upsertState(
 
 function nowIso(context: { now?: () => Date }): string {
   return (context.now?.() ?? new Date()).toISOString()
+}
+
+function safeContentHash(content: string): string | undefined {
+  try {
+    return computeContentHash(content)
+  } catch (error) {
+    if (error instanceof TypeError) return undefined
+    throw error
+  }
 }

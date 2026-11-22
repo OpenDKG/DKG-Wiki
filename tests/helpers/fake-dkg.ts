@@ -89,7 +89,10 @@ async function readJson(request: IncomingMessage): Promise<Record<string, unknow
 }
 
 function revisionIdOf(ka: FakeKa): string | undefined {
-  const quad = ka.quads.find((entry) => entry.predicate.endsWith('#revisionId'))
+  // A layer may answer JSON-LD nodes (`@id`) rather than S-P-O quads.
+  const quad = ka.quads.find(
+    (entry) => typeof entry.predicate === 'string' && entry.predicate.endsWith('#revisionId')
+  )
   if (!quad) return undefined
   return typeof quad.object === 'string' ? quad.object : quad.object.value
 }

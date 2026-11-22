@@ -15,6 +15,9 @@ import {
 } from '../../src/adapters/dkg/quads.js'
 import { chunkMarkdown } from '../../src/canonical/chunker.js'
 import { REVISION_SCHEMA_VERSION, createRevisionEnvelope } from '../../src/domain/revisions/envelope.js'
+import { DkgClient } from '../../src/adapters/dkg/client.js'
+import { startFakeDkg } from '../helpers/fake-dkg.js'
+import { seedRevision } from '../helpers/revisions.js'
 
 const pageId = 'urn:uuid:11111111-1111-4111-8111-111111111111'
 const workspaceId = 'urn:uuid:33333333-3333-4333-8333-333333333333'
@@ -177,5 +180,50 @@ describe('RDF quad parser', () => {
     const iri = `${WJD_NS}rev/${pageKey}/9f3c2a1b4d5e6f70`
     expect(parseRevisionIri(iri)).toEqual({ pageKey, revShort: '9f3c2a1b4d5e6f70' })
     expect(parseRevisionIri(`${WJD_NS}head/x/y`)).toBeUndefined()
+  })
+
+  it('emits literals for bare JSON-LD values and IRIs for @id nodes', () => {
+    const quads = parseQuadPayload([
+      {
+        '@id': 'https://example.org/s',
+        'https://example.org/name': 'Hello',
+        'https://example.org/link': { '@id': 'https://example.org/o' }
+      }
+    ])
+    expect(quads).toContainEqual({
+      subject: 'https://example.org/s',
+      predicate: 'https://example.org/name',
+      object: { value: 'Hello' }
+    })
+    expect(quads).toContainEqual({
+      subject: 'https://example.org/s',
+      predicate: 'https://example.org/link',
+      object: 'https://example.org/o'
+    })
+  })
+
+  it('accepts a JSON-LD node array from the layer endpoint', async () => {
+    const dkg = await startFakeDkg({ participants: { docs: [] } })
+    try {
+      const seed = seedRevision(dkg, { pageId, content: '# Guide\n' })
+      const ka = dkg.state.kas.get(seed.names[0]!)!
+      ka.quads = [
+        {
+          '@id': 'https://example.org/s',
+          'https://example.org/name': 'Hello',
+          'https://example.org/link': { '@id': 'https://example.org/o' }
+        }
+      ] as unknown as typeof ka.quads
+
+      const client = new DkgClient({ baseUrl: dkg.url, token: 'dkg-token' })
+      const layer = await client.getKnowledgeAssetLayer(seed.names[0]!, 'swm', 'docs')
+      expect(parseQuadPayload(layer.quads)).toContainEqual({
+        subject: 'https://example.org/s',
+        predicate: 'https://example.org/name',
+        object: { value: 'Hello' }
+      })
+    } finally {
+      await dkg.close()
+    }
   })
 })

@@ -332,7 +332,8 @@ function pushJsonLdQuad(
   value: unknown
 ): void {
   if (typeof value === 'string') {
-    quads.push({ subject, predicate, object: value })
+    // A bare JSON-LD string is a value, not an IRI; only `{"@id": …}` names a node.
+    quads.push({ subject, predicate, object: literal(value) })
     return
   }
   if (!value || typeof value !== 'object') return

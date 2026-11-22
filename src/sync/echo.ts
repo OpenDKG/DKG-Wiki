@@ -44,10 +44,14 @@ export function readEcho(
   }
 }
 
+export function clearEcho(store: Store, siteId: string, wikiPageId: string): void {
+  store.deleteCursor(echoCursorKey(siteId, wikiPageId))
+}
+
 /**
- * Content equality is the only reliable authorship signal on a wiki write. Both
- * the echo entry and the newest applied revision are checked: `last_applied_rev_id`
- * keeps suppressing after the cursor is lost or an older webhook arrives late.
+ * Content equality is the only reliable authorship signal on a wiki write. The
+ * echo entry must also name the revision currently applied: a later local revert
+ * to older content is a genuine edit, not the bridge reading back its own write.
  */
 export function isEchoSuppressed(
   store: Store,
@@ -56,9 +60,12 @@ export function isEchoSuppressed(
   wikiPageId: string,
   contentHash: string
 ): boolean {
-  if (readEcho(store, siteId, wikiPageId)?.contentHash === contentHash) return true
-  if (!state?.last_applied_rev_id) return false
-  return store.getRevision(state.last_applied_rev_id)?.content_hash === contentHash
+  const appliedId = state?.last_applied_rev_id
+  if (!appliedId) return false
+  const entry = readEcho(store, siteId, wikiPageId)
+  if (!entry) return false
+  if (entry.revisionId !== appliedId || entry.contentHash !== contentHash) return false
+  return store.getRevision(appliedId)?.content_hash === contentHash
 }
 
 export function recordEchoSuppressed(store: Store): number {

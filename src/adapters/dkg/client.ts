@@ -83,8 +83,14 @@ const kaStateSchema = z
 
 const kaLayerSchema = kaStateSchema.extend({
   layer: z.enum(['wm', 'swm', 'vm']).optional(),
-  /** The node may answer a quad array, N-Quads text, or JSON-LD. */
-  quads: z.union([z.string(), z.array(dkgQuadSchema)]).optional()
+  /** The node may answer a quad array, N-Quads text, or a JSON-LD node array. */
+  quads: z
+    .union([
+      z.string(),
+      z.array(dkgQuadSchema),
+      z.array(z.record(z.string(), z.unknown()))
+    ])
+    .optional()
 })
 
 /** `POST .../wm/finalize` (fixture `wm-finalize.json`). */

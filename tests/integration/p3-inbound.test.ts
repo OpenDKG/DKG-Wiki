@@ -10,6 +10,12 @@ import { parseConfig } from '../../src/config/index.js'
 import { openStore, type Store } from '../../src/storage/store.js'
 import { echoSuppressedTotal } from '../../src/sync/echo.js'
 import { scanInbound, type InboundContext, type InboundScanReport } from '../../src/sync/inbound.js'
+import {
+  applyRetainedRevision,
+  retainRevision,
+  verifyInboundRevision
+} from '../../src/sync/inbound.js'
+import { capturePage, type CaptureContext } from '../../src/sync/capture.js'
 import { inboundTriggers } from '../../src/sync/inbound-discovery.js'
 import { startFakeDkg, type FakeDkgServer } from '../helpers/fake-dkg.js'
 import { startFakeWikijs, type FakePage, type FakeServer } from '../helpers/fake-wikijs.js'
@@ -157,6 +163,45 @@ function contextFor(directory: string, dkg: FakeDkgServer, wikiUrl = 'http://127
       filename: workspaceStoreFilename(workspaceId)
     })
   }
+}
+
+function captureContextFor(
+  directory: string,
+  dkg: FakeDkgServer,
+  wikiUrl: string,
+  store: Store
+): CaptureContext {
+  const config = parseConfig({
+    dataDir: join(directory, 'data'),
+    workspaces: [
+      {
+        workspaceId,
+        contextGraphId: 'docs',
+        namespaces: ['/docs'],
+        wikijs: { baseUrl: wikiUrl, siteId, token },
+        dkg: { baseUrl: dkg.url, token: 'dkg-token' }
+      }
+    ]
+  })
+  return {
+    config,
+    workspace: config.workspaces[0]!,
+    policies: [{ workspaceId, contextGraphId: 'docs', namespaces: ['/docs'], excludePaths: [] }],
+    wiki: new WikiJsClient({ baseUrl: wikiUrl, siteId, token }),
+    store,
+    authorIdentity: 'did:dkg:agent:0xbridge',
+    nodeIdentity: '12D3KooWBridge',
+    knownPages: new Map()
+  }
+}
+
+async function patchWikiPage(wiki: FakeServer, pageId: string, content: string): Promise<void> {
+  const response = await fetch(`${wiki.url}/_api/sites/${siteId}/pages/${pageId}`, {
+    method: 'PATCH',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ content })
+  })
+  expect(response.ok).toBe(true)
 }
 
 describe('P3 inbound sync', () => {
@@ -688,6 +733,193 @@ describe('P3 inbound sync', () => {
     } finally {
       left.store.close()
       right.store.close()
+    }
+  })
+
+  it('exports a local revert after an edit instead of suppressing it as an echo', async () => {
+    const directory = temporaryDirectory()
+    const wiki = await startFakeWikijs({ siteId, pages: [] })
+    const dkg = await startFakeDkg({ participants: { docs: [foreignAuthor] } })
+    servers.push(wiki, dkg)
+    seedRevision(dkg, {
+      pageId: pageA,
+      content: '# applied\n',
+      path: '/docs/revert',
+      operation: 'create'
+    })
+    const configPath = writeConfig(directory, wiki.url, dkg.url)
+
+    const inbound = await cli(['sync', '--direction', 'inbound', '--config', configPath, '--json'])
+    expect(inbound.code).toBe(0)
+    expect(inboundReport(inbound.out).applied).toBe(1)
+
+    let store = storeAt(directory)
+    const wikiPageId = store.getPageState('docs', pageA)?.wiki_page_id
+    store.close()
+    expect(wikiPageId).toBeTruthy()
+
+    await patchWikiPage(wiki, wikiPageId!, '# edited\n')
+    const edited = await cli(['sync', '--direction', 'outbound', '--config', configPath, '--json'])
+    expect(edited.code).toBe(0)
+    expect((JSON.parse(edited.out) as { totals: { captured: number } }).totals.captured).toBe(1)
+
+    // Reverting to the body the bridge applied earlier is a real local edit.
+    await patchWikiPage(wiki, wikiPageId!, '# applied\n')
+    const reverted = await cli(['sync', '--direction', 'outbound', '--config', configPath, '--json'])
+    expect(reverted.code).toBe(0)
+    const report = JSON.parse(reverted.out) as {
+      totals: { captured: number }
+      workspaces: Array<{ skipped: Array<{ reason: string }> }>
+    }
+    expect(report.totals.captured).toBe(1)
+    expect(report.workspaces[0]!.skipped.some((entry) => entry.reason === 'ECHO_SUPPRESSED')).toBe(
+      false
+    )
+
+    store = storeAt(directory)
+    const revisions = store.db
+      .prepare('SELECT COUNT(*) AS count FROM revisions WHERE global_page_id = ?')
+      .get(pageA) as { count: number }
+    expect(revisions.count).toBe(3)
+    store.close()
+  })
+
+  it('recreates a page with POST after an inbound tombstone', async () => {
+    const directory = temporaryDirectory()
+    const wiki = await startFakeWikijs({ siteId, pages: [fakePage()] })
+    const dkg = await startFakeDkg({ participants: { docs: [foreignAuthor] } })
+    servers.push(wiki, dkg)
+    const base = seedRevision(dkg, {
+      pageId: pageA,
+      content: '# local\n',
+      path: '/docs/onboarding',
+      operation: 'create',
+      createdAt: new Date(Date.now() - 120_000).toISOString()
+    })
+    const removed = seedRevision(dkg, {
+      pageId: pageA,
+      content: '',
+      path: '/docs/onboarding',
+      operation: 'delete',
+      parentRevisionIds: [base.revision.revisionId],
+      createdAt: new Date(Date.now() - 60_000).toISOString()
+    })
+    seedLocalPage(directory, base)
+    const configPath = writeConfig(directory, wiki.url, dkg.url)
+
+    const deleted = await cli(['sync', '--direction', 'inbound', '--config', configPath, '--json'])
+    expect(deleted.code).toBe(0)
+    expect(requestsTo(wiki, 'DELETE', `/pages/${wikiPageA}`)).toHaveLength(1)
+    let store = storeAt(directory)
+    expect(store.getPageState('docs', pageA)).toMatchObject({
+      state: 'tombstoned',
+      wiki_page_id: null
+    })
+    store.close()
+
+    seedRevision(dkg, {
+      pageId: pageA,
+      content: '# restored\n',
+      path: '/docs/onboarding',
+      operation: 'restore',
+      parentRevisionIds: [removed.revision.revisionId],
+      createdAt: new Date().toISOString()
+    })
+    const restored = await cli(['sync', '--direction', 'inbound', '--config', configPath, '--json'])
+    expect(restored.code).toBe(0)
+
+    const creates = requestsTo(wiki, 'POST', '/pages')
+    expect(creates).toHaveLength(1)
+    expect((creates[0]!.body as Record<string, unknown>).content).toBe('# restored\n')
+    expect(wiki.requests.filter((entry) => entry.method === 'PATCH')).toHaveLength(0)
+
+    store = storeAt(directory)
+    expect(store.getPageState('docs', pageA)?.state).toBe('synced')
+    expect(store.getPageState('docs', pageA)?.wiki_page_id).toBeTruthy()
+    store.close()
+  })
+
+  it('serialises a local capture against an inbound apply for the same page', async () => {
+    const directory = temporaryDirectory()
+    const wiki = await startFakeWikijs({
+      siteId,
+      pages: [fakePage({ content: '# local edit\n' })]
+    })
+    const dkg = await startFakeDkg({ participants: { docs: [foreignAuthor] } })
+    servers.push(wiki, dkg)
+    const base = seedRevision(dkg, {
+      pageId: pageA,
+      content: '# local\n',
+      path: '/docs/onboarding',
+      operation: 'create',
+      createdAt: '2026-11-21T10:00:00.000Z'
+    })
+    const remote = seedRevision(dkg, {
+      pageId: pageA,
+      content: '# remote\n',
+      path: '/docs/onboarding',
+      parentRevisionIds: [base.revision.revisionId],
+      createdAt: '2026-11-21T10:01:00.000Z'
+    })
+
+    const store = openStore({
+      dataDir: join(directory, 'data'),
+      filename: workspaceStoreFilename(workspaceId)
+    })
+    const capture = captureContextFor(directory, dkg, wiki.url, store)
+    const inbound: InboundContext = {
+      config: capture.config,
+      workspace: capture.workspace,
+      policies: capture.policies,
+      wiki: capture.wiki,
+      dkg: new DkgClient({ baseUrl: dkg.url, token: 'dkg-token' }),
+      store
+    }
+    store.appendRevision(localRevisionRow(base.revision, base.chunks))
+    store.upsertPageState({
+      context_graph_id: 'docs',
+      global_page_id: pageA,
+      wiki_site_id: siteId,
+      wiki_page_id: wikiPageA,
+      path: '/docs/onboarding',
+      locale: 'en',
+      is_private_flag: 0,
+      accepted_head_ids_json: JSON.stringify([base.revision.revisionId]),
+      last_applied_rev_id: null,
+      last_exported_rev_id: base.revision.revisionId,
+      wiki_version_id: null,
+      state: 'synced',
+      last_error: null,
+      updated_at: '2026-11-21T10:00:00.000Z'
+    })
+
+    const verified = await verifyInboundRevision(inbound, {
+      kaName: remote.names[0]!,
+      revisionId: remote.revision.revisionId
+    })
+    expect(verified.ok).toBe(true)
+    if (!verified.ok) {
+      store.close()
+      return
+    }
+    retainRevision(inbound, verified.revision)
+
+    try {
+      const [item, captured] = await Promise.all([
+        applyRetainedRevision(inbound, verified.revision),
+        capturePage(capture, wikiPageA, { mode: 'enqueue' })
+      ])
+      expect(item.action).toBe('applied')
+      expect(['queued', 'unchanged', 'skipped']).toContain(captured.status)
+      expect(requestsTo(wiki, 'POST', '/pages')).toHaveLength(0)
+      expect(wiki.requests.filter((entry) => entry.method === 'PATCH')).toHaveLength(1)
+      expect(
+        store.db
+          .prepare('SELECT COUNT(*) AS count FROM page_state WHERE path = ? AND locale = ?')
+          .get('/docs/onboarding', 'en') as { count: number }
+      ).toEqual({ count: 1 })
+    } finally {
+      store.close()
     }
   })
 })

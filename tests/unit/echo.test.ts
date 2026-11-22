@@ -1,7 +1,8 @@
 import { beforeEach, afterEach, describe, expect, it } from 'vitest'
 import { computeContentHash, REVISION_SCHEMA_VERSION, createRevisionEnvelope } from '../../src/domain/revisions/envelope.js'
-import { openStore, type Store } from '../../src/storage/store.js'
+import { openStore, type PageStateRow, type Store } from '../../src/storage/store.js'
 import {
+  clearEcho,
   echoSuppressedTotal,
   isEchoSuppressed,
   readEcho,
@@ -68,9 +69,29 @@ function appliedRevision(content: string) {
   return revision
 }
 
+function syncedState(lastAppliedRevId: string | null): PageStateRow {
+  return {
+    context_graph_id: 'docs',
+    global_page_id: pageId,
+    wiki_site_id: siteId,
+    wiki_page_id: wikiPageId,
+    path: '/docs/guide',
+    locale: 'en',
+    is_private_flag: 0,
+    accepted_head_ids_json: JSON.stringify(lastAppliedRevId === null ? [] : [lastAppliedRevId]),
+    last_applied_rev_id: lastAppliedRevId,
+    last_exported_rev_id: null,
+    wiki_version_id: null,
+    state: 'synced',
+    last_error: null,
+    updated_at: '2026-11-21T10:00:00.000Z'
+  }
+}
+
 describe('echo suppression', () => {
-  it('suppresses the content the bridge just applied', () => {
+  it('suppresses the content of the revision the bridge just applied', () => {
     const revision = appliedRevision('# applied\n')
+    const state = syncedState(revision.revisionId)
     recordEcho(store, siteId, wikiPageId, {
       contentHash: revision.contentHash,
       revisionId: revision.revisionId
@@ -79,41 +100,57 @@ describe('echo suppression', () => {
       contentHash: revision.contentHash,
       revisionId: revision.revisionId
     })
-    expect(isEchoSuppressed(store, undefined, siteId, wikiPageId, revision.contentHash)).toBe(true)
-    expect(isEchoSuppressed(store, undefined, siteId, wikiPageId, computeContentHash('# human\n'))).toBe(false)
+    expect(isEchoSuppressed(store, state, siteId, wikiPageId, revision.contentHash)).toBe(true)
+    expect(isEchoSuppressed(store, state, siteId, wikiPageId, computeContentHash('# human\n'))).toBe(false)
   })
 
-  it('survives a lost echo cursor via the newest applied revision', () => {
-    const revision = appliedRevision('# applied\n')
-    const state = {
-      context_graph_id: 'docs',
-      global_page_id: pageId,
-      wiki_site_id: siteId,
-      wiki_page_id: wikiPageId,
-      path: '/docs/guide',
-      locale: 'en',
-      is_private_flag: 0,
-      accepted_head_ids_json: JSON.stringify([revision.revisionId]),
-      last_applied_rev_id: revision.revisionId,
-      last_exported_rev_id: null,
-      wiki_version_id: null,
-      state: 'synced',
-      last_error: null,
-      updated_at: '2026-11-21T10:00:00.000Z'
-    }
-    expect(isEchoSuppressed(store, state, siteId, wikiPageId, revision.contentHash)).toBe(true)
-    expect(isEchoSuppressed(store, state, siteId, wikiPageId, computeContentHash('other'))).toBe(false)
-
-    // A different applied revision clears the stale hash.
+  it('ignores a stale echo entry that names a different applied revision', () => {
+    const older = appliedRevision('# older\n')
     const newer = appliedRevision('# newer\n')
+    recordEcho(store, siteId, wikiPageId, {
+      contentHash: older.contentHash,
+      revisionId: older.revisionId
+    })
     expect(
       isEchoSuppressed(
         store,
-        { ...state, last_applied_rev_id: newer.revisionId },
+        syncedState(newer.revisionId),
         siteId,
         wikiPageId,
-        revision.contentHash
+        older.contentHash
       )
+    ).toBe(false)
+  })
+
+  it('does not suppress once the echo entry is cleared', () => {
+    const revision = appliedRevision('# applied\n')
+    const state = syncedState(revision.revisionId)
+    recordEcho(store, siteId, wikiPageId, {
+      contentHash: revision.contentHash,
+      revisionId: revision.revisionId
+    })
+    clearEcho(store, siteId, wikiPageId)
+    expect(readEcho(store, siteId, wikiPageId)).toBeUndefined()
+    expect(isEchoSuppressed(store, state, siteId, wikiPageId, revision.contentHash)).toBe(false)
+  })
+
+  it('never suppresses a local revert to content that was applied before an edit', () => {
+    const revision = appliedRevision('# applied\n')
+    const state = syncedState(revision.revisionId)
+    recordEcho(store, siteId, wikiPageId, {
+      contentHash: revision.contentHash,
+      revisionId: revision.revisionId
+    })
+    // The edit is exported, which drops the echo entry.
+    clearEcho(store, siteId, wikiPageId)
+    // The user reverts to the old body: same hash as the applied revision, but a real edit.
+    expect(isEchoSuppressed(store, state, siteId, wikiPageId, revision.contentHash)).toBe(false)
+  })
+
+  it('does not suppress on a lost echo cursor alone', () => {
+    const revision = appliedRevision('# applied\n')
+    expect(
+      isEchoSuppressed(store, syncedState(revision.revisionId), siteId, wikiPageId, revision.contentHash)
     ).toBe(false)
   })
 

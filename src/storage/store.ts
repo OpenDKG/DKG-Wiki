@@ -153,6 +153,8 @@ export interface Store {
   findRevisionByKaName(kaName: string): RevisionRow | undefined
   hasKaName(kaName: string): boolean
   listRevisionsByPage(globalPageId: string): RevisionRow[]
+  /** Retained inbound revisions, so a retry does not depend on the SPARQL window. */
+  listProposedRevisions(): RevisionRow[]
   enqueueOutbox(row: OutboxRow): boolean
   getOutboxByKey(idempotencyKey: string): OutboxRow | undefined
   claimOutboxBatch(limit: number, now: string): OutboxRow[]
@@ -166,6 +168,7 @@ export interface Store {
   recordWebhookDelivery(row: WebhookDeliveryRow): boolean
   getCursor(id: string): string | undefined
   setCursor(id: string, value: string): void
+  deleteCursor(id: string): void
   writeAudit(entry: AuditEntry): void
 }
 
@@ -364,6 +367,15 @@ export function openStore(options: OpenStoreOptions): Store {
         .all(globalPageId) as RevisionRow[]
       return rows.map(inflateRevision)
     },
+    listProposedRevisions() {
+      const rows = db
+        .prepare(
+          `SELECT * FROM revisions WHERE acceptance = 'proposed'
+           ORDER BY received_at, revision_id`
+        )
+        .all() as RevisionRow[]
+      return rows.map(inflateRevision)
+    },
     enqueueOutbox(row) {
       const result = db
         .prepare(
@@ -503,6 +515,9 @@ export function openStore(options: OpenStoreOptions): Store {
         `INSERT INTO sync_cursor (id, value) VALUES (?, ?)
          ON CONFLICT(id) DO UPDATE SET value = excluded.value`
       ).run(id, value)
+    },
+    deleteCursor(id) {
+      db.prepare('DELETE FROM sync_cursor WHERE id = ?').run(id)
     },
     writeAudit(entry) {
       db.prepare(

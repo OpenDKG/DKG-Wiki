@@ -29,7 +29,13 @@ import {
 } from '../adapters/dkg/quads.js'
 import type { PageStateRow, Store } from '../storage/store.js'
 import { enqueueRevisionExport } from './outbox.js'
-import { isEchoSuppressed, recordEchoSuppressed } from './echo.js'
+import { clearEcho, isEchoSuppressed, recordEchoSuppressed } from './echo.js'
+import {
+  globalLockKey,
+  pathLockKey,
+  wikiLockKey,
+  withOrderedLocks
+} from './locks.js'
 
 export interface KnownPage {
   globalPageId: string
@@ -88,40 +94,58 @@ export interface CaptureOptions {
   locale?: string
 }
 
-const locks = new Map<string, Promise<void>>()
-
-/** One in-flight capture per page; the same helper guards webhook bursts. */
-export async function withPageLock<T>(key: string, fn: () => Promise<T>): Promise<T> {
-  const previous = locks.get(key) ?? Promise.resolve()
-  const run = previous.then(fn, fn)
-  const tail = run.then(
-    () => undefined,
-    () => undefined
-  )
-  locks.set(key, tail)
-  try {
-    return await run
-  } finally {
-    if (locks.get(key) === tail) locks.delete(key)
-  }
-}
+type CaptureOutcome =
+  | { kind: 'done'; result: CaptureResult }
+  | { kind: 'expand'; missing: string[] }
 
 export async function capturePage(
   context: CaptureContext,
   wikiPageId: string,
   options: CaptureOptions
 ): Promise<CaptureResult> {
-  // Canonical per-wiki-page lock: a new page has no global id yet, and two concurrent
-  // captures must not both mint one (or both read a stale mapping).
-  const lockKey = `${context.workspace.workspaceId}\u0000wiki:${wikiPageId}`
-  return withPageLock(lockKey, () => capturePageLocked(context, wikiPageId, options))
+  const held = initialLockKeys(context, wikiPageId, options)
+  // A page that gains a mapping while we wait needs its global and path locks too;
+  // the acquisition is released and retried as a sorted set, never nested.
+  for (let attempt = 0; attempt < 4; attempt += 1) {
+    const outcome = await withOrderedLocks(held, () =>
+      capturePageUnderLocks(context, wikiPageId, options, new Set(held))
+    )
+    if (outcome.kind === 'done') return outcome.result
+    held.push(...outcome.missing)
+  }
+  throw new Error(`capture lock set did not converge for wiki page ${wikiPageId}`)
 }
 
-async function capturePageLocked(
+function initialLockKeys(
   context: CaptureContext,
   wikiPageId: string,
   options: CaptureOptions
-): Promise<CaptureResult> {
+): string[] {
+  const siteId = context.workspace.wikijs.siteId
+  const keys = [wikiLockKey(siteId, wikiPageId)]
+  const existing = context.store.getPageStateByWikiPage(
+    context.workspace.contextGraphId,
+    siteId,
+    wikiPageId
+  )
+  if (existing) keys.push(...stateLockKeys(context, existing))
+  if (options.page) keys.push(pathLockKey(siteId, options.page.locale, options.page.path))
+  return keys
+}
+
+function stateLockKeys(context: CaptureContext, state: PageStateRow): string[] {
+  return [
+    globalLockKey(context.workspace.contextGraphId, state.global_page_id),
+    pathLockKey(context.workspace.wikijs.siteId, state.locale, state.path)
+  ]
+}
+
+async function capturePageUnderLocks(
+  context: CaptureContext,
+  wikiPageId: string,
+  options: CaptureOptions,
+  held: ReadonlySet<string>
+): Promise<CaptureOutcome> {
   let page = options.page
   if (!page) {
     try {
@@ -130,10 +154,22 @@ async function capturePageLocked(
         options.locale === undefined ? {} : { locale: options.locale }
       )
     } catch (error) {
-      if (error instanceof WikiJsError && error.status === 404) {
-        return handleMissingPage(context, wikiPageId, options.mode)
+      if (!(error instanceof WikiJsError && error.status === 404)) {
+        return { kind: 'done', result: { status: 'error', message: (error as Error).message } }
       }
-      return { status: 'error', message: (error as Error).message }
+      const existing = context.store.getPageStateByWikiPage(
+        context.workspace.contextGraphId,
+        context.workspace.wikijs.siteId,
+        wikiPageId
+      )
+      const missing = (existing === undefined ? [] : stateLockKeys(context, existing)).filter(
+        (key) => !held.has(key)
+      )
+      if (missing.length > 0) return { kind: 'expand', missing }
+      return {
+        kind: 'done',
+        result: await handleMissingPage(context, wikiPageId, options.mode, existing)
+      }
     }
   }
 
@@ -143,16 +179,17 @@ async function capturePageLocked(
     context.workspace.wikijs.siteId,
     page.id
   )
-  // Share the inbound applier's `(contextGraphId, globalPageId)` lock so a capture
-  // and an apply for the same page never overlap, while the wiki-id lock above
-  // still serialises the first export, which has no global id yet.
-  if (existing) {
-    const globalKey = `${context.workspace.contextGraphId}\u0000${existing.global_page_id}`
-    return withPageLock(globalKey, () =>
-      capturePageObject(context, page, existing, options.mode)
-    )
+  const needed = [
+    wikiLockKey(context.workspace.wikijs.siteId, page.id),
+    pathLockKey(context.workspace.wikijs.siteId, page.locale, page.path),
+    ...(existing === undefined ? [] : stateLockKeys(context, existing))
+  ]
+  const missing = needed.filter((key) => !held.has(key))
+  if (missing.length > 0) return { kind: 'expand', missing }
+  return {
+    kind: 'done',
+    result: await capturePageObject(context, page, existing, options.mode)
   }
-  return capturePageObject(context, page, existing, options.mode)
 }
 
 async function capturePageObject(
@@ -316,6 +353,9 @@ async function capturePageObject(
     return { status: 'skipped', reason: 'OUTBOX_FULL', path }
   }
 
+  // A genuinely new local body supersedes whatever the bridge last applied, so the
+  // old echo entry must not suppress a later revert.
+  clearEcho(store, workspace.wikijs.siteId, page.id)
   upsertMapping(context, page, path, globalPageId, existing, now)
   const queued = enqueueRevisionExport(store, {
     workspaceId: workspace.workspaceId,
@@ -334,13 +374,9 @@ async function capturePageObject(
 async function handleMissingPage(
   context: CaptureContext,
   wikiPageId: string,
-  mode: 'plan' | 'enqueue'
+  mode: 'plan' | 'enqueue',
+  existing: PageStateRow | undefined
 ): Promise<CaptureResult> {
-  const existing = context.store.getPageStateByWikiPage(
-    context.workspace.contextGraphId,
-    context.workspace.wikijs.siteId,
-    wikiPageId
-  )
   if (!existing) return { status: 'skipped', reason: 'MISSING_PAGE' }
   if (existing.state === 'tombstoned') return { status: 'skipped', reason: 'TOMBSTONED' }
 
@@ -351,7 +387,8 @@ async function handleMissingPage(
   if (mode === 'enqueue') context.store.setCursor(key, String(misses))
   if (misses < 2) return { status: 'skipped', reason: 'MISSING_PAGE' }
 
-  return captureTombstone(context, existing, mode)
+  // The caller already holds this page's global, path and wiki locks.
+  return captureTombstoneLocked(context, existing, mode)
 }
 
 /** `deleted: true` revision over the empty body (DATA_MODEL §1). */
@@ -360,8 +397,10 @@ export async function captureTombstone(
   state: PageStateRow,
   mode: 'plan' | 'enqueue'
 ): Promise<CaptureResult> {
-  const lockKey = `${context.workspace.contextGraphId}\u0000${state.global_page_id}`
-  return withPageLock(lockKey, () => captureTombstoneLocked(context, state, mode))
+  return withOrderedLocks(
+    [globalLockKey(context.workspace.contextGraphId, state.global_page_id)],
+    () => captureTombstoneLocked(context, state, mode)
+  )
 }
 
 async function captureTombstoneLocked(

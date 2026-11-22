@@ -134,8 +134,9 @@ export async function discoverInboundRevisions(options: {
     })
   }
 
-  return [...byRevision.values()].sort((left, right) =>
-    left.createdAt.localeCompare(right.createdAt)
+  // Stable sort: equal timestamps keep discovery order, which parents come before children.
+  return [...byRevision.values()].sort(
+    (left, right) => Date.parse(left.createdAt) - Date.parse(right.createdAt)
   )
 }
 
@@ -174,7 +175,7 @@ export interface SseSubscriberOptions {
   contextGraphId: string
   signal?: AbortSignal
   reconnectDelayMs?: (attempt: number) => number
-  sleep?: (ms: number) => Promise<void>
+  sleep?: (ms: number, signal?: AbortSignal) => Promise<void>
 }
 
 /**
@@ -184,7 +185,22 @@ export interface SseSubscriberOptions {
 export async function* inboundTriggers(
   options: SseSubscriberOptions
 ): AsyncGenerator<InboundTrigger> {
-  const sleep = options.sleep ?? ((ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms)))
+  const sleep =
+    options.sleep ??
+    ((ms: number, signal?: AbortSignal) =>
+      new Promise<void>((resolve) => {
+        if (signal?.aborted) {
+          resolve()
+          return
+        }
+        const timer = setTimeout(done, ms)
+        function done(): void {
+          clearTimeout(timer)
+          signal?.removeEventListener('abort', done)
+          resolve()
+        }
+        signal?.addEventListener('abort', done, { once: true })
+      }))
   const delay =
     options.reconnectDelayMs ??
     ((attempt: number) => Math.min(MAX_RECONNECT_MS, DEFAULT_RECONNECT_MS * 2 ** Math.max(0, attempt - 1)))
@@ -207,6 +223,6 @@ export async function* inboundTriggers(
       overlapMs: INBOUND_OVERLAP_MS,
       reason: 'reconnect'
     }
-    await sleep(delay(attempt))
+    await sleep(delay(attempt), options.signal)
   }
 }
