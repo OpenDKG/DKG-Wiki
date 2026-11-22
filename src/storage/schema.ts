@@ -1,5 +1,34 @@
 export const SCHEMA_VERSION = 3
 
+/** Only `proposed -> accepted|superseded` may update a revision in place. */
+export const REVISIONS_APPEND_ONLY_TRIGGER_SQL = `
+CREATE TRIGGER revisions_append_only
+BEFORE UPDATE ON revisions
+WHEN NOT (
+  OLD.acceptance = 'proposed'
+  AND NEW.acceptance IN ('accepted', 'superseded')
+  AND NEW.revision_id IS OLD.revision_id
+  AND NEW.global_page_id IS OLD.global_page_id
+  AND NEW.parents_json IS OLD.parents_json
+  AND NEW.author_identity IS OLD.author_identity
+  AND NEW.origin_workspace_id IS OLD.origin_workspace_id
+  AND NEW.schema_version IS OLD.schema_version
+  AND NEW.path IS OLD.path
+  AND NEW.locale IS OLD.locale
+  AND NEW.title IS OLD.title
+  AND NEW.operation IS OLD.operation
+  AND NEW.deleted IS OLD.deleted
+  AND NEW.content_hash IS OLD.content_hash
+  AND NEW.body IS OLD.body
+  AND NEW.chunk_hashes_json IS OLD.chunk_hashes_json
+  AND NEW.ka_name IS OLD.ka_name
+  AND NEW.received_at IS OLD.received_at
+)
+BEGIN
+  SELECT RAISE(ABORT, 'revisions are append-only');
+END;
+`
+
 /** Exact bridge-local schema from docs/architecture/DATA_MODEL.md §5. */
 export const SCHEMA_SQL = `
 CREATE TABLE schema_meta (version INTEGER NOT NULL);
@@ -128,35 +157,10 @@ CREATE TABLE audit_log (
   error_code TEXT
 );
 
-CREATE TRIGGER revisions_append_only
-BEFORE UPDATE ON revisions
-WHEN NOT (
-  OLD.acceptance = 'proposed'
-  AND NEW.acceptance IN ('accepted', 'superseded')
-  AND NEW.revision_id IS OLD.revision_id
-  AND NEW.global_page_id IS OLD.global_page_id
-  AND NEW.parents_json IS OLD.parents_json
-  AND NEW.author_identity IS OLD.author_identity
-  AND NEW.origin_workspace_id IS OLD.origin_workspace_id
-  AND NEW.schema_version IS OLD.schema_version
-  AND NEW.path IS OLD.path
-  AND NEW.locale IS OLD.locale
-  AND NEW.title IS OLD.title
-  AND NEW.operation IS OLD.operation
-  AND NEW.deleted IS OLD.deleted
-  AND NEW.content_hash IS OLD.content_hash
-  AND NEW.body IS OLD.body
-  AND NEW.chunk_hashes_json IS OLD.chunk_hashes_json
-  AND NEW.ka_name IS OLD.ka_name
-  AND NEW.received_at IS OLD.received_at
-)
-BEGIN
-  SELECT RAISE(ABORT, 'revisions are append-only');
-END;
-
 CREATE TRIGGER revisions_no_delete
 BEFORE DELETE ON revisions
 BEGIN
   SELECT RAISE(ABORT, 'revisions are append-only');
 END;
-`
+
+${REVISIONS_APPEND_ONLY_TRIGGER_SQL}`

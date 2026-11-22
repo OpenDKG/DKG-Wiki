@@ -23,14 +23,15 @@ afterEach(async () => {
 function context(
   dkg: FakeDkgServer,
   wikiUrl: string,
-  mode: 'shared' | 'federated' = 'shared'
+  mode: 'shared' | 'federated' = 'shared',
+  inboundMode: 'proposals-only' | 'federated-apply' = mode === 'federated'
+    ? 'federated-apply'
+    : 'proposals-only'
 ): InboundContext {
   const config = parseConfig({
     dataDir: ':memory:',
     mode,
-    ...(mode === 'federated'
-      ? { inbound: { mode: 'federated-apply', automaticPublishing: false } }
-      : {}),
+    inbound: { mode: inboundMode, automaticPublishing: false },
     workspaces: [
       {
         workspaceId,
@@ -144,5 +145,25 @@ describe('Mode A shared wiki', () => {
     )
     expect(inbound.store.getRevision(seed.revision.revisionId)?.acceptance).toBe('accepted')
     expect(inbound.store.getPageState('docs', pageId)?.wiki_page_id).toBeDefined()
+  })
+
+  it('retains without writing when federated mode keeps proposals-only', async () => {
+    const dkg = await startFakeDkg({ participants: { docs: [foreignAuthor] } })
+    const wiki = await startFakeWikijs({ siteId, pages: [], permissions: ['read:pages', 'pages'] })
+    servers.push(dkg, wiki)
+    const seed = seedRevision(dkg, { pageId, content: '# remote\n', operation: 'create' })
+    const inbound = context(dkg, wiki.url, 'federated', 'proposals-only')
+
+    const report = await scanInbound(inbound, { candidates: [candidate(seed)] })
+
+    expect(report.items[0]).toMatchObject({
+      revisionId: seed.revision.revisionId,
+      action: 'skipped',
+      code: 'SHARED_MODE_PROPOSAL_REQUIRED'
+    })
+    expect(report).toMatchObject({ applied: 0, retained: 1, skipped: 1 })
+    expect(writes(wiki)).toEqual([])
+    expect(inbound.store.getRevision(seed.revision.revisionId)?.acceptance).toBe('proposed')
+    expect(inbound.store.getPageState('docs', pageId)).toBeUndefined()
   })
 })

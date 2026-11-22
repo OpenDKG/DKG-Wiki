@@ -3,7 +3,12 @@ import { activeTipIds, mergeParentIds } from '../domain/revisions/dag.js'
 import type { Chunk } from '../canonical/chunker.js'
 import { pageKeyFor, revisionKaName, revisionShort } from '../adapters/dkg/quads.js'
 import { WikiJsClient, WikiJsError } from '../adapters/wikijs/client.js'
-import { normalizePath } from '../domain/workspaces/policy.js'
+import {
+  isFederatedApplyAllowed,
+  normalizePath,
+  type BridgeMode,
+  type InboundMode
+} from '../domain/workspaces/policy.js'
 import type { PageStateRow, RevisionRow, Store } from '../storage/store.js'
 import { enqueueRevisionExport } from './outbox.js'
 import { recordEcho, clearEcho } from './echo.js'
@@ -166,6 +171,9 @@ export interface BranchResolutionOptions {
   nodeIdentity: string
   chunkBudgetBytes: number
   render: (markdown: string) => string
+  /** Absent means Mode A: a merge writes to Wiki.js, which only Mode C may do. */
+  mode?: BridgeMode
+  inboundMode?: InboundMode
   now?: () => Date
 }
 
@@ -184,12 +192,27 @@ export interface MergeResolutionOptions {
   render: (markdown: string) => string
   /** Resolve to a tombstone: the wiki page is deleted and the merge exports `delete`. */
   deleted?: boolean
+  /** Absent means Mode A: a merge writes to Wiki.js, which only Mode C may do. */
+  mode?: BridgeMode
+  inboundMode?: InboundMode
   now?: () => Date
 }
 
 type LockedResolution =
   | { kind: 'done'; result: BranchResolution }
   | { kind: 'expand'; missing: string[] }
+
+/** A merge writes the resolved text to Wiki.js: refuse unless Mode C applies. */
+function assertFederatedMerge(
+  mode: BridgeMode | undefined,
+  inboundMode: InboundMode | undefined
+): void {
+  if (!isFederatedApplyAllowed(mode ?? 'shared', inboundMode ?? 'proposals-only')) {
+    throw new Error(
+      'MERGE_REQUIRES_FEDERATED_MODE: resolving a branch writes to Wiki.js, which only mode "federated" with inbound.mode "federated-apply" allows'
+    )
+  }
+}
 
 /**
  * Locally resolve a divergence: write the resolved text, queue one merge
@@ -199,6 +222,7 @@ type LockedResolution =
 export async function buildAndEnqueueMergeRevision(
   options: MergeResolutionOptions
 ): Promise<BranchResolution> {
+  assertFederatedMerge(options.mode, options.inboundMode)
   const { store } = options
   const state = store.getPageState(options.workspace.contextGraphId, options.pageId)
   const path = normalizePath(options.path)
@@ -402,6 +426,7 @@ async function readBackMatches(
 export async function acceptBranchResolution(
   options: BranchResolutionOptions
 ): Promise<BranchResolution> {
+  assertFederatedMerge(options.mode, options.inboundMode)
   const branch = options.store.getRevision(options.branchRevisionId)
   if (!branch) return { ok: false, code: 'BRANCH_MISSING' }
   const deleted = branch.deleted === 1
@@ -419,6 +444,8 @@ export async function acceptBranchResolution(
     chunkBudgetBytes: options.chunkBudgetBytes,
     render: options.render,
     deleted,
+    ...(options.mode === undefined ? {} : { mode: options.mode }),
+    ...(options.inboundMode === undefined ? {} : { inboundMode: options.inboundMode }),
     ...(options.now === undefined ? {} : { now: options.now })
   })
 }

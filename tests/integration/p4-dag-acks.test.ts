@@ -728,6 +728,8 @@ describe('P4 DAG and replica ACKs', () => {
       authorIdentity: 'did:dkg:agent:0xbridge',
       nodeIdentity: '12D3KooWBridge',
       chunkBudgetBytes: 48 * 1024,
+      mode: 'federated',
+      inboundMode: 'federated-apply',
       render: (markdown) => `<p>${markdown.trim()}</p>`,
       now: () => new Date(stamp(-1000))
     })
@@ -794,6 +796,8 @@ describe('P4 DAG and replica ACKs', () => {
       authorIdentity: 'did:dkg:agent:0xbridge',
       nodeIdentity: '12D3KooWBridge',
       chunkBudgetBytes: 48 * 1024,
+      mode: 'federated',
+      inboundMode: 'federated-apply',
       render: (markdown) => `<p>${markdown.trim()}</p>`,
       now: () => new Date(stamp(-1000))
     })
@@ -862,6 +866,8 @@ describe('P4 DAG and replica ACKs', () => {
       authorIdentity: 'did:dkg:agent:0xbridge',
       nodeIdentity: '12D3KooWBridge',
       chunkBudgetBytes: 48 * 1024,
+      mode: 'federated',
+      inboundMode: 'federated-apply',
       render: (markdown) => `<p>${markdown.trim()}</p>`,
       deleted: true,
       now: () => new Date(stamp(-1000))
@@ -940,6 +946,8 @@ describe('P4 DAG and replica ACKs', () => {
       authorIdentity: 'did:dkg:agent:0xbridge',
       nodeIdentity: '12D3KooWBridge',
       chunkBudgetBytes: 48 * 1024,
+      mode: 'federated',
+      inboundMode: 'federated-apply',
       render: (markdown) => `<p>${markdown.trim()}</p>`,
       now: () => new Date(stamp(-1000))
     })
@@ -1149,6 +1157,33 @@ describe('P4 DAG and replica ACKs', () => {
     // Only the revision that actually landed on a wiki page is acknowledged.
     expect(acks).toHaveLength(1)
     expect(acks[0]!.payload_json).toContain(healthy.revision.revisionId)
+    store.close()
+  })
+
+  it('refuses to resolve a branch outside federated apply mode', async () => {
+    const directory = temporaryDirectory()
+    const wiki = await startFakeWikijs({ siteId, pages: [fakePage('# base\n')] })
+    servers.push(wiki)
+    const store = storeAt(directory)
+    await expect(
+      buildAndEnqueueMergeRevision({
+        store,
+        wiki: new WikiJsClient({ baseUrl: wiki.url, siteId, token }),
+        workspace: { workspaceId, contextGraphId: 'docs', wikijs: { siteId } },
+        pageId: pageA,
+        content: '# resolved\n',
+        path: '/docs/onboarding',
+        locale: 'en',
+        title: 'Onboarding',
+        authorIdentity: 'did:dkg:agent:0xbridge',
+        nodeIdentity: '12D3KooWBridge',
+        chunkBudgetBytes: 48 * 1024,
+        render: (markdown) => `<p>${markdown.trim()}</p>`,
+        mode: 'federated',
+        inboundMode: 'proposals-only'
+      })
+    ).rejects.toThrow(/MERGE_REQUIRES_FEDERATED_MODE/)
+    expect(writes(wiki)).toBe(0)
     store.close()
   })
 })

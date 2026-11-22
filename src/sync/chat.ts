@@ -575,8 +575,13 @@ export async function pollChat(options: ChatPollOptions): Promise<ChatPollReport
       // never dropped silently.
       report.requests += 1
     }
-    report.handled += 1
-    options.store.markPeerMessageHandled(message.id)
+    // A recovery request or revision pointer is P5 work: counted and cursored, but
+    // left `handled = 0` so a later pass can still serve it.
+    const deferred = parsed.kind === 'recovery-request' || parsed.kind === 'revision-available'
+    if (!deferred) {
+      report.handled += 1
+      options.store.markPeerMessageHandled(message.id)
+    }
     cursorAt.set(sender, Math.max(cursorAt.get(sender) ?? 0, message.ts))
     newest = Math.max(newest, message.ts)
   }

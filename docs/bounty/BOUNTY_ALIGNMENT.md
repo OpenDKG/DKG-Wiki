@@ -12,15 +12,15 @@ them quickly. Confirm current terms with OriginTrail before submitting.
 
 | Criterion | Deliverable in this repo | Status |
 | --- | --- | --- |
-| Real integration with a production system | Wiki.js 3.x REST + webhooks + SSE on the DKG side, pinned and verified | Planned → P1/P3; interfaces documented now |
-| Uses DKG V10 Knowledge Assets properly | Explicit KA lifecycle: create, `wm/write`, `wm/finalize`, `swm/share`; no retired routes; content-addressed revision KAs | Designed (ADR-0004/0005); P2 implements |
+| Real integration with a production system | Wiki.js 3.x REST + webhooks + SSE on the DKG side, pinned and verified | Planned → Milestones A/B; interfaces documented now |
+| Uses DKG V10 Knowledge Assets properly | Explicit KA lifecycle: create, `wm/write`, `wm/finalize`, `swm/share`; no retired routes; content-addressed revision KAs | Designed (ADR-0004/0005); Milestone B implements |
 | Respects protocol limits | 60,000-byte literal ceiling; 48 KiB client budget; 256 KiB chat body; 24 h chat outbox; chunker implemented and tested | Implemented (`src/canonical/chunker.ts`) |
 | Encryption / privacy | SWM-only, private Context Graph, no unencrypted import, no bodies in chat by default, private-by-default namespaces, cross-graph moves blocked | Designed (ADR-0006), enforced by gates |
-| Recovery, not just a demo path | Local durable revisions, outbox state machine, recovery-job observation, post-TTL rehydration, late-joiner inventory, drill with kill points | Designed; P5 implements |
-| Concurrency handled honestly | Revision DAG, no last-writer-wins, divergent branches retained, explicit merge citing every tip | Designed (ADR-0005); P4 implements |
-| Agent-native access | Twelve §21 MCP tools with untrusted-data envelopes; `AGENTS.md` and `SKILL.md` | Designed; P6 implements |
+| Recovery, not just a demo path | Local durable revisions, outbox state machine, recovery-job observation, post-TTL rehydration, late-joiner inventory, drill with kill points | Designed; Mode C (Milestone G, deferred) |
+| Concurrency handled honestly | Revision DAG, no last-writer-wins, divergent branches retained, explicit merge citing every tip | Designed (ADR-0005); Mode C (Milestone G, deferred) |
+| Agent-native access | Native Wiki.js `/_mcp` reuse for wiki CRUD, plus focused bridge MCP tools with untrusted-data envelopes; `AGENTS.md` and `SKILL.md` | Designed (ADR-0012); Milestones B/C implement |
 | Tests | Unit, contract fixtures, integration with fake upstreams, hostile-inbound corpus, drill, three-node demo | Unit exists; rest per `docs/TEST_PLAN.md` |
-| Documentation | 4 research docs, 3 architecture, 3 protocols, 10 ADRs; confirmed facts separated from proposals | Complete at this commit |
+| Documentation | 4 research docs, 3 architecture, 3 protocols, 14 ADRs; confirmed facts separated from proposals | Complete at this commit |
 | Licence clarity | Apache-2.0, third-party notices, no copyleft | Complete |
 | Upstream-compatible upgrade path | External bridge; no fork; pinned compatibility matrix | Complete (design) |
 
@@ -71,6 +71,6 @@ them quickly. Confirm current terms with OriginTrail before submitting.
 
 ## 5. Milestones a reviewer can follow
 
-The 17 milestone issues mirror `ROADMAP.md` P0–P7. Each closes with test evidence
-named in `docs/TEST_PLAN.md` §10, so progress is checkable without reading the
-source.
+The 17 milestone issues mirror `ROADMAP.md` Milestones A–G. Each closes with test
+evidence named in `docs/TEST_PLAN.md` §10, so progress is checkable without reading
+the source.

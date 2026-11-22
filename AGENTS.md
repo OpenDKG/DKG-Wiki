@@ -60,6 +60,9 @@ surface; do not assume these tools exist.
 | `wiki_read_page` | Text plus `revisionId`, `contentHash`, `fidelity` | Proposed |
 | `wiki_get_page_history` | Revision chain, including approved proposals | Proposed |
 | `wiki_get_related_knowledge` | Linked pages, citations, notes | Proposed |
+| `wiki_propose_edit` | Submit a suggestion (`submission.id`); never applies | Proposed |
+| `wiki_get_pending_proposals` | Read proposal status; never approves | Proposed |
+| `wiki_create_draft` | Create a draft in a delegated prefix only | Proposed |
 | `wiki_add_source` | Bridge-owned note or citation | Proposed |
 | `wiki_request_recovery` | Ask peers for revisions this workspace lacks (Mode C) | Proposed |
 

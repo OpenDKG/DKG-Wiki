@@ -3,7 +3,7 @@ import { join } from 'node:path'
 import { deflateSync, inflateSync } from 'node:zlib'
 import Database from 'better-sqlite3'
 import type { RevisionOperation } from '../domain/revisions/envelope.js'
-import { SCHEMA_SQL, SCHEMA_VERSION } from './schema.js'
+import { REVISIONS_APPEND_ONLY_TRIGGER_SQL, SCHEMA_SQL, SCHEMA_VERSION } from './schema.js'
 
 export interface WorkspaceRow {
   workspace_id: string
@@ -310,7 +310,12 @@ function initialize(db: Database.Database): void {  const existing = db
   // restart; v2 rows were never applied with a stored operation, so 'update' is safe.
   if (row?.version === 2) {
     db.transaction(() => {
+      // The v2 trigger has no `operation` column to compare, so drop it, add the
+      // column, backfill tombstones, then recreate the stricter trigger.
+      db.exec('DROP TRIGGER IF EXISTS revisions_append_only')
       db.exec("ALTER TABLE revisions ADD COLUMN operation TEXT NOT NULL DEFAULT 'update'")
+      db.prepare("UPDATE revisions SET operation = 'delete' WHERE deleted = 1").run()
+      db.exec(REVISIONS_APPEND_ONLY_TRIGGER_SQL)
       db.prepare('UPDATE schema_meta SET version = ?').run(SCHEMA_VERSION)
     })()
     return

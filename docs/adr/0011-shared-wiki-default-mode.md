@@ -57,8 +57,9 @@ upstream evidence are the hard parts. Two teams may genuinely want them later.
 - **Modes are honest.** A user can see which guarantees are active. A federated user
   gets the DAG; a shared user is never shown a `proposed` branch they cannot act on.
 - **No data loss in the transition.** Existing federation workspaces keep their
-  revision store; the migration adds a mode column and defaults new workspaces to
-  shared.
+  revision store. `mode` is a root configuration field, not a database column, and
+  it defaults to `shared`; the v2 → v3 SQLite migration only added
+  `revisions.operation`.
 
 ## Consequences
 

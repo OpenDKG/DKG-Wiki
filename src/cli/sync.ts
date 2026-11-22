@@ -470,6 +470,7 @@ function inboundContext(
     workspace,
     policies,
     mode: config.mode,
+    inboundMode: config.inbound.mode,
     wiki: context.wiki,
     store: context.store,
     dkg: new DkgClient({ baseUrl: workspace.dkg.baseUrl, token: workspace.dkg.token })

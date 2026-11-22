@@ -6,8 +6,9 @@ export type BridgeMode = (typeof BRIDGE_MODES)[number]
 export const INBOUND_MODES = ['proposals-only', 'federated-apply'] as const
 export type InboundMode = (typeof INBOUND_MODES)[number]
 
-export function isFederatedApplyAllowed(mode: BridgeMode): boolean {
-  return mode === 'federated'
+/** Direct Wiki.js writes need both the federated deployment and its apply policy. */
+export function isFederatedApplyAllowed(mode: BridgeMode, inboundMode: InboundMode): boolean {
+  return mode === 'federated' && inboundMode === 'federated-apply'
 }
 
 export interface WorkspacePolicy {

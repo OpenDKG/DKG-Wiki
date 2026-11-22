@@ -23,6 +23,7 @@ import {
   matchPagePath,
   normalizePath,
   type BridgeMode,
+  type InboundMode,
   type WorkspacePolicy
 } from '../domain/workspaces/policy.js'
 import type { PageStateRow, RevisionRow, Store } from '../storage/store.js'
@@ -83,6 +84,8 @@ export interface InboundContext {
   store: Store
   /** Overrides `config.mode`; Mode A `shared` by default (ADR-0011). */
   mode?: BridgeMode
+  /** Overrides `config.inbound.mode`; `proposals-only` never writes to Wiki.js. */
+  inboundMode?: InboundMode
   now?: () => Date
   memberCacheTtlMs?: number
 }
@@ -518,6 +521,14 @@ export interface InboundScanOptions {
   candidates?: InboundCandidate[]
 }
 
+/** Both switches must agree before a verified revision is written to Wiki.js. */
+function canApplyInbound(context: InboundContext): boolean {
+  return isFederatedApplyAllowed(
+    context.mode ?? context.config.mode,
+    context.inboundMode ?? context.config.inbound.mode
+  )
+}
+
 /** Codes worth holding the inbound cursor for: the revision can still be applied later. */
 const RETRYABLE_CODES = new Set([
   'FETCH_FAILED',
@@ -538,9 +549,7 @@ export async function scanInbound(
 ): Promise<InboundScanReport> {
   const dryRun = options.dryRun === true
   // Dry-run reports the same retention outcome the live path would produce.
-  const retainOnly = isFederatedApplyAllowed(context.mode ?? context.config.mode)
-    ? {}
-    : { code: 'SHARED_MODE_PROPOSAL_REQUIRED' }
+  const retainOnly = canApplyInbound(context) ? {} : { code: 'SHARED_MODE_PROPOSAL_REQUIRED' }
   const discovered =
     options.candidates ??
     (await discoverInboundRevisions({
@@ -741,7 +750,7 @@ export async function applyRetainedRevision(
 ): Promise<InboundItem> {
   const { envelope } = verified
   const siteId = context.workspace.wikijs.siteId
-  if (!isFederatedApplyAllowed(context.mode ?? context.config.mode)) {
+  if (!canApplyInbound(context)) {
     // Mode A/B: Wiki.js is authoritative. A verified remote revision is retained for
     // review and proposal routing; it is never written to a wiki page (ADR-0011).
     return {

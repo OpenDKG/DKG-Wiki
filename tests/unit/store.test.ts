@@ -346,12 +346,48 @@ describe('sqlite store', () => {
         received_at TEXT NOT NULL,
         applied_at TEXT
       );
+      CREATE TRIGGER revisions_append_only
+      BEFORE UPDATE ON revisions
+      WHEN NOT (
+        OLD.acceptance = 'proposed'
+        AND NEW.acceptance IN ('accepted', 'superseded')
+        AND NEW.revision_id IS OLD.revision_id
+        AND NEW.global_page_id IS OLD.global_page_id
+        AND NEW.parents_json IS OLD.parents_json
+        AND NEW.author_identity IS OLD.author_identity
+        AND NEW.origin_workspace_id IS OLD.origin_workspace_id
+        AND NEW.schema_version IS OLD.schema_version
+        AND NEW.path IS OLD.path
+        AND NEW.locale IS OLD.locale
+        AND NEW.title IS OLD.title
+        AND NEW.deleted IS OLD.deleted
+        AND NEW.content_hash IS OLD.content_hash
+        AND NEW.body IS OLD.body
+        AND NEW.chunk_hashes_json IS OLD.chunk_hashes_json
+        AND NEW.ka_name IS OLD.ka_name
+        AND NEW.received_at IS OLD.received_at
+      )
+      BEGIN
+        SELECT RAISE(ABORT, 'revisions are append-only');
+      END;
+      CREATE TRIGGER revisions_no_delete
+      BEFORE DELETE ON revisions
+      BEGIN
+        SELECT RAISE(ABORT, 'revisions are append-only');
+      END;
       INSERT INTO revisions VALUES (
         'sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa',
         'urn:uuid:11111111-1111-4111-8111-111111111111', '[]', 'did:dkg:agent:0xabc',
         'urn:uuid:33333333-3333-4333-8333-333333333333', 2, '/docs/guide', 'en', 'Guide',
         0, 'sha256:cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc',
         NULL, '[]', NULL, 'proposed', '2026-11-21T10:01:00.000Z', NULL
+      );
+      INSERT INTO revisions VALUES (
+        'sha256:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb',
+        'urn:uuid:22222222-2222-4222-8222-222222222222', '[]', 'did:dkg:agent:0xabc',
+        'urn:uuid:33333333-3333-4333-8333-333333333333', 2, '/docs/gone', 'en', 'Gone',
+        1, 'sha256:dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd',
+        NULL, '[]', NULL, 'proposed', '2026-11-21T10:02:00.000Z', NULL
       );
     `)
     db.close()
@@ -361,7 +397,16 @@ describe('sqlite store', () => {
       'sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa'
     )
     expect(migrated?.operation).toBe('update')
+    expect(
+      store.getRevision('sha256:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb')
+        ?.operation
+    ).toBe('delete')
     expect(store.db.prepare('SELECT version FROM schema_meta').get()).toEqual({ version: 3 })
+    expect(() =>
+      store.db
+        .prepare("UPDATE revisions SET operation = 'create' WHERE revision_id = ?")
+        .run(migrated!.revision_id)
+    ).toThrow('revisions are append-only')
     store.close()
   })
 

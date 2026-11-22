@@ -120,7 +120,10 @@ export const configSchema = z
     const siteGraphs = new Set<string>()
     const prefixes = new Set<string>()
 
-    if (!isFederatedApplyAllowed(config.mode) && config.inbound.mode === 'federated-apply') {
+    if (
+      config.inbound.mode === 'federated-apply' &&
+      !isFederatedApplyAllowed(config.mode, config.inbound.mode)
+    ) {
       ctx.addIssue({
         code: 'custom',
         path: ['inbound', 'mode'],

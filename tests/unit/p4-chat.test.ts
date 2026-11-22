@@ -1,4 +1,5 @@
 import { describe, expect, it } from 'vitest'
+import { DkgClient } from '../../src/adapters/dkg/client.js'
 import { canonicalJson } from '../../src/canonical/jcs.js'
 import { sha256Hex } from '../../src/canonical/chunker.js'
 import { openStore } from '../../src/storage/store.js'
@@ -6,10 +7,12 @@ import {
   CHAT_BODY_LIMIT_BYTES,
   buildInventoryMessages,
   inventoryDigest,
+  pollChat,
   queueRecoveryRequest,
   queueReplicaAck,
   verifyInventoryDigest
 } from '../../src/sync/chat.js'
+import { startFakeDkg } from '../helpers/fake-dkg.js'
 
 const workspaceId = 'urn:uuid:55555555-5555-4555-8555-555555555555'
 
@@ -169,5 +172,67 @@ describe('P4 chat coordination', () => {
       { kind: 'recovery', count: 1 }
     ])
     store.close()
+  })
+
+  it('leaves revision pointers and recovery requests unhandled for P5', async () => {
+    const peerId = '0xpeer'
+    const dkg = await startFakeDkg({ participants: { docs: [peerId] } })
+    const store = openStore({ dataDir: ':memory:' })
+    try {
+      const ts = 1763720000000
+      dkg.state.messages.push(
+        {
+          id: 'msg-available',
+          peerId,
+          direction: 'in',
+          ts,
+          text: JSON.stringify({
+            kind: 'revision-available',
+            contextGraphId: 'docs',
+            workspaceId: 'urn:uuid:66666666-6666-4666-8666-666666666666',
+            pageId: 'urn:uuid:77777777-7777-4777-8777-777777777777',
+            revisionId: 'sha256:' + 'a'.repeat(64),
+            kaName: 'wj-rev-a'
+          })
+        },
+        {
+          id: 'msg-recovery',
+          peerId,
+          direction: 'in',
+          ts: ts + 1000,
+          text: JSON.stringify({
+            kind: 'recovery-request',
+            contextGraphId: 'docs',
+            workspaceId: 'urn:uuid:66666666-6666-4666-8666-666666666666',
+            want: [
+              {
+                pageId: 'urn:uuid:77777777-7777-4777-8777-777777777777',
+                revisionIds: ['sha256:' + 'b'.repeat(64)]
+              }
+            ]
+          })
+        }
+      )
+      const report = await pollChat({
+        store,
+        dkg: new DkgClient({ baseUrl: dkg.url, token: 'dkg-token' }),
+        workspace: { workspaceId, contextGraphId: 'docs' },
+        peers: [peerId]
+      })
+
+      expect(report).toMatchObject({ received: 2, handled: 0, available: 1, requests: 1 })
+      expect(
+        store.db
+          .prepare('SELECT message_id, handled FROM peer_message ORDER BY message_id')
+          .all()
+      ).toEqual([
+        { message_id: 'msg-available', handled: 0 },
+        { message_id: 'msg-recovery', handled: 0 }
+      ])
+      expect(store.getCursor('chat:since')).toBe(String(ts + 1000))
+    } finally {
+      store.close()
+      await dkg.close()
+    }
   })
 })
