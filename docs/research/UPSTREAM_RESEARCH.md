@@ -26,6 +26,9 @@ Pinned: tag `3.5.0` → commit `860f83ac861fc14db3778e404dd6eafefeb4c502`
 | Webhook delivery offers **no HMAC/signature**, only an optional static `authHeader` | `Hooks` interface (`authHeader`) and `postJson` call in the same file |
 | Delivery failures are retried by the scheduler; delivery runs in a worker thread with a 15 s timeout | `backend/tasks/workers/dispatch-webhook.ts`, `DELIVERY_TIMEOUT` |
 | Edit suggestions / approval workflow exists as API surface | `backend/api/approvals.ts`: `/sites/:siteId/approvals/submissions`, `.../suggestions/self` |
+| Page **create** is `POST /_api/sites/:siteId/pages`; page **update** is `PATCH /_api/sites/:siteId/pages/:pageId` | `backend/api/pages.ts`: `app.post('/sites/:siteId/pages')` (Create page) and `app.patch('/sites/:siteId/pages/:pageId')` (Update a page). The API doc block calls update "any subset of the fields" |
+| A page locked against edits refuses saves with **HTTP 423** and code `pageEditLocked` | `backend/models/pages.ts:2491-2493` (`assertEditable`); lock state is `isEditLocked`, set only through `PUT .../pages/:pageId/edit-lock` with `manage:pages` |
+| `isPrivate` / `privateNS` are not fields of the 3.5.0 page API or page model | `backend/api/pages.ts` and `backend/models/pages.ts` contain no `isPrivate`; privacy is expressed by page rules/group ACLs, and drafts by `publishState: 'draft'` |
 | An MCP server ships in 3.x | `backend/api/mcp.ts`, `backend/mcp/**`, `/_mcp` prefix |
 | Admin can enable/disable the API and MCP separately | `WIKI.config.api.isEnabled`, `models/mcp.isEnabled()` used by `personalTokens.ts` |
 | Recycle bin / restore is API-visible | `/sites/:siteId/pages/deleted`, `.../pages/:pageId/restore` |
@@ -34,6 +37,15 @@ Pinned: tag `3.5.0` → commit `860f83ac861fc14db3778e404dd6eafefeb4c502`
 
 - The site id is a required first-class parameter everywhere. The bridge config
   therefore requires `WIKIJS_SITE_ID`.
+- Inbound application must use `PATCH` for updates and `POST` for creation. A
+  `423` is a **policy answer, not an error to retry blindly**: the bridge stops
+  applying that page, records `blocked_locked`, and reports it. It never clears an
+  edit lock to force a write (that needs `manage:pages`, which the bridge refuses).
+- The specification names an `isPrivate` page flag. At `3.5.0` **no such field
+  exists** in the page API or model. "Private by default" is therefore implemented
+  as an explicit allowlist of namespaces plus the page-rule ACL the bridge's token
+  can see, and the PoC must settle which per-page signal an operator can rely on.
+  Treating an unknown page as private is the safe default.
 - Webhooks cannot be authenticated cryptographically at `3.5.0`. They are treated
   as change hints only (ADR-0007), which removes the need to trust them.
 - 3.x ships its own MCP server. The bridge's MCP server is complementary: it
@@ -70,6 +82,11 @@ Licence: Apache-2.0. Backward-compatible floor claimed: `>=10.0.23`.
 | Private Context Graph shares are encrypted to the graph's current members; membership is read from chain + local metadata before admission | same doc (`PROMOTE_RETRYABLE_FAILURE` section) |
 | Finalize/seal is idempotent per version; a newer confirmed version rejects a stale publish intent with `409 PUBLISH_INTENT_STALE` | same doc |
 | Agent-to-agent chat: `POST /api/chat` with `{ to, text, contextGraphId? }` (aliases `peerId`/`message`), 30 s timeout, returns `messageId`; inbox read via `GET /api/messages` with `peer`, `since`, `sinceId`, `direction`, `order` | `packages/cli/src/daemon/routes/agent-chat.ts` |
+| Chat payloads are **end-to-end encrypted and signed**: XChaCha20-Poly1305 with a 24-byte nonce over an X25519 shared secret, plus an Ed25519 signature over `(conversationId, sequence, ciphertext)` | `packages/agent/src/messaging.ts:230-292` (`sendChat`), `packages/agent/src/encryption.ts:163-180` |
+| Chat and other small API payloads are capped at **256 KiB** per HTTP body | `packages/cli/src/daemon/http-utils.ts` (`SMALL_BODY_BYTES = 256 * 1024`); response cache is the same ceiling (`packages/core/src/messenger-types.ts`) |
+| The Universal Messenger outbox is durable in SQLite and drops undelivered messages after **24 h** by default | `packages/core/src/protocol-outbox.ts:88-89` (`DEFAULT_PROTOCOL_OUTBOX_MAX_AGE_MS`) |
+| An SSE stream is served at `GET /api/events` (`text/event-stream`): `connected`, `memory_graph_changed` (`{contextGraphId, layers, operation, source?, counts?, timestamp}`), `join_request`, `join_approved`, `join_rejected`, `project_synced`, `notification`, `: heartbeat` every 30 s | `packages/cli/src/daemon/lifecycle.ts` (`GET /api/events`), `packages/cli/skills/dkg-node/SKILL.md:767` at the pinned commit |
+| SWM is **TTL-bounded**; retention is node policy, not a protocol constant | `packages/cli/skills/dkg-node/SKILL.md:80`. A 30-day window is the tested deployment value, not something a client may assume |
 | Agent endpoints include `/api/agent/register`, `/api/agent/identity`, `/api/agents`, `/api/peer-info`, `/api/agent/:address/encryption-keys` | same file |
 | Graph/skill surface: `/api/skills`, `/api/invoke-skill` | same file |
 
@@ -84,15 +101,22 @@ Licence: Apache-2.0. Backward-compatible floor claimed: `>=10.0.23`.
 
 ### UNVERIFIED at the pinned commit
 
-- **Chat payload confidentiality.** `/api/chat` exists and is ACL-checked
-  (`packages/cli/src/daemon/chat-acl.ts`), but encryption of stored chat turns is
-  not established by the files read. The design therefore forbids Markdown bodies
-  in chat messages and carries pointers/hashes only. Confirm in P3 before relying
-  on chat for anything sensitive.
 - **HTTP authentication mode** of the daemon (`token` vs node-local policies) is
   deployment-dependent; the bridge assumes loopback-only access.
 - The 3 MiB per-Knowledge-Asset envelope cap in the design is a **project budget**,
   not an upstream constant that was located. It is enforced client-side.
+- The exact SWM retention window for a given deployment (the specification uses 30
+  days) is node configuration. Read it from the node before relying on it, and never
+  assume a revision is still fetchable from SWM after the window.
+- Whether a re-shared (rehydrated) KA keeps the original author attribution in the
+  node's own metadata is unverified. The bridge preserves `authorIdentity`,
+  `revisionId` and `parentRevisionIds` inside the revision content, which is what
+  readers verify; node-level authorship is not relied on.
+
+Previously listed here as unverified: chat payload confidentiality. That is now
+**confirmed** (XChaCha20-Poly1305 + Ed25519, above). The design still keeps page
+bodies out of chat by default, because encryption protects the wire and the two
+peers, not the peers' storage or their logs (ADR-0006).
 
 ## 3. DKG integrations registry
 

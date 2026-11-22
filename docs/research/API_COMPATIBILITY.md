@@ -25,6 +25,8 @@ non-administrator service account.
 
 ### Endpoints used by the bridge
 
+`C` = confirmed at the pinned commit; `U` = must be confirmed before code relies on it.
+
 | Purpose | Endpoint | Status |
 | --- | --- | --- |
 | Read one page | `GET /_api/sites/:siteId/pages/:pageIdOrHash` | C (path); U (response fields) |
@@ -36,15 +38,18 @@ non-administrator service account.
 | Restore | `POST /_api/sites/:siteId/pages/:pageId/restore` | C (path) |
 | Edit suggestion | `POST /_api/sites/:siteId/pages/:pageId/suggestions/self` | C (path at 3.5.0); U at 3.2.x |
 | Submission status | `GET /_api/sites/:siteId/approvals/submissions/:submissionId` | C |
-| Create page | `POST /_api/sites/:siteId/pages` | C (path) |
-| Update page | `POST /_api/sites/:siteId/pages/:pageId` | C (path) |
+| Create page | `POST /_api/sites/:siteId/pages` | C (path, body: source + render) |
+| Update page | `PATCH /_api/sites/:siteId/pages/:pageId` | C (`app.patch`, body is any subset of `PageInput`) |
+| Lock/unlock page edits | `PUT /_api/sites/:siteId/pages/:pageId/edit-lock` | C; needs `manage:pages` — **not** granted to the bridge |
+| Locked-page save | any save on a page with `isEditLocked` | C: HTTP `423`, code `pageEditLocked` (`backend/models/pages.ts:2491-2493`) |
 
 Version floor implications:
 
 - `3.2.0`–`3.4.x`: site scoping is present in 3.x from the start, but the
-  approvals routes and their exact fields must be verified before the write-back
-  phase claims support. If they differ, write-back is gated to `>=3.5.0` and the
-  read path keeps `>=3.2.0`.
+  approvals routes, the `PATCH` update verb and the `423 pageEditLocked`
+  behaviour must be re-verified at those tags before the inbound-apply and
+  write-back phases claim support. If they differ, those phases are gated to
+  `>=3.5.0` and the read path keeps `>=3.2.0`.
 - 2.x is incompatible: different tree, REST under a different surface, GraphQL
   instead of REST for most operations, no PAT-sites model. Not supported.
 
@@ -93,18 +98,44 @@ re-reads the page, so ordering, replay, and body tampering cannot corrupt state
   `KA_PROMOTE_RECOVERY_REQUIRED`; async jobs: `dkg ka share-job <id>`.
 - Stale publish intent: `409 PUBLISH_INTENT_STALE`.
 
+### Memory layers and retention
+
+- SWM is TTL-bounded and replicated by gossip; retention is node policy. The
+  tested deployment uses 30 days. A client that needs a revision to survive longer
+  must keep its own copy — this bridge keeps every revision in local SQLite
+  (`docs/architecture/DATA_MODEL.md` §5).
+- `GET /api/events` is a **hint** stream: it names the Context Graph and the layer
+  that changed, not the Knowledge Asset. Discovery of which revision changed is a
+  SPARQL read plus hash verification (`docs/protocols/SYNC_PROTOCOL.md` §4).
+- Correction to this document's earlier draft: page update is `PATCH`, not `POST`.
+  `POST /_api/sites/:siteId/pages` creates a page and would answer `409`/duplicate
+  semantics on an existing path.
+
 ### Agent surface
 
 | Purpose | Endpoint | Status |
 | --- | --- | --- |
-| Send chat | `POST /api/chat` `{ to, text, contextGraphId? }` | C; encryption of stored turns U |
+| Send chat | `POST /api/chat` `{ to, text, contextGraphId? }` | C; payload E2E encrypted (XChaCha20-Poly1305) and Ed25519-signed |
 | Read messages | `GET /api/messages?peer=&since=&sinceId=&direction=&order=` | C |
+| Event stream | `GET /api/events` (`text/event-stream`) | C; `memory_graph_changed`, `project_synced`, `notification`, 30 s heartbeat |
 | Identity | `GET /api/agent/identity` | C |
 | Peers | `GET /api/agents` | C |
 | Memory turn (WM only) | `POST /api/memory/turn` | C |
 | Memory search | `POST /api/memory/search` | C |
 
-Bridge use: pointers, acknowledgements, and recovery notices only. No page bodies.
+Limits that shape the protocol (confirmed):
+
+- a chat request body is capped at **256 KiB** (`SMALL_BODY_BYTES`), so any
+  body-carrying fallback must chunk well below that;
+- the durable outbox retries for **24 h** before dropping a message, so a queued
+  chat is not a guaranteed delivery channel;
+- chat is a signed peer-to-peer channel, **not** a broadcast: replica
+  acknowledgements and inventory manifests may be sent body-free by default, and
+  body fragments only in the operator-gated recovery fallback.
+
+Bridge use: pointers, hashes, acknowledgements, inventories and recovery notices.
+Page bodies travel in SWM Knowledge Assets; the chat fallback is encrypted but is
+opt-in, chunked, and audited (ADR-0006).
 
 ### Version floor `>=10.0.23`
 

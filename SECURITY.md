@@ -17,17 +17,21 @@ boundaries, and mitigations. Summary of what this project treats as non-negotiab
 
 1. **Wiki content confidentiality.** Page bodies are written only into SWM
    Knowledge Assets sealed to Context Graph members, or kept local. Never into
-   `wm/import-file`, a public graph, or a chat message.
-2. **No implicit trust in webhooks.** Wiki.js `3.5.0` webhooks are unauthenticated
-   apart from a static `Authorization` header and carry no signature; a delivery is
-   a hint to re-read the page over authenticated REST.
-3. **Least-privilege tokens.** `pages:read` for the bridge; `pages` + `approvals`
-   for write-back on a dedicated service account. Administrator tokens are refused
+   `wm/import-file` or a public graph. Chat is body-free by default; the encrypted,
+   operator-gated recovery fallback (ADR-0006) is the single documented exception.
+2. **No implicit trust in webhooks or events.** Wiki.js `3.5.0` webhooks are
+   unauthenticated apart from a static `Authorization` header; DKG SSE events name a
+   graph, not a revision. Both are hints: the page is re-read over authenticated
+   REST and every revision is re-verified by `revisionId` and `contentHash`.
+3. **Least-privilege tokens.** `pages:read` for reading, `pages` for inbound apply,
+   `pages` + `approvals` for proposals and drafts, on a dedicated service account.
+   Administrator tokens and `manage:pages` (which can clear edit locks) are refused
    by configuration validation.
 4. **Local-only DKG access by default.** Non-loopback `dkg.baseUrl` is rejected
    unless `DKG_ALLOW_REMOTE=1`.
-5. **Integrity is checked, not assumed.** Every envelope and chunk carries
-   SHA-256; readers verify before quoting. Mismatch is reported as partial.
+5. **Integrity is checked, not assumed.** Every revision, envelope and chunk carries
+   SHA-256; readers verify before quoting. Mismatch is reported as partial, and an
+   unverified revision is never applied.
 
 ## Secrets
 

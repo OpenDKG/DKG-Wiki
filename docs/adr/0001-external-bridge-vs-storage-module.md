@@ -43,11 +43,12 @@ Positive:
 
 Negative:
 
-- Content in the graph lags the wiki by at most one sync cycle (seconds to minutes).
+- Propagation between installations lags a local edit by at most one sync cycle
+  (seconds to minutes).
 - A second process to run and monitor.
-- Wiki pages cannot be *served from* DKG; the graph is a replica and memory, not the
-  rendering source. This is accepted: the value is durable agent memory, not CDN
-  fallback.
+- Wiki pages cannot be *served from* DKG; the graph is a replication and memory
+  layer, not the rendering source. This is accepted: the value is durable shared
+  memory, not CDN fallback.
 
 ## Alternatives considered
 

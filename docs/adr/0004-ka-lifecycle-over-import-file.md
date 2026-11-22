@@ -27,6 +27,12 @@ POST /api/knowledge-assets/:name/swm/share
 
 Never `wm/import-file` for page bodies; never `vm/publish` in MVP (ADR-0006).
 
+The same lifecycle is used in both directions and for recovery: the inbound side
+reads a revision KA by name/`swm` and verifies its content; a peer that rehydrates
+an expired revision re-creates the KA under the same name and shares it again.
+There is no second ingress path, so the determinism and privacy arguments below
+hold for everything the graph ever holds.
+
 ## Rationale
 
 - **Determinism.** We choose the exact triples, chunk boundaries, and hashes.
@@ -46,6 +52,8 @@ Never `wm/import-file` for page bodies; never `vm/publish` in MVP (ADR-0006).
 - We own the RDF mapping and must keep it stable (ADR-0005).
 - Failures surface as lifecycle errors with recovery jobs we must observe
   (`docs/protocols/RECOVERY_PROTOCOL.md`).
+- A duplicate export (same content-addressed name) is a no-op or an owner conflict
+  on an identical revision, not a second copy.
 
 ## Alternatives
 

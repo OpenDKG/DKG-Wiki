@@ -1,146 +1,325 @@
 # Sync protocol
 
-One direction is authoritative: **Wiki.js is the source of truth for page content**.
-The graph is a durable, queryable replica. Agent contributions re-enter Wiki.js
-through the proposal path and become authoritative only after human approval.
+Replication is **bidirectional and revision-based**: any number of independent
+Wiki.js 3.x installations exchange immutable revisions through one DKG Context
+Graph.
+
+```
+Wiki.js A  ⇄  bridge A  ⇄  DKG Context Graph (SWM)  ⇄  bridge B  ⇄  Wiki.js B
+                                                       ⇄  bridge C  ⇄  Wiki.js C
+```
+
+There is no authoritative site and no "one direction wins". What replaces
+authority is a revision DAG plus a per-workspace acceptance set
+(`docs/architecture/DATA_MODEL.md` §1, §4). Real-time character-level CRDT
+co-editing remains out of scope for the MVP; whole-page Markdown revisions with an
+explicit merge step are what Wiki.js can actually store.
+
+Confirmed upstream behaviours this protocol is built on (pinned refs in
+`docs/research/UPSTREAM_RESEARCH.md`): Wiki.js update is `PATCH`, locked pages
+answer `423`; DKG exposes `GET /api/events` with `memory_graph_changed` and
+`project_synced`; SWM is TTL-bounded; chat payloads are E2E encrypted but capped at
+256 KiB with a 24 h outbox.
 
 ## 1. Triggers
 
-| Trigger | Meaning | Action |
-| --- | --- | --- |
-| Webhook `page:create`/`page:edit`/`page:rename` | Something changed | Enqueue `(siteId, pageId)` |
-| Webhook `page:delete` | Page deleted | Enqueue tombstone capture |
-| Poll timer (default 5 min) | Backstop for missed deliveries | Ask for pages changed since cursor |
-| Manual `POST /sync` | Operator repair | Enqueue a full or page-scoped pass |
-| Startup | Process restarted | Drain outbox, then poll |
+| Side | Trigger | Meaning | Action |
+| --- | --- | --- | --- |
+| Local | Webhook `page:create/ edit/ rename/ delete` | Something changed | Enqueue `(siteId, pageId)` capture |
+| Local | Poll timer (default 5 min) | Backstop | Read pages changed since cursor |
+| Local | Startup | Restart | Drain outbox, then poll both sides |
+| Remote | SSE `memory_graph_changed` (SWM) | The graph changed | Enqueue an **inbound scan** for that Context Graph |
+| Remote | SSE `project_synced` | A peer synchronised a project | Enqueue an inbound scan with a wider overlap |
+| Remote | Inbound poll timer (default 5 min) | Backstop for a dropped SSE | SPARQL scan since cursor |
+| Remote | `recovery-request` over chat | A peer lacks revisions | Serve the request from `revisions` |
+| Manual | `POST /sync` | Operator repair | Full outbound + inbound pass |
 
-Webhooks are hints, never content: the delivery body is discarded and the page is
-re-read (ADR-0007). Duplicate triggers for the same page collapse into one queued
-item.
+Local webhooks and remote SSE events are both **hints, never content**: the wiki
+page is re-read over authenticated REST, and a revision is re-read from SWM and
+hash-verified. Neither hint names what actually changed in a trustworthy way: a
+webhook body is unsigned, and an SSE event names the Context Graph and layer, not
+the Knowledge Asset.
 
-## 2. Per-page algorithm
+## 2. Outbound: Wiki.js → DKG
 
 ```
-capture(siteId, pageId):
-  page   := GET /_api/sites/{siteId}/pages/{pageId}          # authoritative
-  if page.deleted:
-      env := tombstone(page)
-  else:
-      env := canonicalize(page)                              # envelope + chunks
-  key := sha256(siteId|pageId|env.wikiVersionId|env.sourceSha256|env.v)
+capture(siteId, wikiPageId):
+  page := GET /_api/sites/{siteId}/pages/{wikiPageId}
+  if page.isEditLocked: return                      # locked pages are local policy
+  if not allowlisted(page.path, page.locale): return # unmapped namespace stays local
+  if isPrivate(page): return                        # safe default is "do not export"
 
-  if exists page_state.source_sha256 == env.sourceSha256
-     and page_state.state == synced:
-      return                                                 # nothing to do
+  content := page.content
+  h       := contentHash(content)                   # sha256 over UTF-8 bytes
 
-  outbox.put(key, env)            # UNIQUE idempotency key
-  if page_state.exists:
-      env.rev := page_state.current_rev + 1
-  else:
-      env.rev := 1
-  cache.put(env.revIri, env.body)                            # for replay
-  write_revision(env)                                        # §3
-  write_head(env)                                            # §4
-  page_state.update(env, state=synced)                       # one transaction
+  ps := page_state[contextGraphId, globalPageId]    # mint globalPageId on first export
+  if ps.state == divergent: return                  # resolve explicitly first (§5)
+  if h == contentHash(revisions[ps.last_exported_rev_id]): return   # no-op
+
+  parents := ps.accepted_head_ids                   # what THIS workspace has accepted
+  rev := buildRevision(globalPageId, parents, h, authorIdentity)
+
+  outbox.put(rev)                                   # UNIQUE idempotency_key
+  export(rev)                                       # §3
+  ps.last_exported_rev_id := rev.id
+  ps.accepted_head_ids := [rev.id]                  # local fast-forward
 ```
 
-Revision assignment is local and monotonic. It is not `updatedAt`-derived, so
-clock skew and wiki restores cannot reorder history.
+- Revision assignment is **not** monotonic-per-site and not clock-derived. It is
+  content-addressed and parent-linked, so a clock skew or a restore cannot reorder
+  history.
+- Two workspaces editing from the same parent produce two children of that parent.
+  That is divergence, and it is handled (§5), not overwritten.
+- A page outside the allowlist is never exported, even if a webhook fires for it.
+  The skip is recorded once per `(page, reason)` to avoid log spam.
+- **A divergent page is not exported at all.** A human editing the page in the wiki
+  sees one branch, not both; treating that save as a merge would silently claim a
+  resolution the author never made. Capture is suspended while `state = divergent`,
+  and resolution is an explicit action (§5).
 
 ## 3. Writing a revision KA
 
 ```
-POST /api/knowledge-assets            { contextGraphId, name: "wj-rev-<key>-r<n>",
-                                        quads: envelopeQuads, finalize: true }
+POST /api/knowledge-assets            { contextGraphId, name: "wj-rev-<pageKey>-<revIdShort>",
+                                        quads: envelopeQuads + chunkQuads, finalize: true }
 POST /api/knowledge-assets/<name>/swm/share   { contextGraphId }
 ```
 
-- `create` accepts `quads` and `finalize: true` atomically; if the node splits the
-  steps, `wm/write` then `wm/finalize` is equivalent.
-- Envelope quads and chunk quads go in the same KA, so a revision is one unit of
-  replication.
-- `swm/share` is the only write to Shared Working Memory and is encrypted to graph
-  members by the node.
-- MVP performs no `vm/publish` (ADR-0006).
+- Content addressing makes a duplicate export a **no-op**: retrying the same
+  revision, or a peer re-sending it, yields the same KA name. An owner conflict on an
+  identical `revisionId` is success, not failure (verified by comparing the id).
+  Identical content from a *different* author is a content-equal sibling, handled in
+  §5.
+- Chunks are written before the head points at them, so a reader following the head
+  never observes a partial revision.
+- `swm/share` is the only write to Shared Working Memory and the node encrypts it
+  to current graph members.
+- No `vm/publish` in MVP (ADR-0006).
 
-### Ordering and visibility
+## 4. Inbound: DKG → Wiki.js
 
-Chunks are written before the head points at them, so a reader that follows the
-head never observes a partial revision. Chunk `index`/`total` and `sha256` are in
-the chunk subjects; the envelope repeats `chunkCount`.
-
-## 4. Head update
+### 4.1 Discovery
 
 ```
-GET  /api/knowledge-assets/wj-head-<key>          # 404 → create path
-POST /api/knowledge-assets/<head>/wm/pull-from    { layer: "swm" }
-POST /api/knowledge-assets/<head>/wm/write        { quads: headQuads }   # replace
-POST /api/knowledge-assets/<head>/wm/finalize
-POST /api/knowledge-assets/<head>/swm/share
+subscribe():
+  GET /api/events                                  # text/event-stream, 30 s heartbeat
+  on memory_graph_changed where contextGraphId == ours and layers includes "swm":
+      enqueue inbound_scan(contextGraphId)
+  on project_synced:
+      enqueue inbound_scan(contextGraphId, overlap=10m)
+  on disconnect: reconnect with backoff; enqueue one scan to cover the gap
 ```
 
-If the head update fails after the revision is shared, the revision is still
-correct; the next cycle retries only the head. Readers tolerate a lagging head and
-detect it by comparing `wikiVersionId` with the revision they were given.
+The stream is a wake-up signal only. Discovery of *which* revision arrived is a
+SPARQL read:
 
-## 5. Rename, delete, restore
+```
+inbound_scan(cg):
+  since := sync_cursor.get("inbound:" + cg) - 10m     # overlap absorbs clock skew
+  rows  := SPARQL select ?ka ?revId ?page ?parent ?created
+                 where { ?ka wjd:revisionId ?revId ; wjd:pageId ?page ;
+                              wjd:createdAt ?created . optional {?ka wjd:parentRevisionId ?parent} }
+                 filter (?created >= since)
+  for row in rows: if unknown(row.revId): fetch_and_verify(row)
+  sync_cursor.set("inbound:" + cg, max(created))
+```
 
-| Event | Representation |
+Both triggers converge on the same idempotent scan, so a missed SSE costs at most
+one poll interval and a duplicated scan costs nothing.
+
+### 4.2 Fetch and verify
+
+```
+fetch_and_verify(row):
+  ka    := GET /api/knowledge-assets/<name>/swm       # or the KA read route
+  env   := parse(ka)
+  check env.schemaVersion is known                     -> else retain, skip, report
+  check recomputeRevisionId(env) == env.revisionId     -> else reject, report tampering
+  check env.pageId is a urn:uuid                       -> else reject
+  body  := concat(chunks ordered by index, verify each wjd:sha256)
+  check contentHash(body) == env.contentHash           -> else reject, report corruption
+  check chunkCount == number of chunk subjects         -> else reject, report partial
+  check every parentRevisionId known locally           -> else retain + request recovery
+  check ka author is an active member of cg            -> else reject as unauthorized sender
+  check path is inside this workspace's allowlist      -> else skip (not an error)
+  persist complete revision in `revisions` (durable)   # before any apply
+  decide(env)                                          # §4.3 / §5
+```
+
+Order matters: **retain before apply**. A crash after retain leaves a revision that
+can be applied on the next pass; a crash after apply but before retain would lose
+the only durable copy on this side.
+
+### 4.3 Apply (fast-forward)
+
+```
+apply(rev):
+  row := page_state[rev.pageId]
+  if row is null:                                  # first time this page is seen here
+      POST /_api/sites/{siteId}/pages             { path, locale, title, content, render? }
+  else:
+      PATCH /_api/sites/{siteId}/pages/{wikiPageId} { content, title? }
+
+  on 423 pageEditLocked: row.state = blocked_locked; stop; report; never unlock
+  on 409/duplicate path with a different global pageId:
+      row.state = path_conflict; stop; report; never overwrite
+
+  page := GET /_api/sites/{siteId}/pages/{wikiPageId}   # read-after-write
+  check contentHash(page.content) == rev.contentHash    -> else state=error, retry once
+  row.wiki_page_id      := page.id
+  row.wiki_version_id   := page.versionId
+  row.last_applied_rev_id := rev.id
+  row.accepted_head_ids := [rev.id]
+  accept(rev)
+  suppressEcho(rev, page)                               # §6
+```
+
+- The write is a **single page write**; there is no bulk endpoint in scope.
+- `render` is optional in the API. Sending `content` only is a source-only edit and
+  leaves the previous render in place, so the bridge sends `render` when the page's
+  editor requires it and lets Wiki.js re-derive search text either way. The PoC
+  settles which one produces a correct reader view; until then, source-only is the
+  default because it avoids shipping untrusted HTML.
+- `423` is a policy answer. The bridge records `blocked_locked` and reports it;
+  clearing an edit lock requires `manage:pages`, which the bridge refuses to hold.
+
+## 5. Divergence and reconciliation
+
+| Condition | Result |
 | --- | --- |
-| Rename | New revision, same `pageId`, new `path`, `sourceSha256` changes |
-| Delete | Tombstone revision, `deleted true`, no chunks |
-| Restore | Ordinary revision after the tombstone, `deleted false` |
-| Move + edit in one save | One revision carrying both |
+| Incoming parents include the single local tip | Fast-forward apply |
+| Incoming parents include **every** local tip | Merge apply; tips collapse to it |
+| Same parents + same `contentHash` as a local tip | Content-equal: accept, no write, no conflict |
+| Incoming parents miss a local tip | Retain as `proposed`; do **not** apply |
+| Unknown parent | Retain; request that revision; do not apply |
+| Different `globalPageId` already at this path | `path_conflict`; human decides |
 
-`pageKey` is derived from `siteId + pageId`, so a rename never creates a new page
-history and never orphans chunks.
+- Divergent revisions are **both retained**. Nothing is overwritten, and no
+  "latest timestamp" rule is applied.
+- The reconciliation workflow is explicit and deterministic. An agent or a human
+  produces one revision whose `parentRevisionIds` contain every current tip,
+  ordered by revision id, and whose content is the resolved text. The bridge
+  validates that no tip is dropped; a merge that silently omits a branch is
+  refused with `MERGE_MISSING_TIP`. Resolution is only ever triggered by an
+  explicit action (a `wiki_propose_edit` that supplies the parents, or an operator
+  "accept this branch" command) — never by an ordinary page save.
+- Proposals surface through `wiki_get_pending_proposals` (MCP) and the wiki's own
+  UI. A reconciliation never edits a page implicitly.
+- Two simultaneous merges from the same tips are themselves siblings; the first to
+  apply wins the tip, the second becomes `proposed` and must be re-based. This is
+  ordinary DAG behaviour, not an error state.
 
-## 6. Cursor and reconciliation
+## 6. Loop prevention (echo suppression)
+
+The dangerous case is a bridge applying a revision and its own write then looking
+like a new local edit, forever amplifying revisions.
+
+Without cryptographic authorship on wiki writes, content equality is the only
+reliable signal:
 
 ```
-poll():
-  cursor := sync_cursor.get("recent")          # last seen updatedAt
-  pages  := GET /_api/pages/recent?…           # U: exact parameters, P1
-  for page in pages where page.updatedAt >= cursor:
-      enqueue(page)                            # coalesced per page
-  sync_cursor.set("recent", max(updatedAt) - 60s)   # overlap, dedupe handles it
+suppressEcho(rev, page):
+  echo[(siteId, pageId)] = { contentHash: rev.contentHash, wikiVersionId: page.versionId }
+
+capture(...):
+  if contentHash(page.content) == echo[(siteId,pageId)].contentHash: return no-op
+  if contentHash(page.content) == contentHash(revisions[last_exported_rev_id]): return no-op
 ```
 
-The overlap window is deliberate: a missed boundary cannot skip a page, and the
-idempotency key makes repeated captures free. Full passes run weekly or on demand.
+Properties:
 
-Repair pass (used by recovery and by `POST /sync`):
+- The check uses **content**, not timestamps or version counters, so it survives a
+  Wiki.js version bump, a restart, and a webhook reordering.
+- It is also safe for a human re-saving identical content: nothing new is
+  represented, so nothing is exported. The capture is recorded as `noop` for audit.
+- A human edit that changes content is exported normally, with `parents` = local
+  accepted tip.
+- A revision applied and then reverted locally produces a new revision whose parent
+  is the reverted-to content's revision, which is still a well-formed DAG.
+- Echo suppression is per `(siteId, pageId)` and cleared when `last_applied_rev_id`
+  changes, so a stale hash cannot suppress an unrelated edit.
 
-1. For each `page_state` row, `GET /api/knowledge-assets/wj-rev-<key>-r<current>`.
-2. Missing revision → re-enqueue the page (cache makes this cheap if the body is
-   still local; otherwise a REST read).
-3. Head disagrees with `page_state` → rewrite the head.
-4. Envelope exists but chunk count mismatches → write a fresh revision, never patch
-   in place.
+Invariant asserted in tests: **applying N revisions produces at most N further
+outbound revisions, and zero when no human edits happened.**
 
-## 7. Backpressure
+## 7. Namespace allowlist and privacy
+
+- `namespaces` is an explicit prefix list (e.g. `/docs/`, `/handbook/`). Path
+  matching is prefix-based after normalisation; no globs, no regex.
+- Unmapped namespaces are **local-only**. Inbound revisions for them are skipped
+  with `out_of_scope`, which is a normal outcome, not an error.
+- A page whose privacy signal says private (or is unknown) is never exported. At
+  Wiki.js `3.5.0` there is no `isPrivate` field; the bridge uses the page-rule ACL
+  visible to its token plus an explicit deny list, and defaults to private. The PoC
+  records which signal the operator can actually rely on.
+- **Cross-Context-Graph moves are disclosure events.** Moving a page into a
+  namespace mapped to a different Context Graph is refused unless the operator has
+  explicitly authorised that page or prefix (`allowCrossGraphMove`). Without it the
+  bridge stops exporting that page and reports `CROSS_GRAPH_MOVE_BLOCKED`; it never
+  quietly publishes content to a wider audience.
+- A page that becomes private *after* it was exported is reported as
+  `RETENTION_RISK`: the bridge stops further export, but cannot guarantee deletion
+  from peers that already hold the revision. Operators are told this before
+  enabling export.
+
+## 8. Replica acknowledgements and inventories
+
+Revisions replicate through SWM; coordination rides `POST /api/chat`, which is
+E2E encrypted and signed (confirmed). Three message kinds, all body-free:
+
+```json
+{"kind":"replica-ack","workspaceId":"urn:uuid:…","pageId":"urn:uuid:…",
+ "revisionId":"sha256:…","appliedAt":"2026-11-21T10:05:00Z"}
+
+{"kind":"workspace-inventory","workspaceId":"urn:uuid:…","generatedAt":"…",
+ "pages":[{"pageId":"urn:uuid:…","tips":["sha256:…"],"revisionCount":12}],
+ "digest":"sha256:…"}
+
+{"kind":"recovery-request","workspaceId":"urn:uuid:…",
+ "want":[{"pageId":"urn:uuid:…","revisionIds":["sha256:…"]}]}
+```
+
+- ACKs are **advisory**. Their absence never blocks an export; it is reported by
+  `wiki_get_sync_status` and retried on the next inventory cycle.
+- Inventories are bounded by the confirmed 256 KiB chat body limit: a large
+  workspace pages its inventory, and each page carries a `digest` over the
+  canonical JSON so a receiver can detect truncation.
+- Dedupe on `messageId` in `peer_message`; a duplicate is a no-op.
+- A missing revision found by comparing inventories becomes a `recovery-request`,
+  never a re-share of an unrelated KA and never a silent gap.
+
+## 9. Backpressure
 
 - Outbox depth cap (default 5,000). Above it, webhook deliveries are acknowledged
-  but not enqueued, and the poll timer takes over with a full pass.
-- Per-page serialization: one in-flight capture per `(siteId,pageId)`.
-- Global concurrency (default 4). DKG share is the slowest step; it is not
+  but not enqueued, and the poller takes over with a full pass.
+- Per-page serialisation: one in-flight outbound capture and one in-flight inbound
+  apply per `(contextGraphId, globalPageId)`.
+- Global concurrency default 4. DKG share is the slowest step and is not
   parallelised per page beyond this cap.
-- `Retry-After` and DKG `503` both feed exponential backoff with jitter, capped at
-  15 minutes.
+- `Retry-After`, Wiki.js 5xx, DKG `503` and SSE disconnects all feed exponential
+  backoff with jitter, capped at 15 minutes.
+- A page in `blocked_locked` or `path_conflict` is retried on operator action or a
+  slow timer (default 1 h), not in the hot loop.
 
-## 8. Invariants (asserted in tests)
+## 10. Invariants (asserted in tests)
 
-1. A revision KA exists for every `page_state.current_rev`.
-2. `page_state.source_sha256` matches the head's revision envelope.
-3. No two outbox rows share an idempotency key.
-4. Chunk `sha256` values reassemble to `sourceSha256`'s body.
-5. Replaying any completed outbox row performs zero DKG writes.
-6. Webhook loss is invisible after one poll interval.
-7. A tombstone never removes earlier revisions.
+1. Every `revisionId` recomputes from its own JCS document.
+2. Every revision's chunks reassemble to its `contentHash`.
+3. No two rows in `page_state` share one `(wiki_site_id, path, locale)`.
+4. `accepted_head_ids` never shrinks without a merge revision citing every tip.
+5. Applying a revision and then capturing the page exports nothing.
+6. Replaying any completed outbox row performs zero DKG writes.
+7. Webhook loss and SSE loss are both invisible after one poll interval.
+8. A tombstone never removes earlier revisions.
+9. A revision outside the allowlist is never applied and never exported.
+10. A merge that drops a tip is refused.
 
-## 9. Non-goals
+## 11. Non-goals
 
-- Two-way live editing or CRDT merge.
+- Real-time character-level CRDT co-editing (out of MVP; whole-page revisions with
+  an explicit merge are the contract). Whole-page concurrent writes are supported
+  and surfaced, not auto-merged.
 - Block-level sync (Wiki.js stores whole-page Markdown).
 - Syncing assets/binaries (images) in 0.1 — they are linked by wiki URL.
 - Syncing unpublished drafts to the graph unless explicitly configured.
+- Cross-Context-Graph replication without explicit operator authorisation.
