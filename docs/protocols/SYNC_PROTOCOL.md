@@ -1,19 +1,24 @@
 # Sync protocol
 
-Replication is **bidirectional and revision-based**: any number of independent
-Wiki.js 3.x installations exchange immutable revisions through one DKG Context
-Graph.
+This document covers two modes. They share the outbound path, verification and the
+policy boundary; they differ in **authority** and in what the inbound direction is
+allowed to do.
+
+| Mode | Authority | Inbound direction | Status |
+| --- | --- | --- | --- |
+| **A — Shared Wiki** (default) | One Wiki.js + Postgres | Proposals, comments, drafts only; **no page overwrite** | Export path **Implemented**, **Tested with mocks**; proposal routing **Proposed** |
+| **C — Federated Wiki** (optional) | A revision DAG; no site authoritative | Verified fast-forward apply, divergence retained, explicit merge | **Implemented**, **Tested with mocks**; **Deferred** as a product mode |
 
 ```
+Mode A
+Wiki.js (authoritative) ──webhook (hint)──▶ bridge ──▶ SWM revision KA
+        ▲                                    │
+        └── suggestions / comments ◀─────────┘   (never PATCH)
+
+Mode C
 Wiki.js A  ⇄  bridge A  ⇄  DKG Context Graph (SWM)  ⇄  bridge B  ⇄  Wiki.js B
                                                        ⇄  bridge C  ⇄  Wiki.js C
 ```
-
-There is no authoritative site and no "one direction wins". What replaces
-authority is a revision DAG plus a per-workspace acceptance set
-(`docs/architecture/DATA_MODEL.md` §1, §4). Real-time character-level CRDT
-co-editing remains out of scope for the MVP; whole-page Markdown revisions with an
-explicit merge step are what Wiki.js can actually store.
 
 Confirmed upstream behaviours this protocol is built on (pinned refs in
 `docs/research/UPSTREAM_RESEARCH.md`): Wiki.js update is `PATCH`, locked pages
@@ -28,10 +33,10 @@ answer `423`; DKG exposes `GET /api/events` with `memory_graph_changed` and
 | Local | Webhook `page:create/ edit/ rename/ delete` | Something changed | Enqueue `(siteId, pageId)` capture |
 | Local | Poll timer (default 5 min) | Backstop | Read pages changed since cursor |
 | Local | Startup | Restart | Drain outbox, then poll both sides |
-| Remote | SSE `memory_graph_changed` (SWM) | The graph changed | Enqueue an **inbound scan** for that Context Graph |
-| Remote | SSE `project_synced` | A peer synchronised a project | Enqueue an inbound scan with a wider overlap |
+| Remote | SSE `memory_graph_changed` (SWM) | The graph changed | Mode C: enqueue an inbound scan. Mode A: enqueue a proposal scan |
+| Remote | SSE `project_synced` | A peer synchronised a project | Enqueue a scan with a wider overlap |
 | Remote | Inbound poll timer (default 5 min) | Backstop for a dropped SSE | SPARQL scan since cursor |
-| Remote | `recovery-request` over chat | A peer lacks revisions | Serve the request from `revisions` |
+| Remote | `recovery-request` over chat | A peer lacks revisions | Serve the request from `revisions` (Mode C) |
 | Manual | `POST /sync` | Operator repair | Full outbound + inbound pass |
 
 Local webhooks and remote SSE events are both **hints, never content**: the wiki
@@ -40,7 +45,7 @@ hash-verified. Neither hint names what actually changed in a trustworthy way: a
 webhook body is unsigned, and an SSE event names the Context Graph and layer, not
 the Knowledge Asset.
 
-## 2. Outbound: Wiki.js → DKG
+## 2. Outbound: Wiki.js → DKG (both modes)
 
 ```
 capture(siteId, wikiPageId):
@@ -54,7 +59,7 @@ capture(siteId, wikiPageId):
   h       := contentHash(content)                   # sha256 over UTF-8 bytes
 
   ps := page_state[contextGraphId, globalPageId]    # mint globalPageId on first export
-  if ps.state == divergent: return                  # resolve explicitly first (§5)
+  if mode == federated and ps.state == divergent: return   # Mode C: resolve explicitly (§5)
   if unchanged(ps, page, h): return                 # same content, path, title, locale
 
   parents := ps.accepted_head_ids                   # what THIS workspace has accepted
@@ -94,12 +99,15 @@ capture(siteId, wikiPageId):
   That is divergence, and it is handled (§5), not overwritten.
 - A page outside the allowlist is never exported, even if a webhook fires for it.
   The skip is recorded once per `(page, reason)` to avoid log spam.
-- **A divergent page is not exported at all.** A human editing the page in the wiki
-  sees one branch, not both; treating that save as a merge would silently claim a
-  resolution the author never made. Capture is suspended while `state = divergent`,
-  and resolution is an explicit action (§5).
+- **A divergent page is not exported** while `mode = federated` and
+  `state = divergent`. A human editing the page in the wiki sees one branch, not
+  both; treating that save as a merge would silently claim a resolution the author
+  never made. Capture is suspended, and resolution is an explicit action (§5). This
+  state cannot occur in Mode A because no inbound branch is ever applied.
+- **Suggestions do not export before approval.** A pending suggestion is not page
+  content. The approval write is captured like any other human edit.
 
-## 3. Writing a revision KA
+## 3. Writing a revision KA (both modes)
 
 ```
 POST /api/knowledge-assets            { contextGraphId, name: "wj-rev-<pageKey>-<revIdShort>",
@@ -122,10 +130,10 @@ POST /api/knowledge-assets/<name>/swm/share   { contextGraphId }
   `207 wm-sealed` answer, or any share response that does not confirm
   `swmShared: true`, leaves this node's SWM unproven: the bridge raises a retryable
   `SWM_SHARE_PARTIAL` / `SWM_NOT_SHARED` error, follows `recoveryJobId` when one is
-  present, and never marks the outbox row `done`. Even a confirmed local share is
-  **not proof any peer received the KA**: on a zero-chain graph peers may answer
-  `503 CONTEXT_GRAPH_AUTHORITY_UNAVAILABLE` and read zero bindings
-  (`FEASIBILITY_REPORT.md` §3.1). Peer ACK is the only replication success
+  present, and never marks the outbox row `done`.
+- **A local share is not proof any peer received the KA.** On a zero-chain graph
+  peers may answer `503 CONTEXT_GRAPH_AUTHORITY_UNAVAILABLE` and read zero bindings
+  (`FEASIBILITY_REPORT.md` §3.1, §3.2). Peer ACK is the only replication success
   condition (§8); the local response drives only outbox retry.
 - After a successful local share, and when `recovery.peers` is non-empty, the bridge
   may send a body-free manifest over the always-enabled E2E-encrypted `/api/chat`:
@@ -135,9 +143,23 @@ POST /api/knowledge-assets/<name>/swm/share   { contextGraphId }
   to current graph members.
 - No `vm/publish` in MVP (ADR-0006).
 
-## 4. Inbound: DKG → Wiki.js
+## 4. Inbound: graph → Wiki.js
 
-### 4.1 Discovery
+### 4.0 Mode gate
+
+The inbound behaviour is chosen by `inbound.mode`:
+
+| Mode | Inbound behaviour |
+| --- | --- |
+| `shared` (default) | `proposals-only`: verify and retain graph content, then route it to a Wiki.js suggestion/comment/draft. Never call `PATCH`. |
+| `federated` | `federated-apply`: verify, retain, then fast-forward `PATCH`/create under the DAG rules (§4.3, §5). |
+
+A shared or protected workspace that is configured with `inbound.mode:
+federated-apply` is refused at startup. A federated workspace may also choose
+`proposals-only`; that is the safest way to run Mode C while a team is not ready for
+inbound writes.
+
+### 4.1 Discovery (Mode C; Mode A reuses the scan for proposals)
 
 ```
 subscribe():
@@ -166,7 +188,7 @@ inbound_scan(cg):
 Both triggers converge on the same idempotent scan, so a missed SSE costs at most
 one poll interval and a duplicated scan costs nothing.
 
-### 4.2 Fetch and verify
+### 4.2 Fetch and verify (both modes)
 
 ```
 fetch_and_verify(row):
@@ -178,21 +200,23 @@ fetch_and_verify(row):
   body  := concat(chunks ordered by index, verify each wjd:sha256)
   check contentHash(body) == env.contentHash           -> else reject, report corruption
   check chunkCount == number of chunk subjects         -> else reject, report partial
-  check every parentRevisionId known locally           -> else retain + request recovery
+  check every parentRevisionId known locally           -> else retain + request recovery (Mode C)
   check ka author is an active member of cg            -> else reject as unauthorized sender
   check path is inside this workspace's allowlist      -> else skip (not an error)
-  persist complete revision in `revisions` (durable)   # before any apply
-  decide(env)                                          # §4.3 / §5
+  persist complete revision in `revisions` (durable)   # before any apply or routing
+  decide(env)                                          # §4.3, §4.4 or §5
 ```
 
 Order matters: **retain before apply**. A crash after retain leaves a revision that
 can be applied on the next pass; a crash after apply but before retain would lose
 the only durable copy on this side.
 
-### 4.3 Apply (fast-forward)
+### 4.3 Apply (Mode C only; fast-forward)
 
 ```
 apply(rev):
+  if workspace.mode == shared: return route_as_proposal(rev)   # §4.4
+
   row := page_state[rev.pageId]
   if row is null:                                  # first time this page is seen here
       POST /_api/sites/{siteId}/pages             { path, locale, title, editor, content, render? }
@@ -222,7 +246,31 @@ apply(rev):
 - `423` is a policy answer. The bridge records `blocked_locked` and reports it;
   clearing an edit lock requires `manage:pages`, which the bridge refuses to hold.
 
-## 5. Divergence and reconciliation
+### 4.4 Route as a proposal (Mode A)
+
+```
+route_as_proposal(rev):
+  if not proposals.enabled: report PROPOSALS_DISABLED; retain only
+  target := page_state[rev.pageId] or path lookup in allowlist
+  if target is null: report UNMATCHED_PROPOSAL; retain only
+  if content equals current page content: report NO_CHANGE; no suggestion
+  PUT /_api/sites/{siteId}/pages/{wikiPageId}/suggestions/self
+      { content: rev.body, guestName?: "DKG <workspaceId>" }
+  audit(submission.id, pageId, revisionId)
+  notify reviewers (webhook event `submission:create` already fires in the wiki)
+```
+
+- The bridge **never** approves the suggestion and never `PATCH`es the page.
+- The suggestion body is the verified revision body. A partial revision is not
+  routed; it is reported with the missing chunk indices.
+- Rate limit one open suggestion per `(pageId, revisionId)`; a replayed scan must not
+  create duplicates. The `submissionId` is stored for traceability.
+- `423` on suggestion creation means the page is edit-locked; report
+  `blocked_locked` and keep the revision retained.
+- An approval is a human write. The approval event triggers a normal capture; the
+  resulting revision is attributed to the reviewer.
+
+## 5. Divergence and reconciliation (Mode C only)
 
 | Condition | Result |
 | --- | --- |
@@ -240,7 +288,7 @@ apply(rev):
   ordered by revision id, and whose content is the resolved text. The bridge
   validates that no tip is dropped; a merge that silently omits a branch is
   refused with `MERGE_MISSING_TIP`. Resolution is only ever triggered by an
-  explicit action (a `wiki_propose_edit` that supplies the parents, or an operator
+  explicit action (a proposal that supplies the parents, or an operator
   "accept this branch" command) — never by an ordinary page save.
 - Proposals surface through `wiki_get_pending_proposals` (MCP) and the wiki's own
   UI. A reconciliation never edits a page implicitly.
@@ -248,7 +296,7 @@ apply(rev):
   apply wins the tip, the second becomes `proposed` and must be re-based. This is
   ordinary DAG behaviour, not an error state.
 
-## 6. Loop prevention (echo suppression)
+## 6. Loop prevention (echo suppression; Mode C applies)
 
 The dangerous case is a bridge applying a revision and its own write then looking
 like a new local edit, forever amplifying revisions.
@@ -279,9 +327,11 @@ Properties:
   changes, so a stale hash cannot suppress an unrelated edit.
 
 Invariant asserted in tests: **applying N revisions produces at most N further
-outbound revisions, and zero when no human edits happened.**
+outbound revisions, and zero when no human edits happened.** In Mode A the same
+content check prevents re-export after an approved suggestion, but no inbound page
+write exists to suppress.
 
-## 7. Namespace allowlist and privacy
+## 7. Namespace allowlist and privacy (both modes)
 
 - `namespaces` is an explicit prefix list (e.g. `/docs/`, `/handbook/`). Path
   matching is prefix-based after normalisation; no globs, no regex.
@@ -324,14 +374,17 @@ kinds are body-free:
   `wiki_get_sync_status` and retried on the next inventory cycle.
 - A successful local share also emits the body-free `revision-available` manifest
   above when peers are configured. Peer ACKs, not the share response, confirm
-  replication.
+  replication. `local-shared` and `peer-delivered` are separate stored states; Mode
+  A surfaces both.
 - Inventories are bounded by the confirmed 256 KiB chat body limit: a large
   workspace pages its inventory, and each page carries a `digest` over the
   canonical JSON so a receiver can detect truncation.
 - Dedupe on `messageId` in `peer_message`; a duplicate is a no-op.
+- In Mode A, an inventory exchange is optional: there may be no peers. A single
+  node is a valid deployment and reports `peer-delivered: not-configured`.
 
 Body-carrying chat messages exist only as the chunked transport in
-`RECOVERY_PROTOCOL.md` §5.3: ≤64 KiB fragments, E2E encrypted by the node,
+`RECOVERY_PROTOCOL.md` §6.3: ≤64 KiB fragments, E2E encrypted by the node,
 integrity-verified on receipt and audited once per revision.
 - A missing revision found by comparing inventories becomes a `recovery-request`,
   never a re-share of an unrelated KA and never a silent gap.
@@ -340,8 +393,8 @@ integrity-verified on receipt and audited once per revision.
 
 - Outbox depth cap (default 5,000). Above it, webhook deliveries are acknowledged
   but not enqueued, and the poller takes over with a full pass.
-- Per-page serialisation: one in-flight outbound capture and one in-flight inbound
-  apply per `(contextGraphId, globalPageId)`.
+- Per-page serialisation: one in-flight outbound capture and (Mode C) one in-flight
+  inbound apply per `(contextGraphId, globalPageId)`.
 - Global concurrency default 4. DKG share is the slowest step and is not
   parallelised per page beyond this cap.
 - `Retry-After`, Wiki.js 5xx, DKG `503` and SSE disconnects all feed exponential
@@ -355,19 +408,24 @@ integrity-verified on receipt and audited once per revision.
 2. Every revision's chunks reassemble to its `contentHash`.
 3. No two rows in `page_state` share one `(wiki_site_id, path, locale)`.
 4. `accepted_head_ids` never shrinks without a merge revision citing every tip.
-5. Applying a revision and then capturing the page exports nothing.
+5. Applying a revision and then capturing the page exports nothing (Mode C).
 6. Replaying any completed outbox row performs zero DKG writes.
 7. Webhook loss and SSE loss are both invisible after one poll interval.
 8. A tombstone never removes earlier revisions.
-9. A revision outside the allowlist is never applied and never exported.
+9. A revision outside the allowlist is never applied, routed or exported.
 10. A merge that drops a tip is refused.
+11. **In `mode: shared` the bridge issues no `PATCH` and no page create outside a
+    delegated draft prefix.** A proposal is a suggestion or a comment, never a page
+    write.
+12. **`local-shared` is never reported as `peer-delivered`.** The two states have
+    separate columns and separate counters.
 
 ## 11. Non-goals
 
 - Real-time character-level CRDT co-editing (out of MVP; whole-page revisions with
-  an explicit merge are the contract). Whole-page concurrent writes are supported
-  and surfaced, not auto-merged.
+  an explicit merge are the contract where federation is used).
 - Block-level sync (Wiki.js stores whole-page Markdown).
-- Syncing assets/binaries (images) in 0.1 — they are linked by wiki URL.
+- Syncing assets/binaries in 0.1 — they are linked by wiki URL.
 - Syncing unpublished drafts to the graph unless explicitly configured.
 - Cross-Context-Graph replication without explicit operator authorisation.
+- Automatic publishing of an agent's proposal, in any mode.

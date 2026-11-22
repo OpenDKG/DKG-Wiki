@@ -70,6 +70,7 @@ function row(
     path: input.path,
     locale: input.locale,
     title: input.title,
+    operation: 'create',
     deleted: 0,
     content_hash: input.contentHash,
     body: Buffer.from(input.content, 'utf8'),

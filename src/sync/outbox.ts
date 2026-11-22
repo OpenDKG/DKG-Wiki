@@ -721,6 +721,7 @@ async function completeRevision(
     path: revision.path,
     locale: revision.locale,
     title: revision.title,
+    operation: revision.operation,
     deleted: deleted ? 1 : 0,
     content_hash: revision.contentHash,
     body: deleted ? null : Buffer.from(revision.content, 'utf8'),

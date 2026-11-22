@@ -562,6 +562,7 @@ function revisionRow(
     path: '/docs/guide',
     locale: 'en',
     title: 'Guide',
+    operation: 'create',
     deleted: 0,
     content_hash: `hash-${revisionId}`,
     body: Buffer.from('# branch\n', 'utf8'),

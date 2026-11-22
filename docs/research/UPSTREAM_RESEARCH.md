@@ -129,8 +129,12 @@ Pinned: `OriginTrail/dkg-integrations@main` → `d4e575a2e5d5861d319beb03811dd72
 Licence: Apache-2.0.
 
 Confirmed: it is a registry of integration packages with per-integration docs and
-naming conventions. It is used here as a layout/naming reference only; no code is
-copied. Adopting its conventions keeps the bridge discoverable from the ecosystem.
+naming conventions. `dkg integration install` automates the `cli`, `mcp` and
+`service` (npm-global) kinds; `service` of the docker/binary kind and
+`agent-plugin`/`manual` are not automated at this pin. Our primary deployment is an
+external Node service plus Compose (docker/binary shape), so the repository is used
+here as a layout/naming reference only; no code is copied. This is why the install
+plan ships its own CLI wizard and Compose bundle (ADR-0014).
 
 ## 4. Obsidian plugins
 

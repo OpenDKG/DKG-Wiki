@@ -57,6 +57,8 @@ function writeConfig(directory: string, wikiUrl: string, dkgUrl: string): string
     path,
     JSON.stringify({
       dataDir: join(directory, 'data'),
+      mode: 'federated',
+      inbound: { mode: 'federated-apply', automaticPublishing: false },
       workspaces: [
         {
           workspaceId,
@@ -142,6 +144,8 @@ function requestsTo(wiki: FakeServer, method: string, suffix: string) {
 function contextFor(directory: string, dkg: FakeDkgServer, wikiUrl = 'http://127.0.0.1:9'): InboundContext {
   const config = parseConfig({
     dataDir: join(directory, 'data'),
+    mode: 'federated',
+    inbound: { mode: 'federated-apply', automaticPublishing: false },
     workspaces: [
       {
         workspaceId,
@@ -173,6 +177,8 @@ function captureContextFor(
 ): CaptureContext {
   const config = parseConfig({
     dataDir: join(directory, 'data'),
+    mode: 'federated',
+    inbound: { mode: 'federated-apply', automaticPublishing: false },
     workspaces: [
       {
         workspaceId,

@@ -426,6 +426,8 @@ export interface ChatPollReport {
   skipped: number
   acks: number
   gaps: number
+  available: number
+  requests: number
   failed: number
 }
 
@@ -459,6 +461,8 @@ export async function pollChat(options: ChatPollOptions): Promise<ChatPollReport
     skipped: 0,
     acks: 0,
     gaps: 0,
+    available: 0,
+    requests: 0,
     failed: 0
   }
   let members: Set<string>
@@ -563,6 +567,13 @@ export async function pollChat(options: ChatPollOptions): Promise<ChatPollReport
           want.set(page.pageId, pageWant)
         }
       }
+    } else if (parsed.kind === 'revision-available') {
+      // A pointer, not a body: discovery re-reads and verifies the KA on the next scan.
+      report.available += 1
+    } else if (parsed.kind === 'recovery-request') {
+      // Serving a peer's request is P5; until then the request is recorded and counted,
+      // never dropped silently.
+      report.requests += 1
     }
     report.handled += 1
     options.store.markPeerMessageHandled(message.id)

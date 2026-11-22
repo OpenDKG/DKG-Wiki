@@ -18,6 +18,7 @@ export interface InitArgs {
   force: boolean
   json: boolean
   dataDir: string
+  mode: string | undefined
   allowRemote: boolean
   workspaceId: string | undefined
   wikijsUrl: string
@@ -37,7 +38,7 @@ export async function runInit(args: InitArgs, io: CliIo): Promise<number> {
   if (existsSync(args.configPath) && !args.force) {
     const config = loadConfig({ configPath: args.configPath })
     if (args.json) {
-      io.out(JSON.stringify({ existing: true, configPath: args.configPath, workspaces: config.workspaces.map(summarize) }, null, 2))
+      io.out(JSON.stringify({ existing: true, configPath: args.configPath, mode: config.mode, workspaces: config.workspaces.map(summarize) }, null, 2))
     } else {
       io.out(`configuration already exists: ${args.configPath}`)
       for (const workspace of config.workspaces) {
@@ -45,7 +46,7 @@ export async function runInit(args: InitArgs, io: CliIo): Promise<number> {
           `  ${workspace.workspaceId} -> ${workspace.contextGraphId} (${workspace.namespaces.length} namespace(s))`
         )
       }
-      io.out('auto-export: disabled (P1 read-only)')
+      io.out(`mode: ${config.mode} (inbound ${config.inbound.mode}; automatic publishing off)`)
     }
     return 0
   }
@@ -55,6 +56,7 @@ export async function runInit(args: InitArgs, io: CliIo): Promise<number> {
   const workspaceId = args.workspaceId ?? `urn:uuid:${randomUUID()}`
   const config: Config = parseConfig({
     dataDir: args.dataDir,
+    ...(args.mode === undefined ? {} : { mode: args.mode }),
     ...(args.chunkBudgetBytes === undefined ? {} : { chunkBudgetBytes: args.chunkBudgetBytes }),
     ...(args.maxKaBytes === undefined ? {} : { maxKaBytes: args.maxKaBytes }),
     allowRemote: args.allowRemote,
@@ -167,7 +169,8 @@ export async function runInit(args: InitArgs, io: CliIo): Promise<number> {
           configPath: args.configPath,
           workspace: summarize(config.workspaces[0]!),
           member,
-          autoExport: false
+          mode: config.mode,
+          inboundMode: config.inbound.mode
         },
         null,
         2
@@ -179,7 +182,7 @@ export async function runInit(args: InitArgs, io: CliIo): Promise<number> {
     io.out(`namespaces: ${args.namespaces.length === 0 ? '(none - nothing exports)' : args.namespaces.join(', ')}`)
     io.out(`member: ${member ? 'yes' : 'no - ask the curator to approve the join before syncing'}`)
     io.out('private-by-default: pages with an unknown privacy signal are never exported')
-    io.out('auto-export: disabled (P1 read-only)')
+    io.out(`mode: ${config.mode} (inbound ${config.inbound.mode}; automatic publishing off)`)
   }
   return 0
 }

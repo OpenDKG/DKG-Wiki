@@ -1,66 +1,118 @@
 # wikijs-dkg
 
-Decentralized, persistent, agent-native knowledge workspaces bridging **Wiki.js 3.x**
-and **OriginTrail DKG V10**, with **revision-based bidirectional replication**
-between independent installations.
+**One wiki for your team. Shared intelligence for your agents. Powered by your own
+DKG Nodes.**
 
-A wiki stays the place humans write. A DKG Context Graph becomes the durable,
-queryable, replicated memory that agents read and (with approval) contribute to.
-Several wikis can share one graph: an edit in Wiki.js A reaches B and C without any
-site being "the authoritative one". The bridge is an external service: it speaks
-Wiki.js REST and webhooks, and the DKG node's Knowledge Asset lifecycle. It is not a
-Wiki.js storage module, not a fork, and not a database integration.
+`wikijs-dkg` connects a **Wiki.js 3.x** wiki to an **OriginTrail DKG V10** node. The
+wiki stays the place humans write. The Context Graph becomes the durable, queryable
+memory that agents read and contribute to — without a second copy of the wiki, a
+hosted service, or a vendor account.
 
-Status: **P2 Wiki.js → DKG write path implemented**: config validation, revision
-envelopes, SQLite store and outbox, RDF quad builder with oversized-KA splitting,
-typed Wiki.js/DKG clients, advisory head repair, webhook ingest, and the
-`wikijs-dkg` CLI (`doctor`, `init`, `workspace list`, `sync [--dry-run]`).
-See `ROADMAP.md`.
+Status labels used in this repository:
+
+| Label | Meaning |
+| --- | --- |
+| **Implemented** | Code exists in `src/` and is exercised by tests |
+| **Tested with mocks** | Proven against the recorded fixtures and fake Wiki.js/DKG, not a live pair |
+| **Verified against live upstream** | Observed on the pinned upstream revisions, with evidence in `docs/research/` |
+| **Proposed** | Designed and scheduled, not built |
+| **Deferred** | Deliberately out of the current milestone |
+| **Blocked** | Depends on an upstream behaviour that is unverified or unavailable |
+
+## Three modes
+
+| Mode | Name | What it means | Status |
+| --- | --- | --- | --- |
+| **A** | **Shared Wiki** (default) | One authoritative Wiki.js + Postgres, one bridge, one DKG node. Humans edit the wiki; the bridge exports accepted pages into the team's Context Graph for agents to read. Agents contribute back as proposals only. | **Implemented**, **tested with mocks** (mode switch + export); bridge agent surface **Proposed** |
+| **B** | **Protected Shared Wiki** | Mode A plus backup and verified restore of Postgres, Wiki.js config, assets and bridge SQLite. | **Proposed** |
+| **C** | **Federated Wiki** | Several independent Wiki.js installations replicate revisions through one graph, with a revision DAG, divergence and merges. Existing code and tests are preserved here. | **Implemented**, **tested with mocks**; optional and **deferred** |
+
+Mode C is not deleted. It is isolated behind `mode: federated` and kept as a
+regression suite, because the revision DAG, verification and loop prevention are
+useful the day two teams actually want to share one graph. Default deployments never
+run it.
+
+## Status
+
+- **P0–P4 federation path**: config validation, JCS revision envelopes and chunking,
+  SQLite store and outbox, RDF quad builder with oversized-KA splitting, typed
+  Wiki.js/DKG clients, webhook ingest, outbound capture, inbound verification and
+  apply, echo suppression, revision DAG decisions, and body-free ACK/inventory
+  coordination over `/api/chat`. **Implemented** and **tested with mocks** (202
+  tests over recorded `3.5.0` / `v10.0.27` fixtures, including the Mode A isolation
+  suite).
+- **P5–P7**: recovery/rehydration, the MCP tool surface, hardening and the pilot are
+  **Proposed**.
+- **Mode A isolation**: `mode: shared` is the default and
+  `inbound.mode: proposals-only` is enforced — a verified remote revision is retained
+  and reported as `SHARED_MODE_PROPOSAL_REQUIRED`, never written to a page. The
+  configuration, guard and CLI surface are **Implemented** and **tested with mocks**;
+  `mode: shared` + `inbound.mode: federated-apply` is refused at startup.
+- **Pending for Mode A**: proposal routing into Wiki.js suggestions, native `/_mcp`
+  reuse and the bridge MCP surface are **Proposed** (Milestone C). Backup/restore is
+  **Proposed** (Milestone E).
+- **Live upstream evidence**: Wiki.js `3.5.0` (63/63 PoC checks) and DKG `v10.0.27`
+  (zero-chain SWM findings) are **Verified against live upstream** and preserved
+  unchanged in `docs/research/FEASIBILITY_REPORT.md`.
+
+See `ROADMAP.md` for Milestones A–G and `docs/BACKLOG.md` for the item-level plan.
 
 ## Pinned baselines
 
 | Upstream | Verified revision | Supported |
 | --- | --- | --- |
-| Wiki.js | `3.5.0` = `860f83ac861fc14db3778e404dd6eafefeb4c502` | `>=3.2.0` (read), `>=3.5.0` (apply) |
+| Wiki.js | `3.5.0` = `860f83ac861fc14db3778e404dd6eafefeb4c502` | `>=3.2.0` (read), `>=3.5.0` (suggestions, apply) |
 | OriginTrail DKG | `v10.0.27` = `c97d978f0b70d7c6a3fe7b9cbf0f8afc106a7ca6` | `>=10.0.23` |
-| dkg-integrations | `main` = `d4e575a2e5d5861d319beb03811dd726249bd9fe` | reference only |
+| dkg-integrations | `main` = `d4e575a2e5d5861d319beb03811dd726249bd9fe` | reference only; `service` of the docker/binary kind is not automated at that pin |
 
 Wiki.js 2.x (`v2.5.315`), GraphQL, and the retired DKG `/api/assertion/*` surface
 are unsupported. Evidence and verification method: `docs/research/UPSTREAM_RESEARCH.md`.
 
-## Shape of the system
+## Shape of Mode A
 
 ```
-Wiki.js A ──webhook (hint)──▶ capture ─▶ canonicalizer ─▶ SQLite
-   ▲                                                     │
-   │ REST: PATCH (apply)                                  ▼
-   │                                          revision KA (SWM, sender-key encrypted)
-   │                                                     │
-   └──── inbound applier ◀── verify ◀── SSE + SPARQL poll┘
-                                                         │
-                                       /api/chat: ACKs, inventories, recovery
+ humans ──▶ Wiki.js 3.x (authoritative) ──webhook (hint)──▶ bridge
+                 ▲   │                                      │
+                 │   └── REST re-read + hash verify ◀────────┘
+                 │                                          │
+     suggestions │                              revision KA (SWM, local)
+     (never a    │                                          │
+      PATCH)     │                                          ▼
+                 └────────────── DKG node ── Shared Context Graph
+                                                  ▲
+                                                  │ read / query
+                                    coworker DKG nodes & agents
 ```
 
-- **Two directions, one record.** A page edit becomes an immutable revision with a
-  content-addressed `revisionId` and `parentRevisionIds`. Other installations apply
-  it, or keep it as a `proposed` branch when it diverges.
-- **Global identity.** `pageId = urn:uuid:…` is minted once and is independent of
-  `siteId`, `wikiPageId` and `path`, so renames and moves do not fork history and
-  the same page is recognisable across installations.
-- **Bodies are chunked.** One revision becomes one envelope plus N Markdown chunks,
-  each serialized literal under the DKG safe ceiling (60,000 Java MUTF-8 bytes; the
-  bridge budgets 48 KiB). `docs/architecture/DATA_MODEL.md`.
+- **Wiki.js is authoritative for accepted text.** The bridge never `PATCH`es a page
+  in shared mode. A proposal from an agent or a peer becomes a Wiki.js edit
+  suggestion; a human approves it.
+- **The graph is the agent-facing memory.** Accepted pages become immutable,
+  content-addressed revisions in SWM, queryable by agents with graph membership.
+- **Local share is not remote delivery.** On a zero-chain graph a `swm/share` can
+  succeed locally while peers read nothing (`FEASIBILITY_REPORT.md` §3.1, §3.2). The
+  bridge tracks `local-shared` and `peer-delivered` as separate states, and coworker
+  agent access is only claimed where delivery is verified.
 - **Private by default.** Unmapped namespaces and private pages never leave their
-  wiki. Content goes into SWM Knowledge Assets sealed to the graph's members. VM
-  (on-chain) publishing is out of MVP scope. Unencrypted `wm/import-file` is never
-  used for page bodies. Cross-graph moves are blocked as disclosure events.
-- **No silent overwrite.** Concurrent edits are both retained; a merge must cite
-  every tip. There is no last-writer-wins and no CRDT in the MVP.
-- **Durability outlives SWM.** Revisions are kept in local SQLite past the graph's
-  TTL, so a late joiner can recover history from a peer after SWM expires.
-- **Agents propose, humans approve.** Agent-authored changes use Wiki.js edit
-  suggestions (`/suggestions/self`); drafts are the only direct write.
-  `docs/protocols/AUTHORIZATION_MODEL.md`.
+  wiki. VM (on-chain) publishing is out of scope. Unencrypted `wm/import-file` is
+  never used for page bodies.
+- **Agents propose, humans approve.** Contributions are Wiki.js suggestions,
+  comments/annotations, or drafts in a delegated prefix. There is no publish tool and
+  no silent auto-publish.
+
+## Shape of Mode C (preserved, optional)
+
+```
+ Wiki.js A ── bridge A ─┐
+ Wiki.js B ── bridge B ─┼──▶ one Context Graph (SWM) ◀── revision DAG
+ Wiki.js C ── bridge C ─┘
+```
+
+No site is authoritative. Every edit is a revision with `parentRevisionIds`;
+divergent branches are retained as `proposed` and resolved by an explicit merge that
+cites every tip. Loop prevention is content-based. Recovery rehydrates a retained
+revision from a peer after SWM expires. Full detail: `docs/protocols/SYNC_PROTOCOL.md`
+§Modes.
 
 ## Repository layout
 
@@ -69,6 +121,7 @@ src/config/     Zod multi-workspace configuration
 src/domain/     revision envelopes, DAG decisions, namespace policy
 src/storage/    SQLite bridge state (one database per workspace)
 src/adapters/   typed Wiki.js 3.x and DKG V10 HTTP clients
+src/sync/       capture, webhook, inbound verify/apply, echo, DAG, chat
 src/cli/        doctor, init, workspace list, sync [--dry-run]
 tests/unit/     Vitest suites; no network
 tests/contract/ recorded fixture replays
@@ -76,7 +129,8 @@ tests/integration/ fake Wiki.js + DKG over real SQLite
 docs/research/  upstream evidence and feasibility
 docs/architecture/  system, data model, threat model
 docs/protocols/  sync, recovery, authorization
-docs/adr/       10 decision records
+docs/adr/       14 decision records
+docs/BACKLOG.md Milestones A–G and issue plan
 ```
 
 ## Development
@@ -105,6 +159,7 @@ Node `>=22.13.0`, pnpm `10.32.1`. `package.json` has no `preinstall`/`install`/
 | How replication and recovery work | `docs/protocols/` |
 | What can go wrong | `docs/architecture/THREAT_MODEL.md` |
 | How it is proven | `docs/TEST_PLAN.md` |
+| What is next, item by item | `docs/BACKLOG.md` |
 | How agents drive it | `AGENTS.md`, `SKILL.md` |
 
 ## Licence

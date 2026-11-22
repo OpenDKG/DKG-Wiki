@@ -1,4 +1,4 @@
-export const SCHEMA_VERSION = 2
+export const SCHEMA_VERSION = 3
 
 /** Exact bridge-local schema from docs/architecture/DATA_MODEL.md §5. */
 export const SCHEMA_SQL = `
@@ -43,6 +43,7 @@ CREATE TABLE revisions (
   path TEXT NOT NULL,
   locale TEXT NOT NULL,
   title TEXT NOT NULL,
+  operation TEXT NOT NULL,
   deleted INTEGER NOT NULL,
   content_hash TEXT NOT NULL,
   body BLOB,
@@ -141,6 +142,7 @@ WHEN NOT (
   AND NEW.path IS OLD.path
   AND NEW.locale IS OLD.locale
   AND NEW.title IS OLD.title
+  AND NEW.operation IS OLD.operation
   AND NEW.deleted IS OLD.deleted
   AND NEW.content_hash IS OLD.content_hash
   AND NEW.body IS OLD.body

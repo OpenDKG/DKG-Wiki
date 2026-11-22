@@ -89,6 +89,7 @@ export function localRevisionRow(
     path: revision.path,
     locale: revision.locale,
     title: revision.title,
+    operation: revision.operation,
     deleted: revision.operation === 'delete' ? 1 : 0,
     content_hash: revision.contentHash,
     body: revision.operation === 'delete' ? null : Buffer.from(revision.content, 'utf8'),

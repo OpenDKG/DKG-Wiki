@@ -57,6 +57,7 @@ function appliedRevision(content: string) {
     path: revision.path,
     locale: revision.locale,
     title: revision.title,
+    operation: 'create',
     deleted: 0,
     content_hash: revision.contentHash,
     body: Buffer.from(content, 'utf8'),

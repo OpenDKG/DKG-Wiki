@@ -62,6 +62,8 @@ function writeConfig(
     path,
     JSON.stringify({
       dataDir: join(directory, 'data'),
+      mode: 'federated',
+      inbound: { mode: 'federated-apply', automaticPublishing: false },
       recovery: { peers },
       workspaces: [
         {
@@ -1154,6 +1156,8 @@ describe('P4 DAG and replica ACKs', () => {
 function captureContext(directory: string, dkg: FakeDkgServer, wikiUrl: string): CaptureContext {
   const config = parseConfig({
     dataDir: join(directory, 'data'),
+    mode: 'federated',
+    inbound: { mode: 'federated-apply', automaticPublishing: false },
     workspaces: [
       {
         workspaceId,

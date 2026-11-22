@@ -37,6 +37,8 @@ function context(
 ): InboundContext {
   const config = parseConfig({
     dataDir: ':memory:',
+    mode: 'federated',
+    inbound: { mode: 'federated-apply', automaticPublishing: false },
     workspaces: [
       {
         workspaceId,
@@ -298,5 +300,70 @@ describe('inbound scan', () => {
     expect(report.items[1]).toMatchObject({ action: 'skipped', code: 'OUT_OF_SCOPE' })
     // One millisecond before the retryable revision, not at the newer skipped one.
     expect(report.cursor).toBe('2026-11-21T09:59:59.999Z')
+  })
+
+  it('keeps a stored merge revision a merge, so a missing tip is still refused', async () => {
+    const dkg = await startFakeDkg({ participants: { docs: [foreignAuthor] } })
+    servers.push(dkg)
+    const base = seedRevision(dkg, {
+      pageId,
+      content: '# base\n',
+      path: '/docs/merge',
+      operation: 'create',
+      createdAt: '2026-11-21T10:00:00.000Z'
+    })
+    const left = seedRevision(dkg, {
+      pageId,
+      content: '# left\n',
+      path: '/docs/merge',
+      parentRevisionIds: [base.revision.revisionId],
+      createdAt: '2026-11-21T10:01:00.000Z'
+    })
+    const right = seedRevision(dkg, {
+      pageId,
+      content: '# right\n',
+      path: '/docs/merge',
+      parentRevisionIds: [base.revision.revisionId],
+      createdAt: '2026-11-21T10:02:00.000Z'
+    })
+    // A merge that cites only one of the two tips must stay refused after a restart,
+    // when it is re-applied from the SQLite row instead of the graph.
+    const merge = seedRevision(dkg, {
+      pageId,
+      content: '# merged\n',
+      path: '/docs/merge',
+      operation: 'merge',
+      parentRevisionIds: [left.revision.revisionId],
+      createdAt: '2026-11-21T10:03:00.000Z'
+    })
+
+    const inbound = context(dkg)
+    for (const seed of [base, left, right]) {
+      inbound.store.appendRevision(localRevisionRow(seed.revision, seed.chunks))
+    }
+    inbound.store.appendRevision(localRevisionRow(merge.revision, merge.chunks, 'proposed'))
+    inbound.store.upsertPageState({
+      context_graph_id: 'docs',
+      global_page_id: pageId,
+      wiki_site_id: siteId,
+      wiki_page_id: null,
+      path: '/docs/merge',
+      locale: 'en',
+      is_private_flag: 0,
+      accepted_head_ids_json: JSON.stringify([left.revision.revisionId, right.revision.revisionId]),
+      last_applied_rev_id: null,
+      last_exported_rev_id: left.revision.revisionId,
+      wiki_version_id: null,
+      state: 'divergent',
+      last_error: null,
+      updated_at: '2026-11-21T10:03:00.000Z'
+    })
+
+    const report = await scanInbound(inbound, { candidates: [] })
+    expect(report.items[0]).toMatchObject({
+      revisionId: merge.revision.revisionId,
+      action: 'retained',
+      code: 'MERGE_MISSING_TIP'
+    })
   })
 })

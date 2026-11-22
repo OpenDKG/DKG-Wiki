@@ -135,6 +135,35 @@ Consequences for the plan:
    unavailable, the same peer-ACK path falls back to per-node SWM plus encrypted
    `/api/chat` without operator intervention.
 
+### 3.2 What the zero-chain SWM finding means for Mode A
+
+The finding above was recorded for the federated design, but it decides the Shared
+Wiki deployment too, so it is restated in Mode A terms:
+
+- **Mode A does not depend on cross-node delivery.** The authoritative Wiki.js, the
+  bridge and the team's DKG node run together. The bridge writes to its own node's
+  SWM, and an agent configured against that node reads it directly. That path is
+  local and works without a registered chain; it is the default Mode A deployment.
+- **`swm/share` success is a local write, not replication.** The bridge stores
+  `local-shared` (node confirmed `swmShared: true`) and `peer-delivered` (a peer ACK
+  or a verified pull) as separate states. A coworker's DKG node is only claimed to
+  hold the knowledge when the second state is true. On a zero-chain graph the normal
+  result for a peer is "not delivered", and the UI/tooling must say so rather than
+  implying the graph gossiped the revision.
+- **Coworker agents need a verified path, not an assumption.** For a pilot, an agent
+  either queries the team's node through the bridge/native surface, or its own node
+  only after delivery is verified. The Milestone F pilot measures the split instead
+  of reporting a single "synced" number.
+- **A chain-registered Context Graph may improve delivery later.** If an operator
+  registers the graph and peers accept the authority, `peer-delivered` can become the
+  normal state. Mode A is designed to use that improvement when it is proven, and to
+  work without it otherwise.
+
+None of this weakens the confidentiality result (G1): a non-member still reads
+nothing. It means availability is a separate, measurable claim — which is exactly
+the distinction Mode A needs, because the wiki itself, not the graph, is the system
+of record.
+
 ## 4. Effort
 
 Rough, one experienced engineer, excluding review:

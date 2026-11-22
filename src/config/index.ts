@@ -1,6 +1,11 @@
 import { readFileSync } from 'node:fs'
 import { z } from 'zod'
-import { normalizePath } from '../domain/workspaces/policy.js'
+import {
+  BRIDGE_MODES,
+  INBOUND_MODES,
+  isFederatedApplyAllowed,
+  normalizePath
+} from '../domain/workspaces/policy.js'
 
 /**
  * Scopes a bridge token may never hold. `manage:pages` alone would allow
@@ -82,6 +87,18 @@ export const workspaceConfigSchema = z.object({
 export const configSchema = z
   .object({
     dataDir: z.string().min(1).default('./data'),
+    /** Deployment shape: Mode A `shared`, Mode B `protected`, Mode C `federated`. */
+    mode: z.enum(BRIDGE_MODES).default('shared'),
+    /**
+     * Inbound policy. Mode A/B retain verified remote revisions for review and never
+     * write to Wiki.js; only Mode C may apply them (ADR-0011).
+     */
+    inbound: z
+      .object({
+        mode: z.enum(INBOUND_MODES).default('proposals-only'),
+        automaticPublishing: z.literal(false).default(false)
+      })
+      .default({ mode: 'proposals-only', automaticPublishing: false }),
     /** Serialized RDF literal budget; 48 KiB keeps room under the 60,000-byte ceiling. */
     chunkBudgetBytes: z.number().int().min(1_024).max(60_000).default(48 * 1024),
     maxKaBytes: z.number().int().min(65_536).default(3 * 1024 * 1024),
@@ -102,6 +119,14 @@ export const configSchema = z
     const workspaceIds = new Set<string>()
     const siteGraphs = new Set<string>()
     const prefixes = new Set<string>()
+
+    if (!isFederatedApplyAllowed(config.mode) && config.inbound.mode === 'federated-apply') {
+      ctx.addIssue({
+        code: 'custom',
+        path: ['inbound', 'mode'],
+        message: `federated-apply requires mode "federated", not "${config.mode}"`
+      })
+    }
 
     for (const [index, workspace] of config.workspaces.entries()) {
       const at = ['workspaces', index] as const
@@ -209,6 +234,10 @@ export function loadConfigFromEnv(env: NodeJS.ProcessEnv = process.env): Config 
   return parseConfig(
     {
       ...(env.BRIDGE_DATA_DIR ? { dataDir: env.BRIDGE_DATA_DIR } : {}),
+      ...(env.BRIDGE_MODE ? { mode: env.BRIDGE_MODE } : {}),
+      ...(env.BRIDGE_INBOUND_MODE
+        ? { inbound: { mode: env.BRIDGE_INBOUND_MODE } }
+        : {}),
       ...(env.BRIDGE_DRY_RUN ? { dryRun: env.BRIDGE_DRY_RUN !== '0' } : {}),
       ...(env.DKG_ALLOW_REMOTE === '1' ? { allowRemote: true } : {}),
       workspaces: [

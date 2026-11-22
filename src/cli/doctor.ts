@@ -20,6 +20,12 @@ export interface DoctorCheck {
 export async function runDoctor(config: Config, io: CliIo, json: boolean): Promise<number> {
   const checks: DoctorCheck[] = []
 
+  checks.push({
+    name: 'mode',
+    status: 'ok',
+    detail: `${config.mode} (inbound ${config.inbound.mode}; automatic publishing off)`
+  })
+
   checks.push(
     compareVersions(process.versions.node, NODE_MIN_VERSION) >= 0
       ? { name: 'node', status: 'ok', detail: `${process.versions.node} (>= ${NODE_MIN_VERSION})` }

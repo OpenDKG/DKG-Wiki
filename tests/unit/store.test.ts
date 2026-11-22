@@ -1,4 +1,4 @@
-import { mkdtempSync, rmSync, statSync } from 'node:fs'
+import { mkdirSync, mkdtempSync, rmSync, statSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import Database from 'better-sqlite3'
@@ -37,6 +37,7 @@ const revision = (id: string): RevisionRow => ({
   path: '/docs/guide',
   locale: 'en',
   title: 'Guide',
+  operation: 'create',
   deleted: 0,
   content_hash: `sha256:${'c'.repeat(64)}`,
   body: Buffer.from('body'),
@@ -316,6 +317,51 @@ describe('sqlite store', () => {
     }
     expect(store.recordWebhookDelivery(delivery)).toBe(true)
     expect(store.recordWebhookDelivery(delivery)).toBe(false)
+    store.close()
+  })
+
+  it('migrates a v2 store and reads a retained revision', () => {
+    const directory = dataDir()
+    mkdirSync(directory, { recursive: true })
+    const db = new Database(join(directory, 'wikijs-dkg.sqlite'))
+    db.exec(`
+      CREATE TABLE schema_meta (version INTEGER NOT NULL);
+      INSERT INTO schema_meta (version) VALUES (2);
+      CREATE TABLE revisions (
+        revision_id TEXT PRIMARY KEY,
+        global_page_id TEXT NOT NULL,
+        parents_json TEXT NOT NULL,
+        author_identity TEXT NOT NULL,
+        origin_workspace_id TEXT NOT NULL,
+        schema_version INTEGER NOT NULL,
+        path TEXT NOT NULL,
+        locale TEXT NOT NULL,
+        title TEXT NOT NULL,
+        deleted INTEGER NOT NULL,
+        content_hash TEXT NOT NULL,
+        body BLOB,
+        chunk_hashes_json TEXT NOT NULL,
+        ka_name TEXT,
+        acceptance TEXT NOT NULL,
+        received_at TEXT NOT NULL,
+        applied_at TEXT
+      );
+      INSERT INTO revisions VALUES (
+        'sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa',
+        'urn:uuid:11111111-1111-4111-8111-111111111111', '[]', 'did:dkg:agent:0xabc',
+        'urn:uuid:33333333-3333-4333-8333-333333333333', 2, '/docs/guide', 'en', 'Guide',
+        0, 'sha256:cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc',
+        NULL, '[]', NULL, 'proposed', '2026-11-21T10:01:00.000Z', NULL
+      );
+    `)
+    db.close()
+
+    const store = openStore({ dataDir: directory })
+    const migrated = store.getRevision(
+      'sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa'
+    )
+    expect(migrated?.operation).toBe('update')
+    expect(store.db.prepare('SELECT version FROM schema_meta').get()).toEqual({ version: 3 })
     store.close()
   })
 

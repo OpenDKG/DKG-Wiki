@@ -15,15 +15,20 @@ Usage:
   wikijs-dkg doctor [--config <path>] [--json]
   wikijs-dkg init --wikijs-url <url> --site-id <uuid> --token <pat> \\
       --dkg-url <url> --dkg-token <token> --context-graph <id> \\
+      [--mode shared|protected|federated] \\
       [--namespace <prefix>]... [--exclude <prefix>]... [--data-dir <dir>] \\
       [--workspace-id <urn:uuid>] [--allow-remote] [--force] [--json]
   wikijs-dkg workspace list [--config <path>] [--json]
-  wikijs-dkg sync [--dry-run] [--direction inbound|outbound|both] \\
+  wikijs-dkg sync [--dry-run] [--direction inbound|outbound|both] [--repair-heads] \\
       [--config <path>] [--json]
 
+\`mode\` defaults to \`shared\` (Mode A): Wiki.js is authoritative, pages export to
+the Context Graph, and verified inbound revisions are retained as proposals instead
+of being applied. Only \`--mode federated\` (Mode C) may apply remote revisions.
 \`sync --dry-run\` plans revisions and prints deterministic quad summaries; live
-\`sync\` captures, drains the outbox and repairs advisory heads. \`--direction\`
-defaults to \`both\`: outbound capture plus an inbound scan. VM publishing is
+\`sync\` captures, drains the outbox and (Mode C) repairs advisory heads.
+\`--direction\` defaults to \`both\`: outbound capture plus an inbound scan.
+\`--repair-heads\` rebuilds advisory heads on demand in Mode A/B. VM publishing is
 never called.
 Configuration defaults to $WIKIJS_DKG_CONFIG or ./wikijs-dkg.config.json.`
 
@@ -48,6 +53,7 @@ export async function runCli(
         help: { type: 'boolean' },
         force: { type: 'boolean' },
         'dry-run': { type: 'boolean' },
+        'repair-heads': { type: 'boolean' },
         'allow-remote': { type: 'boolean' },
         'wikijs-url': { type: 'string' },
         'site-id': { type: 'string' },
@@ -57,6 +63,7 @@ export async function runCli(
         'context-graph': { type: 'string' },
         'create-context-graph': { type: 'string' },
         'workspace-id': { type: 'string' },
+        mode: { type: 'string' },
         'data-dir': { type: 'string' },
         direction: { type: 'string' },
         'chunk-budget': { type: 'string' },
@@ -93,6 +100,7 @@ export async function runCli(
           force: parsed.values.force === true,
           json,
           dataDir: stringValue(parsed, 'data-dir') ?? './data',
+          mode: stringValue(parsed, 'mode'),
           allowRemote: parsed.values['allow-remote'] === true,
           workspaceId: stringValue(parsed, 'workspace-id'),
           wikijsUrl: required(parsed, 'wikijs-url'),
@@ -120,6 +128,7 @@ export async function runCli(
       return await runSync(loadConfig({ configPath }), {
         dryRun: parsed.values['dry-run'] === true,
         direction: syncDirection(parsed),
+        repairHeads: parsed.values['repair-heads'] === true,
         json
       }, io)
     }

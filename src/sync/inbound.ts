@@ -18,7 +18,13 @@ import {
   type RevisionEnvelope,
   type RevisionOperation
 } from '../domain/revisions/envelope.js'
-import { matchPagePath, normalizePath, type WorkspacePolicy } from '../domain/workspaces/policy.js'
+import {
+  isFederatedApplyAllowed,
+  matchPagePath,
+  normalizePath,
+  type BridgeMode,
+  type WorkspacePolicy
+} from '../domain/workspaces/policy.js'
 import type { PageStateRow, RevisionRow, Store } from '../storage/store.js'
 import { globalLockKey, pathLockKey, wikiLockKey, withOrderedLocks } from './locks.js'
 import { clearEcho, readEcho, recordEcho } from './echo.js'
@@ -75,6 +81,8 @@ export interface InboundContext {
   wiki: WikiJsClient
   dkg: DkgClient
   store: Store
+  /** Overrides `config.mode`; Mode A `shared` by default (ADR-0011). */
+  mode?: BridgeMode
   now?: () => Date
   memberCacheTtlMs?: number
 }
@@ -400,6 +408,7 @@ function revisionRowFor(verified: VerifiedRevision, now: string): RevisionRow {
     path: envelope.path,
     locale: envelope.locale,
     title: envelope.title,
+    operation: envelope.operation,
     deleted: envelope.operation === 'delete' ? 1 : 0,
     content_hash: envelope.contentHash,
     body: envelope.operation === 'delete' ? null : Buffer.from(envelope.content, 'utf8'),
@@ -528,6 +537,10 @@ export async function scanInbound(
   options: InboundScanOptions = {}
 ): Promise<InboundScanReport> {
   const dryRun = options.dryRun === true
+  // Dry-run reports the same retention outcome the live path would produce.
+  const retainOnly = isFederatedApplyAllowed(context.mode ?? context.config.mode)
+    ? {}
+    : { code: 'SHARED_MODE_PROPOSAL_REQUIRED' }
   const discovered =
     options.candidates ??
     (await discoverInboundRevisions({
@@ -573,7 +586,12 @@ export async function scanInbound(
           item = skip(candidate, state.state === 'blocked_locked' ? 'BLOCKED_LOCKED' : 'PATH_CONFLICT')
         } else {
           item = dryRun
-            ? { revisionId: candidate.revisionId, pageId: candidate.pageId, action: 'planned' }
+            ? {
+                revisionId: candidate.revisionId,
+                pageId: candidate.pageId,
+                action: 'planned',
+                ...retainOnly
+              }
             : await applyStoredRevision(context, existing)
         }
       } else {
@@ -602,15 +620,20 @@ export async function scanInbound(
             revisionId: result.revision.envelope.revisionId,
             pageId: result.revision.envelope.pageId,
             path: result.revision.envelope.path,
-            action: 'planned'
+            action: 'planned',
+            ...retainOnly
           }
         } else {
           const created = retainRevision(context, result.revision)
           if (created) report.retained += 1
           item = await applyRetainedRevision(context, result.revision)
           // An ACK claims a replica holds the revision: only an applied, or a fully
-          // retained divergent, revision counts; a failed apply must not.
-          if (item.action === 'applied' || item.code === 'DIVERGENT') {
+          // retained divergent/proposal, revision counts; a failed apply must not.
+          if (
+            item.action === 'applied' ||
+            item.code === 'DIVERGENT' ||
+            item.code === 'SHARED_MODE_PROPOSAL_REQUIRED'
+          ) {
             queueInboundAck(context, result.revision)
           }
         }
@@ -718,6 +741,17 @@ export async function applyRetainedRevision(
 ): Promise<InboundItem> {
   const { envelope } = verified
   const siteId = context.workspace.wikijs.siteId
+  if (!isFederatedApplyAllowed(context.mode ?? context.config.mode)) {
+    // Mode A/B: Wiki.js is authoritative. A verified remote revision is retained for
+    // review and proposal routing; it is never written to a wiki page (ADR-0011).
+    return {
+      revisionId: envelope.revisionId,
+      pageId: envelope.pageId,
+      path: normalizePath(envelope.path),
+      action: 'skipped',
+      code: 'SHARED_MODE_PROPOSAL_REQUIRED'
+    }
+  }
   const known = context.store.getPageState(context.workspace.contextGraphId, envelope.pageId)
   const held = [
     globalLockKey(context.workspace.contextGraphId, envelope.pageId),
@@ -752,7 +786,7 @@ function verifiedFromRow(row: RevisionRow, context: InboundContext): VerifiedRev
     pageId: row.global_page_id,
     revisionId: row.revision_id,
     parentRevisionIds: parents,
-    operation: row.deleted === 1 ? 'delete' : 'update',
+    operation: row.operation,
     path: row.path,
     locale: row.locale,
     title: row.title,

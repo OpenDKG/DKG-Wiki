@@ -1,21 +1,25 @@
 # Test plan
 
 Rule: no test reaches the public internet. Wiki.js and DKG are replaced by
-fixtures and contract tests recorded from the pinned versions. The P7 three-node
-demo is the only place real services talk to each other, and it runs on the PoC
-host, not in CI.
+fixtures and contract tests recorded from the pinned versions. The pilot
+(Milestone F) is the only place real services talk to each other, and it runs on an
+operator host, not in CI.
+
+Three suites are named by mode. **Mode C tests are not deleted** when Mode A is the
+default: they stay in CI as the federation regression suite behind `mode:
+federated`.
 
 ## 1. Layers
 
 | Layer | What it proves | Runs in |
 | --- | --- | --- |
-| Unit | JCS/revision ids, chunking, DAG decisions, echo suppression, policy, state machines | CI, every push |
-| Contract | Our clients speak the recorded shapes of `3.5.0` / `v10.0.27` | CI |
-| Integration | Bridge ↔ fake Wiki.js ↔ fake DKG, real SQLite | CI |
-| System | Real Wiki.js + DKG containers, seeded corpus, two bridges | Nightly/manual |
-| Drill | Kill at each step boundary; expire SWM; late join | Manual before release |
-| Demo | Three independent nodes, A/B/C replication | Before pilot |
-| Security | Refusal rules, log leakage, oversized input, hostile inbound revision | CI + P7 |
+| Unit | JCS/revision ids, chunking, DAG decisions, echo suppression, policy, mode gating, proposal routing, state machines | CI, every push |
+| Contract | Our clients speak the recorded shapes of `3.5.0` / `v10.0.27`, including `/_mcp` tool descriptions where used | CI |
+| Integration | Bridge ↔ fake Wiki.js ↔ fake DKG, real SQLite; Mode A and Mode C configurations | CI |
+| System | Real Wiki.js + DKG containers, seeded corpus, one bridge (Mode A) or two bridges (Mode C) | Nightly/manual |
+| Drill | Mode C: kill at each step boundary, expire SWM, late join. Mode B: restore from backup on a clean host | Manual before release |
+| Pilot | One authoritative wiki + coworker DKG nodes/agents; measure `local-shared` vs `peer-delivered` | Before release |
+| Security | Refusal rules, log leakage, oversized input, hostile inbound revision, shared-mode no-write | CI + Milestone F |
 
 ## 2. Unit targets (with acceptance)
 
@@ -26,10 +30,13 @@ host, not in CI.
 | JCS canonicalizer | Key ordering by UTF-16 code unit; no whitespace; UTF-8; stable across runs; emoji and control characters |
 | Revision identity | Reordering `parentRevisionIds` changes the id; whitespace-only body change changes `contentHash`; a metadata-only rename changes `revisionId`; chunk budget change does **not** change `revisionId` |
 | Global identity | `globalPageId` survives rename/move/restore; two sites never share one; `pageKey` derived only from `globalPageId` |
-| DAG decisions | fast-forward, merge, content-equal sibling, divergent → `proposed`, unknown parent → gap; a merge missing a tip is refused |
-| Echo suppression | applied-then-captured exports nothing; human no-op save exports nothing; unrelated edit exports once |
+| DAG decisions | fast-forward, merge, content-equal sibling, divergent → `proposed`, unknown parent → gap; a merge missing a tip is refused (Mode C) |
+| Echo suppression | applied-then-captured exports nothing; human no-op save exports nothing; unrelated edit exports once (Mode C) |
 | Policy | prefix matching, normalisation, private default, deny list, cross-graph refusal |
-| State machine | Legal transitions only; `awaiting_recovery` never emits a share; `proposed` never becomes `accepted` without a citing merge |
+| Mode gating | `mode` defaults to `shared`; `shared` + `inbound.mode: federated-apply` is refused; `shared` + `proposals-only` validates; `federated` + `federated-apply` validates; unknown mode/version rejected; a workspace cannot change mode without re-enrolment |
+| Proposal routing | verified revision + allowlisted target → one `PUT .../suggestions/self`; replay → no second submission; content-equal → no suggestion; partial → not routed; proposals disabled → retained + reported; `423` → `blocked_locked` |
+| Delivery states | `local-shared` set only on confirmed `swmShared: true`; `peer-delivered` requires ACK/pull; status output keeps them separate; empty `recovery.peers` reports `not-configured`, not failure |
+| State machine | Legal transitions only; `awaiting_recovery` never emits a share; `proposed` never becomes `accepted` without a citing merge (Mode C) |
 | Peer messages | inventory digest detects truncation; duplicate `messageId` is a no-op; ACK dedupe |
 
 ## 3. Contract fixtures
@@ -43,6 +50,7 @@ Recorded once from the pinned versions, committed as JSON, replayed in CI:
 - `tests/fixtures/wikijs-3.5.0/page-search.json` — `{ results, totalHits }`
 - `tests/fixtures/wikijs-3.5.0/page-deleted.json` — recycle-bin entry with `pageId`, `icon`, `editor`, `deletedBy`
 - `tests/fixtures/wikijs-3.5.0/suggestion-create.json` (P6, gate G3; `{ ok, submission: { id, updatedAt } }`)
+- `tests/fixtures/wikijs-3.5.0/mcp-discover.json`, `mcp-pages.json`, `mcp-history.json`, `mcp-suggest-edit.json` — **Proposed**: recorded `/_mcp` tool metadata, to pin the names the docs use without copying AGPL code
 - `tests/fixtures/dkg-10.0.27/ka-create.json`, `swm-share-503.json`, `ka-state.json`
 - `tests/fixtures/dkg-10.0.27/oversized-literal-400.json`
 - `tests/fixtures/dkg-10.0.27/sse-memory-graph-changed.txt`, `sse-project-synced.txt`
@@ -50,63 +58,115 @@ Recorded once from the pinned versions, committed as JSON, replayed in CI:
 
 Fixture rule: a fixture without the pinned revision in its filename or header is
 rejected in review. If upstream changes a shape, the contract test fails before the
-integration test does.
+integration test does. `/_mcp` fixtures record **metadata and request/response
+shapes**, never copied Wiki.js source or prompts.
 
 ## 4. Integration scenarios
+
+### 4.1 Shared path (common)
 
 1. **Happy outbound** — one page, one revision KA, head points at it.
 2. **Replay** — the same webhook 100×; exactly one revision, no extra DKG writes.
 3. **Missed webhook** — poll finds the edit; identical result.
 4. **Rename** — path changes, `globalPageId` stable, new revision, history contiguous.
 5. **Delete/restore** — tombstone then ordinary revision; history retained.
-6. **Inbound fast-forward** — a revision from the fake graph is `PATCH`ed, verified,
-   `last_applied_rev_id` recorded.
-7. **Inbound create** — a page unknown locally is created with `POST`.
-8. **Loop prevention** — after an inbound apply, a webhook for that page produces
-   zero outbound revisions; repeat 10× and assert `echo_suppressed_total == 10`.
-9. **Divergence** — two children of one parent: both stored, one `proposed`, no
-   page overwrite; a valid merge applies and supersedes both.
-10. **Bad merge** — a merge missing a tip is refused with `MERGE_MISSING_TIP`; a normal page save while divergent exports nothing.
-11. **Locked page** — `423` → `blocked_locked`, no retry storm, no unlock call.
-12. **Path collision** — two global ids at one path → `path_conflict`, no overwrite.
-13. **Share 503** — `awaiting_recovery`, no resubmission, resolves when job ends.
-14. **Oversized page** — split path or typed error; never a truncated body.
-15. **Partial chunks** — one chunk missing → `partial: true` with indices.
-16. **Tampered revision** — altered body or parent list fails verification, is not
-    stored as accepted, and is reported.
-17. **Non-member sender** — revision from an agent outside the graph is rejected.
-18. **Private/out-of-scope** — a page outside the allowlist is neither exported nor
-    applied; a cross-graph move is refused.
-19. **SSE reconnect** — drop the stream, edit, reconnect: one scan catches up.
-20. **Inventory gap** — B's inventory shows a revision C lacks; C requests and
+6. **Private/out-of-scope** — a page outside the allowlist is neither exported nor
+   routed; a cross-graph move is refused.
+7. **Partial chunks** — one chunk missing → `partial: true` with indices.
+8. **Tampered revision** — altered body or parent list fails verification, is not
+   stored as accepted or routed, and is reported.
+9. **Non-member sender** — revision from an agent outside the graph is rejected.
+10. **Token scope** — read-only token cannot apply or suggest; `manage:*` and
+    `use:mcp` on the bridge are refused at boot.
+11. **Concurrent builders** — two capture workers for one page serialise.
+
+### 4.2 Mode A — Shared Wiki
+
+12. **No inbound write** — a verified graph revision produced by another workspace is
+    routed as a suggestion; the fake Wiki.js asserts it received **no `PATCH`** and no
+    page create outside a delegated draft prefix.
+13. **Proposal dedupe** — replaying the same revision scan yields one submission and
+    one audit row; a second suggestion for the same body is not created.
+14. **Approval trace** — simulate `submission:approve`; the next capture produces a
+    revision attributed to the reviewer, and the audit row links `submissionId` to
+    the resulting `revisionId`.
+15. **Proposal refused** — `proposals.enabled=false` → retained, reported, no
+    suggestion; `423` → `blocked_locked`; proposal over `maxBytes` → typed refusal.
+16. **Unmatched proposal** — a revision for a page outside the allowlist or absent
+    locally is retained and reported `UNMATCHED_PROPOSAL`/`out_of_scope`; nothing is
+    created.
+17. **Local-only deployment** — empty `recovery.peers`; export and read succeed;
+    status shows `local-shared` with `peer-delivered: not-configured`.
+18. **Delivery honesty** — local share succeeds, peer answers `503`; status shows
+    `local-shared` and **not** `peer-delivered`; the revision remains readable on the
+    local node and by the bridge.
+19. **Config refusal** — `mode: shared` + `inbound.mode: federated-apply` exits at startup with
+    a message naming both fields.
+20. **Mode isolation** — the same code with `mode: federated` still applies revisions
+    and passes the Mode C suite; a shared workspace never enters the apply path.
+
+### 4.3 Mode C — Federated Wiki (preserved regression)
+
+21. **Inbound fast-forward** — a revision from the fake graph is `PATCH`ed, verified,
+    `last_applied_rev_id` recorded.
+22. **Inbound create** — a page unknown locally is created with `POST`.
+23. **Loop prevention** — after an inbound apply, a webhook for that page produces
+    zero outbound revisions; repeat 10× and assert `echo_suppressed_total == 10`.
+24. **Divergence** — two children of one parent: both stored, one `proposed`, no
+    page overwrite; a valid merge applies and supersedes both.
+25. **Bad merge** — a merge missing a tip is refused with `MERGE_MISSING_TIP`; a
+    normal page save while divergent exports nothing.
+26. **Locked page** — `423` → `blocked_locked`, no retry storm, no unlock call.
+27. **Path collision** — two global ids at one path → `path_conflict`, no overwrite.
+28. **Share 503** — `awaiting_recovery`, no resubmission, resolves when job ends.
+29. **Oversized page** — split path or typed error; never a truncated body.
+30. **SSE reconnect** — drop the stream, edit, reconnect: one scan catches up.
+31. **Inventory gap** — B's inventory shows a revision C lacks; C requests and
     receives it; both converge.
-21. **Rehydration** — author offline, SWM expired, peer re-shares from `revisions`;
+32. **Rehydration** — author offline, SWM expired, peer re-shares from `revisions`;
     `revisionId` and `contentHash` match; `fidelity: restored`.
-22. **Chat coordination** — manifests (`revision-available`, ACK, inventory,
+33. **Chat coordination** — manifests (`revision-available`, ACK, inventory,
     recovery-request) contain no body; a body-bearing message is a ≤64 KiB
     encrypted fragment that verifies before storage.
-23. **Token scope** — read-only token cannot apply; `manage:*` refused at boot.
-24. **Concurrent builders** — two capture workers for one page serialise; two
-    applies for one page serialise.
+
+### 4.4 Mode B — backup and restore
+
+34. **Backup manifest** — every artefact has a checksum and timestamp; a missing
+    checksum marks the backup invalid and the drill refuses to start.
+35. **Restore order** — Postgres → config/assets → bridge SQLite → Wiki.js → bridge;
+    a step out of order is detected by the drill harness.
+36. **Restored state verifies** — page hashes match the last exported revision, every
+    `revisionId` recomputes, no outbox row is `inflight`.
+37. **No duplicates after restore** — one capture cycle over the corpus creates zero
+    new revisions for unchanged pages.
+38. **Stale graph, restored wiki** — a graph revision newer than the restored wiki is
+    reported, not replayed; a human decision is required.
+39. **Backup never in the graph** — the harness asserts no backup artefact, path or
+    credential appears in any DKG request body or chat message.
+40. **Corrupt backup** — a tampered dump fails its checksum and the drill aborts with
+    the artefact name; it does not restore partially.
 
 ## 5. Fake upstream contract
 
 The fake Wiki.js is a Fastify app implementing only the routes in
 `docs/research/API_COMPATIBILITY.md`, with fixtures as responses and an assertion
 that no other route is called. It must model `PATCH`-only updates and `423` on a
-page flagged locked; a `POST` to the update path is a test failure.
+page flagged locked; a `POST` to the update path is a test failure. In shared mode
+the harness additionally fails the test on **any** `PATCH`, and on any `POST /pages`
+outside a delegated draft prefix.
 
 The fake DKG records requests, can emit SSE frames, can return `503` with
 `recoveryJobId`, `OVERSIZED_RDF_LITERAL`, a corrupted chunk, or a duplicate-owner
 conflict, and can simulate SWM expiry by refusing to serve a KA it previously
-accepted.
+accepted. It also models `swm/share` success **without** peer delivery, so status
+tests can distinguish `local-shared` from `peer-delivered`.
 
 Any test that calls an endpoint not on the list fails, which keeps scope honest.
 
-## 6. Recovery and late-joiner drill
+## 6. Mode C recovery and late-joiner drill
 
 Seed a corpus of 50 pages (mixed sizes, one > 1 MiB, one emoji-heavy, one deleted,
-one renamed, one with two divergent branches).
+one renamed, one with two divergent branches). Run with `mode: federated`.
 
 1. Full outbound capture from A; assert all invariants in `SYNC_PROTOCOL.md` §10.
 2. For each of: before revision write, after revision before head, after head
@@ -123,9 +183,25 @@ one renamed, one with two divergent branches).
 
 Pass criterion: 4/4 kill points, 3/3 replication checks, 2/2 recovery outcomes.
 
-## 7. Security tests
+## 7. Mode B backup and restore drill
 
-- Refusal rules 1–13 in `AUTHORIZATION_MODEL.md` §7.
+1. Seed a Mode A wiki (50 pages, assets, two users and one page rule) and run one
+   capture cycle.
+2. Take a backup: Postgres dump, `config.yml`, assets, bridge SQLite, manifest with
+   checksums.
+3. Record the checksums and the pre-restore revision ids/tips.
+4. Destroy the host (new container, empty volumes).
+5. Follow `RECOVERY_PROTOCOL.md` §3.3 exactly; start Wiki.js and the bridge.
+6. Compare: login works; page count matches; sample content hashes match; all
+   revision ids recompute; no `inflight` rows.
+7. Run one capture cycle; assert zero new revisions.
+8. Repeat with one corrupt artefact and assert the drill aborts before restore.
+
+Pass criterion: 8/8 steps, with the wall-clock RTO recorded.
+
+## 8. Security tests
+
+- Refusal rules 1–16 in `AUTHORIZATION_MODEL.md` §7.
 - Log capture assertion: no occurrence of a body sentinel in any log line.
 - Grep gate in CI: no `import-file`, `vm/publish`, `graphql`, or `manage:pages` in
   `src/`.
@@ -135,43 +211,68 @@ Pass criterion: 4/4 kill points, 3/3 replication checks, 2/2 recovery outcomes.
   normalised deterministically), 10 MiB inputs.
 - Fuzz the JCS canonicalizer with key-order permutations and lone surrogates.
 - Config fuzz: non-loopback DKG URL, short tokens, missing site id, empty namespace
-  list, `manage:*` token.
+  list, `manage:*` token, `use:mcp` on the bridge, shared + apply.
 - Assert that coordination manifests contain no `wjd:body`-like content, and that
   any body-bearing chat message is chunked (≤64 KiB), E2E encrypted and audited
   (`FEASIBILITY_REPORT.md` §3.1).
 
-## 8. Performance
+## 9. Performance
 
 Targets on a laptop-class host, 1k pages, average 8 KiB:
 
 - Full outbound capture < 10 min with concurrency 4.
-- Inbound apply of 1k revisions < 15 min.
+- Mode C inbound apply of 1k revisions < 15 min.
 - Steady-state poll < 2 s overhead when nothing changed.
 - Memory < 256 MiB RSS.
 - Outbox drain after a 10-minute DKG outage < 5 min.
 - Late joiner import of 1k pages from a warm peer < 30 min, including rehydration
   round-trips.
+- Mode B restore < 60 min for 1k pages, measured in the drill.
 
-## 9. CI gates
+## 10. CI gates
 
-`pnpm typecheck` → `pnpm test` → `pnpm build` on every push, plus:
+`pnpm check:forbidden` → `pnpm typecheck` → `pnpm test` → `pnpm build` on every
+push, plus:
 
 - no lifecycle scripts in `package.json`,
 - `license` is `Apache-2.0`, `engines.node` is `>=22.13.0`,
 - forbidden-API grep,
 - lockfile frozen.
 
-Nightly adds the system suite; release adds the drill, the security suite and the
-three-node demo.
+Nightly adds the system suite and the Mode C regression suite; release adds the
+Mode B drill, the security suite and the pilot.
 
-## 10. Phase exit criteria
+## 11. Milestone exit criteria
 
-| Phase | Proven by |
+| Milestone | Proven by |
 | --- | --- |
-| P1 | Full-scan test + fixtures for page get/search/history; global id assignment; allowlist enforcement |
-| P2 | Happy outbound + replay + dry-run quad diff + head repair |
-| P3 | Inbound fast-forward/create, loop prevention, `423`, `path_conflict`, SSE reconnect |
-| P4 | Divergence retained, merge validation, ACK/inventory exchange, gap request |
-| P5 | Post-TTL rehydration from a peer, chunked encrypted chat transport, drill 4/4, `UNRECOVERABLE` |
-| P6 | Twelve §21 tools, untrusted envelopes, proposal → approval → capture trace |
-| P7 | Security + fuzz + licence + perf, three-node demo, pilot sign-off |
+| A | Mode config validation (shared/federated, proposals-only/federated-apply), doc audit complete, existing suites still green |
+| B | Scenarios 1–11 and 12, 17, 19–20: export, proposals, no inbound write, local-only deployment |
+| C | Scenario 13–18 plus refusal rules 3–5: proposal dedupe, approval trace, unmatched/disabled proposals |
+| D | CLI wizard and Compose smoke test against fakes; one-page install guide executed on a clean host |
+| E | Mode B drill §7, 8/8, RTO recorded, backup manifest checksum test |
+| F | Security suite §8, performance §9, pilot with verified delivery accounting |
+| G | Mode C suite scenarios 21–33 unchanged and green |
+| P1–P4 (historical) | Full-scan fixtures, happy outbound + replay, inbound fast-forward + loop prevention, divergence + merge + ACK/inventory. All **Implemented** and **tested with mocks**; apply path now Mode C only. |
+| P5–P7 (historical) | Not built. Recovery/rehydration is Mode C (Milestone G); MCP and hardening are Milestones B/C/F. |
+
+## 17. Shared-mode and security test requirements
+
+This section is normative for the Mode A implementation. Section numbers 12–16 are
+reserved for the install, MCP-contract, backup-automation, pilot and release suites
+so references in issues do not shift.
+
+| ID | Requirement | Test |
+| --- | --- | --- |
+| S1 | In `mode: shared`, the bridge issues no `PATCH` and no page create outside a delegated draft prefix, on any path (webhook, poll, SSE, CLI, MCP). | Fake Wiki.js route assertion; process-level test for each trigger |
+| S2 | `mode: shared` + `inbound.mode: federated-apply` is refused at startup, with both field names in the message. | Config unit test + CLI exit-code test |
+| S3 | No surface can approve a suggestion, publish a draft, or clear an edit lock. | Source grep + MCP tool inventory + refusal test |
+| S4 | The bridge MCP binds loopback only and refuses a forwarded non-loopback request. | Integration test with spoofed `X-Forwarded-For` |
+| S5 | Every proposal, note and status response is wrapped as untrusted data; no page content appears in an error message or tool description. | Envelope schema test + log capture |
+| S6 | One open suggestion per `(pageId, revisionId)`; replay creates no duplicate and no duplicate audit row. | Integration scenario 13 |
+| S7 | The bridge token is least-privilege; `manage:*` and `use:mcp` are refused; the token never appears in logs, audit, MCP or status. | Config refusal tests + sentinel scan |
+| S8 | A partial or unverified revision is never routed as a suggestion. | Hostile inbound corpus, Mode A variant |
+| S9 | `local-shared` and `peer-delivered` are separate states in storage and output; a local share with no ACK is never shown as delivered. | Status contract test; fake DKG with no peer |
+| S10 | A Mode B backup contains no DKG credential and is never written to the graph or chat. | Request-body scan during backup drill |
+| S11 | Proposal text that contains prompt-injection instructions is stored and displayed as data, and does not alter tool descriptions or server behaviour. | Golden corpus with injection strings; assert unchanged descriptions |
+| S12 | A restore whose bridge state disagrees with the wiki stops and reports rather than exporting compensating revisions. | Mode B drill step 7 variant with a stale `revisions` row |

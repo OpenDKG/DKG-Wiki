@@ -2,6 +2,7 @@ import { chmodSync, mkdirSync } from 'node:fs'
 import { join } from 'node:path'
 import { deflateSync, inflateSync } from 'node:zlib'
 import Database from 'better-sqlite3'
+import type { RevisionOperation } from '../domain/revisions/envelope.js'
 import { SCHEMA_SQL, SCHEMA_VERSION } from './schema.js'
 
 export interface WorkspaceRow {
@@ -40,6 +41,7 @@ export interface RevisionRow {
   path: string
   locale: string
   title: string
+  operation: RevisionOperation
   deleted: number
   content_hash: string
   body: Buffer | null
@@ -209,11 +211,11 @@ function insertRevision(db: Database.Database, row: RevisionRow): boolean {
     .prepare(
       `INSERT OR IGNORE INTO revisions
          (revision_id, global_page_id, parents_json, author_identity, origin_workspace_id,
-          schema_version, path, locale, title, deleted, content_hash, body,
+          schema_version, path, locale, title, operation, deleted, content_hash, body,
           chunk_hashes_json, ka_name, acceptance, received_at, applied_at)
        VALUES
          (@revision_id, @global_page_id, @parents_json, @author_identity, @origin_workspace_id,
-          @schema_version, @path, @locale, @title, @deleted, @content_hash, @body,
+          @schema_version, @path, @locale, @title, @operation, @deleted, @content_hash, @body,
           @chunk_hashes_json, @ka_name, @acceptance, @received_at, @applied_at)`
     )
     .run({
@@ -304,6 +306,15 @@ function initialize(db: Database.Database): void {  const existing = db
   const row = db.prepare('SELECT version FROM schema_meta LIMIT 1').get() as
     | { version: number }
     | undefined
+  // v3 adds revisions.operation so a retained revision keeps its intent across a
+  // restart; v2 rows were never applied with a stored operation, so 'update' is safe.
+  if (row?.version === 2) {
+    db.transaction(() => {
+      db.exec("ALTER TABLE revisions ADD COLUMN operation TEXT NOT NULL DEFAULT 'update'")
+      db.prepare('UPDATE schema_meta SET version = ?').run(SCHEMA_VERSION)
+    })()
+    return
+  }
   if (row?.version !== SCHEMA_VERSION) {
     throw new Error(
       `Unsupported store schema version ${row?.version ?? 'unknown'} (expected ${SCHEMA_VERSION})`

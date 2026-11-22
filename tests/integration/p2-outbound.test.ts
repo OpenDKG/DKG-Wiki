@@ -345,7 +345,7 @@ describe('P2 outbound sync', () => {
       store.close()
       dkg.state.kas.delete(cursor.kaName)
 
-      const repaired = await cli(['sync', '--config', configPath, '--json'])
+      const repaired = await cli(['sync', '--repair-heads', '--config', configPath, '--json'])
       expect(repaired.code).toBe(0)
       const repairReport = JSON.parse(repaired.out) as {
         totals: { heads: number; headsRepaired: number; exported: number }

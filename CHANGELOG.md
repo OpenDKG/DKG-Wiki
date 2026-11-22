@@ -7,6 +7,13 @@ All notable changes are recorded here. Format follows
 
 ### Added
 
+- Mode A **Shared Wiki** default: `mode: shared | protected | federated` and
+  `inbound.mode: proposals-only | federated-apply` (default `shared` /
+  `proposals-only`). Outside `federated`, a verified inbound revision is retained and
+  reported as `SHARED_MODE_PROPOSAL_REQUIRED`; the wiki applier is unreachable, and
+  `shared`/`protected` + `federated-apply` is refused at startup. `init --mode`,
+  `sync --repair-heads`, and mode output in `doctor`, `workspace list` and `sync`.
+- ADRs 0011–0014 and `docs/BACKLOG.md` (Milestones A–G, issue dispositions).
 - P2 Wiki.js → DKG write path: deterministic `wjd:Revision`/`wjd:Chunk` quads,
   content-addressed revision KAs with `revIdShort` collision widening and
   `…-p2` splitting, outbox worker (create → finalize → share, 503 recovery jobs,
@@ -28,6 +35,14 @@ All notable changes are recorded here. Format follows
 
 ### Changed
 
+- Store schema v3 records `revisions.operation`, so a retained merge or tombstone
+  keeps its intent when re-applied from SQLite; a v2 store migrates in place.
+- `sync` labels its live heading with the active direction and mode, and repairs
+  advisory heads only in `mode: federated` or when `--repair-heads` is given.
+- Chat polling counts and reports `revision-available` and `recovery-request`
+  messages instead of dropping them without status.
+- Wiki.js federation is now optional **Mode C** (`mode: federated`); the P0–P4
+  implementation and its regression suite are preserved unchanged.
 - Replaced the single-wiki, one-way interpretation with revision-based
   **bidirectional replication**: global `urn:uuid` page ids, content-addressed
   `revisionId` (RFC 8785 JCS SHA-256), `parentRevisionIds`, and per-workspace

@@ -14,6 +14,8 @@ export interface WorkspaceListEntry {
 }
 
 export interface WorkspaceListReport {
+  mode: string
+  inboundMode: string
   workspaces: WorkspaceListEntry[]
   contextGraphs: Array<{ id: string; name: string; subscribed: boolean | null }>
   errors: string[]
@@ -24,7 +26,13 @@ export async function runWorkspaceList(
   io: CliIo,
   json: boolean
 ): Promise<number> {
-  const report: WorkspaceListReport = { workspaces: [], contextGraphs: [], errors: [] }
+  const report: WorkspaceListReport = {
+    mode: config.mode,
+    inboundMode: config.inbound.mode,
+    workspaces: [],
+    contextGraphs: [],
+    errors: []
+  }
   const clients = new Map<string, DkgClient>()
   const contexts = new Map<
     string,
@@ -117,6 +125,7 @@ export async function runWorkspaceList(
   if (json) {
     io.out(JSON.stringify(report, null, 2))
   } else {
+    io.out(`mode: ${report.mode} (inbound ${report.inboundMode})`)
     io.out('workspaces')
     for (const line of table([
       ['WORKSPACE', 'SITE', 'CONTEXT GRAPH', 'MEMBER', 'NAMESPACES'],

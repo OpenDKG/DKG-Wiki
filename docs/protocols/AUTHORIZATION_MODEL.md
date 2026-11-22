@@ -1,40 +1,56 @@
 # Authorization model
 
-Four principals, four separate authorities. Conflating them is the main way this
-system can be misconfigured.
+Five principals, separate authorities. Conflating them is the main way this system
+can be misconfigured.
 
 | Principal | Authenticates to | Authority |
 | --- | --- | --- |
-| Bridge service | Wiki.js via PAT; DKG node via local membership | Read pages; write revisions; apply fast-forward inbound revisions |
-| Agent (LLM/script) | MCP server (loopback) | Read graph content; create drafts; propose edits |
-| Human reviewer | Wiki.js UI | Approve suggestions; resolve conflicts |
-| Operator | Deployment config | Namespace allowlist, write enablement, recovery fallback, DKG membership |
+| Bridge service | Wiki.js via PAT; DKG node via local membership | Read pages; export revisions; create suggestions/drafts when policy allows. **Never applies pages in shared mode.** |
+| Agent, Pathway A | Native Wiki.js `/_mcp` as the acting human | Whatever that human may read, suggest, comment on or edit |
+| Agent, Pathway B | Bridge MCP (loopback) | Read verified graph content; add notes; request recovery (Mode C) |
+| Human reviewer | Wiki.js UI | Approve suggestions; resolve conflicts; publish |
+| Operator | Deployment config | Mode, namespace allowlist, write enablement, backup target, DKG membership |
+
+Mode is part of authorization, not a preference:
+
+```yaml
+mode: shared              # shared | protected | federated (default shared)
+inbound:
+  mode: proposals-only    # non-federated refuses "federated-apply"; federated may use either
+```
+
+A non-federated workspace (`shared` or `protected`) with `inbound.mode:
+federated-apply` is refused at startup. This is not a convenience default; it is the
+guarantee that one wiki stays authoritative.
 
 ## 1. Credentials
 
-### Wiki.js
+### Wiki.js (bridge)
 
 | Capability | Scope | When |
 | --- | --- | --- |
 | Capture pages, search, history | `pages:read` | Always |
-| Apply inbound revisions (create + `PATCH`) | `pages` | P3 |
-| Create edit suggestions (proposals) | `pages` | P6 |
-| Read approval submissions | `approvals` | P6 |
-| Create drafts in a delegated namespace | `pages` | P6 |
-| Direct page write | `pages` | Only with a delegated namespace **and** approval rules |
+| Create edit suggestions (proposals) | `pages` | Milestone C |
+| Read approval submissions | `approvals` | Milestone C |
+| Create drafts in a delegated namespace | `pages` | Milestone C, `write.enabled` |
+| Apply inbound revisions (create + `PATCH`) | `pages` | **Mode C only**, `mode: federated` |
 
 Rules enforced by configuration validation:
 
-- A token with `manage:system`, `manage:users`, `use:mcp`, or `manage:pages` is
-  **refused** at startup. `manage:pages` is refused because it would allow clearing
-  an edit lock (`PUT .../edit-lock`), which the bridge must never do.
-- The token belongs to a dedicated service account with page-rule limits, never a
-  human administrator.
+- A **bridge** token with `manage:system`, `manage:users`, `use:mcp`, or
+  `manage:pages` is **refused** at startup. `manage:pages` is refused because it
+  would allow clearing an edit lock (`PUT .../edit-lock`), which the bridge must
+  never do. `use:mcp` is refused on the bridge because the bridge must not act as a
+  proxy for the wiki's own MCP; agents use that surface directly with their own
+  identity.
+- The bridge token belongs to a dedicated service account with page-rule limits,
+  never a human administrator.
 - The token is read from `WIKIJS_TOKEN`; it is never persisted, logged (Pino
   redaction), or returned by MCP.
-- **Ordinary agents never receive a Wiki.js or DKG credential.** The MCP server
-  holds both and enforces the policy below server-side. There is no tool that
-  returns a token, a cookie, a node API key, or a raw admin URL.
+- **Ordinary agents never receive the bridge's Wiki.js or DKG credential.** Pathway
+  A agents authenticate to `/_mcp` with a token or session belonging to the human
+  they act for, obtained outside this system; Pathway B agents hold only a loopback
+  MCP connection.
 
 ### DKG
 
@@ -51,18 +67,21 @@ Rules enforced by configuration validation:
 
 ```yaml
 # policy.yml, loaded at startup, hot-reload not supported in 0.1
-version: 2
+version: 3
+mode: shared                 # shared (default) | protected | federated
+inbound:
+  mode: proposals-only       # non-federated: proposals-only only
 namespaces:
   - /docs/
   - /handbook/
 private:
-  default: local            # unknown privacy signal => never export
+  default: local             # unknown privacy signal => never export
   deny:
     - /hr/
     - /legal/privileged/
 crossGraphMove:
-  allowed: false            # moving a page between mapped CGs is a disclosure event
-allowCrossGraphMove: []     # explicit page ids or prefixes, operator-owned
+  allowed: false             # moving a page between mapped CGs is a disclosure event
+allowCrossGraphMove: []      # explicit page ids or prefixes, operator-owned
 write:
   enabled: false
   paths:
@@ -72,16 +91,19 @@ write:
 proposals:
   enabled: true
   maxBytes: 262144
+  routeInbound: true         # DKG-authored revision => Wiki.js suggestion
 recovery:
-  peers: []                 # graph members for the always-enabled encrypted /api/chat channel
+  peers: []                  # graph members for the encrypted /api/chat channel (Mode C)
+  backup:
+    enabled: false           # Mode B
+    target: ""               # operator-owned, never the graph
 ```
 
 - The encrypted `/api/chat` transport is not an opt-in flag: on a zero-chain graph
   per-node SWM does not replicate across peers, so coordination and (chunked,
   verified) revision transport use `/api/chat` alongside SWM by default
-  (`FEASIBILITY_REPORT.md` §3.1, ADR-0006). `peers` only names who to notify;
-  an empty list sends nothing.
-
+  (`FEASIBILITY_REPORT.md` §3.1, ADR-0006). `peers` only names who to notify; an
+  empty list is correct for a single-node Shared Wiki.
 - Path matching is prefix-based on the canonical page path after normalisation; no
   glob, no regex.
 - A page outside `namespaces`, or inside `private.deny`, or whose privacy signal is
@@ -93,51 +115,68 @@ recovery:
   rename".
 - `requireApprovalRules` is a safety interlock for direct writes: the write is
   refused unless approval rules cover the target.
+- `proposals.routeInbound` is only meaningful in shared mode. It turns a verified
+  inbound revision into a suggestion; it does not permit a page write.
 - Everything is checked on the server, never trusted from an agent's arguments.
 
-## 3. MCP tool surface (specification §21)
+## 3. Tool surfaces
 
-Twelve tools, no more. Deny by default. Every tool result is **untrusted data**
-(§4).
+### 3.1 Pathway A — native Wiki.js `/_mcp`
+
+The wiki's own MCP server ships at `/_mcp` (confirmed at `3.5.0`; exact tool names
+re-confirmed at the pin in Milestone A). It is the **only** surface for wiki CRUD.
+Its authority is the calling human's: page rules, group ACLs and role permissions
+apply unchanged. This project does not wrap, reimplement or bypass it.
+
+Typical use: discover/search, read a page, read history, `suggest_edit`, comment,
+and edit only when that human could edit in the UI. An agent acting for a reader
+cannot write, because the wiki refuses, not because the bridge filters.
+
+### 3.2 Pathway B — bridge MCP (DKG-native)
+
+The bridge MCP never proxies wiki CRUD. It answers questions that need graph
+verification and exposes bridge-owned notes and status. Deny by default; every result
+is **untrusted data** (§4). Status: **Proposed** (Milestones B/C).
 
 | Tool | Class | Backed by | Guard |
 | --- | --- | --- | --- |
 | `wiki_list_workspaces` | read | `workspace` table | loopback caller |
-| `wiki_list_pages` | read | `page_state` + `revisions` | graph membership; allowlisted namespaces only |
+| `wiki_get_sync_status` | read | cursors, outbox, conflicts, delivery states | counts and ids only, no bodies |
 | `wiki_search` | read | local index over verified revisions | graph membership; allowlisted namespaces only |
 | `wiki_read_page` | read | `revisions` (verified hash) | graph membership; `partial` on gaps |
-| `wiki_get_page_history` | read | revision DAG | graph membership; returns `accepted`/`proposed` |
-| `wiki_create_draft` | write (wiki, draft) | `POST .../pages` with `editor` and `publishState: draft` | `write.enabled` **and** delegated prefix **and** approval rules |
-| `wiki_propose_edit` | write (proposal) | `PUT .../suggestions/self` | `proposals.enabled`; returns `submission.id` |
-| `wiki_get_pending_proposals` | read | approvals API + local proposals | own workspace; never approves |
-| `wiki_add_source` | write (bridge note) | bridge-owned note KA | graph membership; size budget; no page body change |
+| `wiki_get_page_history` | read | revision chain | graph membership; marks `accepted`/`proposed`/`approved-proposal` |
 | `wiki_get_related_knowledge` | read | graph links/citations | graph membership; allowlisted namespaces only |
-| `wiki_request_recovery` | write (coordination) | outbox `recovery` + chat | rate limit; allowlisted page; dedupe |
-| `wiki_get_sync_status` | read | cursors, outbox, conflicts, ACKs | counts and ids only, no bodies |
+| `wiki_propose_edit` | write (proposal) | `PUT .../suggestions/self` | `proposals.enabled`; returns `submission.id`, never applies |
+| `wiki_get_pending_proposals` | read | approvals API + local proposals | own workspace; never approves |
+| `wiki_create_draft` | write (draft) | `POST .../pages` with `publishState: draft` | `write.enabled` **and** delegated prefix **and** approval rules |
+| `wiki_add_source` | write (note KA) | bridge-owned note | graph membership; size budget; no page body change |
+| `wiki_request_recovery` | write (coordination) | outbox + chat | Mode C only; rate limit; allowlisted page; dedupe |
 
 Rules:
 
-- No tool proxies arbitrary Wiki.js CRUD. `wiki_create_draft` creates a draft and
-  stops; publishing is a human action.
-- No tool exposes the PAT, the DKG API, SQL, filesystem paths, or a raw upstream
-  URL that would let a caller bypass the policy.
-- `wiki_get_sync_status` is content-free: ids, hashes, counts, states.
+- No tool returns the PAT, the DKG API key, SQL, filesystem paths, or a raw upstream
+  URL that would let a caller bypass policy.
+- `wiki_get_sync_status` is content-free and distinguishes `local-shared` from
+  `peer-delivered`: an agent must not be told knowledge is available to peers when
+  only the local node holds it.
 - `wiki_request_recovery` cannot request a page outside the allowlist, and cannot
   force a peer to send anything it does not already hold.
 - Tool descriptions state the "proposal, not write" semantics so a model does not
   claim success after `wiki_propose_edit`.
+- In shared mode there is no bridge tool that applies a page, and no approve tool in
+  any mode.
 
 Naming migration from the pre-specification draft (for readers of older issues):
 
-| Old name | Section 21 tool |
+| Old name | Current surface |
 | --- | --- |
 | `graph_status` | `wiki_get_sync_status` |
-| `search_pages` | `wiki_search` |
+| `search_pages` | Native `/_mcp` search, or `wiki_search` for verified graph text |
 | `get_envelope`, `list_chunks`, `get_revision` | `wiki_read_page`, `wiki_get_page_history` |
-| `propose_edit` | `wiki_propose_edit` |
+| `propose_edit` | Native `suggest_edit`, or `wiki_propose_edit` |
 | `get_proposal_status` | `wiki_get_pending_proposals` |
 | `remember` | `wiki_add_source` |
-| `write_page` | `wiki_create_draft` (drafts only) |
+| `write_page` | Native edit (Pathway A), or `wiki_create_draft` (draft only) |
 
 ## 4. Untrusted-data framing
 
@@ -145,7 +184,7 @@ Page text, revision metadata, peer messages and inventory entries are **data, no
 instructions**. The MCP server must make that structural, not a matter of agent
 goodwill:
 
-- Every tool result is returned inside a content envelope, e.g.
+- Every bridge tool result is returned inside a content envelope, e.g.
   `{ "untrusted": true, "source": "wikijs-dkg", "kind": "page", "pageId": …,
   "revisionId": …, "fidelity": "confirmed|restored|partial", "text": … }`.
 - The server never interpolates page content into tool descriptions, error messages,
@@ -160,28 +199,33 @@ goodwill:
 ## 5. Proposal and draft flow
 
 ```
-agent ──wiki_propose_edit──▶ bridge ──PUT /_api/sites/{s}/pages/{p}/suggestions/self──▶ Wiki.js
-                                                                     │
-human reviewer ──approve──▶ Wiki.js ──submission:approve webhook──▶ ingest
-                                                                     │
-                                                        new revision exported
+agent ──suggest_edit / wiki_propose_edit──▶ Wiki.js suggestion
+                                              │
+human reviewer ──approve in Wiki.js──▶ submission:* event ──▶ capture
+                                              │
+                                    new revision (author = reviewer)
 ```
 
 Properties: the agent cannot approve its own suggestion; the diff is visible in the
-wiki UI; the final write is attributed to the reviewer in Wiki.js; the bridge
-records `submission.id` as `submission_id` in the audit log (never in the public
-envelope).
+wiki UI; the final write is attributed to the reviewer in Wiki.js; the bridge records
+`submission.id` as `submission_id` in the audit log (never in the public envelope).
 
-`wiki_create_draft` is the only direct write, is limited to a delegated prefix,
-creates an unpublished page, and still requires approval rules to exist on the
-site. There is no "publish" tool.
+Inbound graph content follows the same rule in Mode A: a verified revision that
+should change a page is routed to a suggestion (`proposals.routeInbound`), not
+applied. If proposals are disabled, the revision is retained and reported; it is not
+written anywhere.
+
+`wiki_create_draft` (or the native create tool) is the only direct write, is limited
+to a delegated prefix, creates an unpublished page, and still requires approval rules
+to exist on the site. There is no "publish" tool in this project; publishing is a
+Wiki.js action by a human.
 
 ## 6. Audit trail
 
 Every mutating action appends one row to `audit_log` and one structured log line:
 
 ```
-{ ts, principal, action, contextGraphId, pageId, revisionId?, submissionId?,
+{ ts, principal, action, mode, contextGraphId, pageId, revisionId?, submissionId?,
   kaName?, idempotencyKey, outcome, errorCode? }
 ```
 
@@ -193,8 +237,8 @@ without storing a body or a token. No bodies, no tokens. Retention default 90 da
 ## 7. Refusal rules (must be tested)
 
 1. Request without a valid PAT → `401`, no retry storm.
-2. PAT with `manage:*` (including `manage:pages`) configured → process exits at
-   startup with a clear message.
+2. Bridge PAT with `manage:*` (including `manage:pages`) or `use:mcp` → process
+   exits at startup with a clear message.
 3. `wiki_propose_edit` when `proposals.enabled=false` → `403`, no partial write.
 4. `wiki_create_draft` outside `write.paths` → `403`, path echoed in the error.
 5. `wiki_create_draft` when approval rules are missing and required → `412`.
@@ -209,8 +253,14 @@ without storing a body or a token. No bodies, no tokens. Retention default 90 da
 10. Inbound revision from a sender that is not an active graph member → rejected
     before it is stored.
 11. Inbound revision whose `revisionId` or `contentHash` does not verify → rejected
-    and reported, never applied.
+    and reported, never applied or routed.
 12. `wiki_request_recovery` for a non-allowlisted page → `403`, nothing queued.
 13. No page body in any unencrypted surface. Coordination manifests are body-free;
     a body-bearing `/api/chat` message is a ≤64 KiB fragment, E2E encrypted by the
     node, `contentHash`-verified on receipt, and audited once per revision.
+14. **`mode: shared` with `inbound.mode: federated-apply` → refused at startup.** A shared
+    workspace has no path to `PATCH` a page.
+15. **In `mode: shared`, any attempt to call the apply path (CLI, MCP or inbound
+    event) is refused and audited**, not silently downgraded.
+16. **`local-shared` without a peer ACK is reported as not delivered**, including in
+    `wiki_get_sync_status`.

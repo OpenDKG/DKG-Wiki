@@ -26,9 +26,12 @@ them quickly. Confirm current terms with OriginTrail before submitting.
 
 ## 2. Differentiators worth a reviewer's attention
 
-1. **Both directions, no authoritative site.** Revisions replicate between
-   independent wikis through one Context Graph, with a global `urn:uuid` page id so
-   renames and moves do not fork history.
+1. **One authoritative wiki, with honest federation when needed.** In the default
+   Mode A, humans write in one Wiki.js and agents read verified revisions from the
+   Context Graph, contributing only proposals. Optional Mode C preserves
+   bidirectional replication between independent wikis through the same graph, with
+   a global `urn:uuid` page id so renames and moves do not fork history
+   (ADR-0011).
 2. **Concurrency is surfaced, not papered over.** Concurrent edits both survive as a
    revision DAG; a merge must cite every tip. There is no silent last-writer-wins.
 3. **Honest durability.** SWM is treated as TTL-bounded; local SQLite is the backup

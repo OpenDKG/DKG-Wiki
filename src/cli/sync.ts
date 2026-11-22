@@ -6,6 +6,7 @@ import {
   isExcludedPath,
   matchPagePath,
   matchWorkspace,
+  type BridgeMode,
   type WorkspacePolicy
 } from '../domain/workspaces/policy.js'
 import { openStore, type Store } from '../storage/store.js'
@@ -30,6 +31,8 @@ export interface SyncArgs {
   dryRun: boolean
   json: boolean
   direction: SyncDirection
+  /** Rebuild advisory DKG heads outside Mode C; off by default in Mode A/B. */
+  repairHeads?: boolean
 }
 
 interface PlannedPage {
@@ -95,6 +98,8 @@ interface ChatReport {
   handled: number
   acks: number
   gaps: number
+  available: number
+  requests: number
   pollFailed: number
   sent: number
   sendFailed: number
@@ -174,13 +179,13 @@ export async function runSync(config: Config, args: SyncArgs, io: CliIo): Promis
       },
       workspaces: plans
     }
-    printPlan(report, io, args.json)
+    printPlan(report, io, args.json, config.mode)
     return report.totals.errors > 0 ? 1 : 0
   }
 
   const reports: LiveWorkspaceReport[] = []
   for (const workspace of config.workspaces) {
-    reports.push(await liveWorkspace(workspace, config, policies, identities, knownPages, args.direction))
+    reports.push(await liveWorkspace(workspace, config, policies, identities, knownPages, args))
   }
   const report: LiveReport = {
     dryRun: false,
@@ -201,16 +206,16 @@ export async function runSync(config: Config, args: SyncArgs, io: CliIo): Promis
     },
     workspaces: reports
   }
-  printLive(report, io, args.json)
+  printLive(report, io, args.json, args.direction, config.mode)
   return report.totals.errors > 0 || report.totals.failed > 0 ? 1 : 0
 }
 
-function printPlan(report: SyncPlan, io: CliIo, json: boolean): void {
+function printPlan(report: SyncPlan, io: CliIo, json: boolean, mode: BridgeMode): void {
   if (json) {
     io.out(JSON.stringify(report, null, 2))
     return
   }
-  io.out('wikijs-dkg sync --dry-run (no DKG writes)')
+  io.out(`wikijs-dkg sync --dry-run (no DKG writes; mode ${mode})`)
   const rows: string[][] = [['CONTEXT GRAPH', 'PAGE', 'OP', 'REVISION', 'CHUNKS', 'PARTS']]
   for (const plan of report.workspaces) {
     for (const page of plan.pages) {
@@ -237,7 +242,13 @@ function printPlan(report: SyncPlan, io: CliIo, json: boolean): void {
         `inbound ${plan.contextGraphId}: planned ${plan.inbound.planned}, skipped ${plan.inbound.skipped}, rejected ${plan.inbound.rejected}`
       )
       for (const item of plan.inbound.items) {
-        if (item.action !== 'planned' && item.action !== 'rejected') continue
+        if (
+          item.action !== 'planned' &&
+          item.action !== 'rejected' &&
+          item.code !== 'SHARED_MODE_PROPOSAL_REQUIRED'
+        ) {
+          continue
+        }
         const code = item.code === undefined ? '' : ` (${item.code})`
         io.out(`  ${item.action} ${item.path ?? item.pageId}${code}`)
       }
@@ -254,12 +265,18 @@ function printPlan(report: SyncPlan, io: CliIo, json: boolean): void {
   )
 }
 
-function printLive(report: LiveReport, io: CliIo, json: boolean): void {
+function printLive(
+  report: LiveReport,
+  io: CliIo,
+  json: boolean,
+  direction: SyncDirection,
+  mode: BridgeMode
+): void {
   if (json) {
     io.out(JSON.stringify(report, null, 2))
     return
   }
-  io.out('wikijs-dkg sync (live: Wiki.js -> DKG)')
+  io.out(`wikijs-dkg sync (live: ${direction}, mode ${mode})`)
   for (const workspace of report.workspaces) {
     for (const page of workspace.captured) {
       io.out(
@@ -279,7 +296,7 @@ function printLive(report: LiveReport, io: CliIo, json: boolean): void {
     )
     if (workspace.chat) {
       io.out(
-        `chat ${workspace.contextGraphId}: received ${workspace.chat.received}, acks ${workspace.chat.acks}, gaps ${workspace.chat.gaps}, sent ${workspace.chat.sent}, failed ${workspace.chat.pollFailed + workspace.chat.sendFailed}`
+        `chat ${workspace.contextGraphId}: received ${workspace.chat.received}, acks ${workspace.chat.acks}, gaps ${workspace.chat.gaps}, available ${workspace.chat.available}, requests ${workspace.chat.requests}, sent ${workspace.chat.sent}, failed ${workspace.chat.pollFailed + workspace.chat.sendFailed}`
       )
     }
     if (workspace.inbound) {
@@ -287,8 +304,8 @@ function printLive(report: LiveReport, io: CliIo, json: boolean): void {
         `inbound ${workspace.contextGraphId}: applied ${workspace.inbound.applied}, retained ${workspace.inbound.retained}, skipped ${workspace.inbound.skipped}, rejected ${workspace.inbound.rejected}`
       )
       for (const item of workspace.inbound.items) {
-        if (item.action === 'rejected') {
-          io.out(`  rejected ${item.path ?? item.pageId} (${item.code ?? 'ERROR'})`)
+        if (item.action === 'rejected' || item.code === 'SHARED_MODE_PROPOSAL_REQUIRED') {
+          io.out(`  ${item.action} ${item.path ?? item.pageId} (${item.code ?? 'ERROR'})`)
         }
       }
     }
@@ -329,8 +346,9 @@ async function liveWorkspace(
   policies: WorkspacePolicy[],
   identities: Map<string, { authorIdentity: string; nodeIdentity: string }>,
   knownPages: Map<string, KnownPage>,
-  direction: SyncDirection
+  args: SyncArgs
 ): Promise<LiveWorkspaceReport> {
+  const { direction } = args
   const context = await openCaptureContext(workspace, config, policies, identities, knownPages)
   const dkg = new DkgClient({ baseUrl: workspace.dkg.baseUrl, token: workspace.dkg.token })
   const now = new Date().toISOString()
@@ -376,7 +394,9 @@ async function liveWorkspace(
       maxKaBytes: config.maxKaBytes,
       ...(config.recovery.peers.length === 0 ? {} : { peers: config.recovery.peers })
     }
-    const headsRepaired = direction === 'inbound' ? 0 : repairHeads(worker)
+    // Advisory heads are a Mode C repair tool; Mode A writes them only on export.
+    const repair = direction !== 'inbound' && (config.mode === 'federated' || args.repairHeads === true)
+    const headsRepaired = repair ? repairHeads(worker) : 0
     const drain = direction === 'inbound'
       ? emptyDrain()
       : await drainOutbox(worker)
@@ -403,6 +423,8 @@ async function liveWorkspace(
           handled: poll.handled,
           acks: poll.acks,
           gaps: poll.gaps,
+          available: poll.available,
+          requests: poll.requests,
           pollFailed: poll.failed,
           sent: flush.sent,
           sendFailed: flush.failed
@@ -447,6 +469,7 @@ function inboundContext(
     config,
     workspace,
     policies,
+    mode: config.mode,
     wiki: context.wiki,
     store: context.store,
     dkg: new DkgClient({ baseUrl: workspace.dkg.baseUrl, token: workspace.dkg.token })

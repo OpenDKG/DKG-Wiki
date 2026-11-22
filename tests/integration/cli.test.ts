@@ -162,12 +162,14 @@ describe('CLI integration against fake Wiki.js and DKG', () => {
     expect(result.code).toBe(0)
     const report = JSON.parse(result.out) as {
       created: boolean
-      autoExport: boolean
+      mode: string
+      inboundMode: string
       workspace: { workspaceId: string; namespaces: string[] }
     }
     expect(report).toMatchObject({
       created: true,
-      autoExport: false,
+      mode: 'shared',
+      inboundMode: 'proposals-only',
       workspace: { workspaceId, namespaces: ['/docs'] }
     })
     expect(result.out).not.toContain(token)
@@ -176,6 +178,37 @@ describe('CLI integration against fake Wiki.js and DKG', () => {
     const config = parseConfig(JSON.parse(readFileSync(configPath, 'utf8')))
     expect(config.dataDir).toBe(join(directory, 'data'))
     expect(config.workspaces[0]!.excludePaths).toEqual(['/docs/private'])
+
+    // --mode reaches the written configuration and validates.
+    const federatedPath = join(directory, 'federated.config.json')
+    const federated = await cli([
+      'init',
+      '--config',
+      federatedPath,
+      '--wikijs-url',
+      wiki.url,
+      '--site-id',
+      siteId,
+      '--token',
+      token,
+      '--dkg-url',
+      dkg.url,
+      '--dkg-token',
+      'dkg-token',
+      '--context-graph',
+      'docs',
+      '--namespace',
+      '/docs',
+      '--workspace-id',
+      workspaceId,
+      '--data-dir',
+      join(directory, 'data'),
+      '--mode',
+      'federated',
+      '--json'
+    ])
+    expect(federated.code).toBe(0)
+    expect(parseConfig(JSON.parse(readFileSync(federatedPath, 'utf8'))).mode).toBe('federated')
 
     const dbFile = join(directory, 'data', `${workspaceId.replace('urn:uuid:', '')}.sqlite`)
     expect(existsSync(dbFile)).toBe(true)

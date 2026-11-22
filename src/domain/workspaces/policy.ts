@@ -1,3 +1,15 @@
+/** Deployment shape (ADR-0011). `shared`/`protected` keep Wiki.js authoritative. */
+export const BRIDGE_MODES = ['shared', 'protected', 'federated'] as const
+export type BridgeMode = (typeof BRIDGE_MODES)[number]
+
+/** `federated-apply` is the Mode C multi-master write path; Mode A/B never apply. */
+export const INBOUND_MODES = ['proposals-only', 'federated-apply'] as const
+export type InboundMode = (typeof INBOUND_MODES)[number]
+
+export function isFederatedApplyAllowed(mode: BridgeMode): boolean {
+  return mode === 'federated'
+}
+
 export interface WorkspacePolicy {
   workspaceId: string
   contextGraphId: string

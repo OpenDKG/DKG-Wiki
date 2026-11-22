@@ -1,9 +1,11 @@
 # Data model
 
-A revision is a **content-addressed, immutable record** shared by several
-independent Wiki.js installations through one DKG Context Graph. Two
-representations exist: the RDF envelope inside a DKG Knowledge Asset, and the local
-SQLite copy that must survive longer than the graph's memory does.
+A revision is a **content-addressed, immutable record** shared through one DKG
+Context Graph. In the default **Mode A** there is one authoritative Wiki.js
+installation; the same record is used when optional **Mode C** federates several
+(ADR-0011). Two representations exist: the RDF envelope inside a DKG Knowledge
+Asset, and the local SQLite copy that must survive longer than the graph's memory
+does.
 
 Nothing here is an upstream requirement except the 60,000-byte literal ceiling and
 the 256 KiB chat body cap (confirmed, `docs/research/UPSTREAM_RESEARCH.md`).
@@ -249,7 +251,9 @@ Inbound decision table:
 ## 5. Local SQLite schema (bridge-local)
 
 One database per workspace. Bodies are retained here past SWM expiry; that is the
-durability guarantee, not the graph (ADR-0009).
+durability guarantee, not the graph (ADR-0009). `schema_meta.version` is `3`; a v2
+store migrates in place by adding `revisions.operation` (default `update`), and any
+other version is refused at startup.
 
 ```sql
 CREATE TABLE schema_meta (version INTEGER NOT NULL);
@@ -294,6 +298,7 @@ CREATE TABLE revisions (
   path TEXT NOT NULL,
   locale TEXT NOT NULL,
   title TEXT NOT NULL,
+  operation TEXT NOT NULL,              -- create | update | rename | delete | restore | merge
   deleted INTEGER NOT NULL,
   content_hash TEXT NOT NULL,
   body BLOB,                            -- zlib-encoded Markdown; NULL only for tombstones
