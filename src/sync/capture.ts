@@ -29,6 +29,7 @@ import {
 } from '../adapters/dkg/quads.js'
 import type { PageStateRow, Store } from '../storage/store.js'
 import { enqueueRevisionExport } from './outbox.js'
+import { isEchoSuppressed, recordEchoSuppressed } from './echo.js'
 
 export interface KnownPage {
   globalPageId: string
@@ -42,6 +43,7 @@ export type CaptureSkipReason =
   | 'OUTBOX_FULL'
   | 'MISSING_PAGE'
   | 'TOMBSTONED'
+  | 'ECHO_SUPPRESSED'
 
 export interface CaptureContext {
   config: Config
@@ -141,6 +143,15 @@ async function capturePageLocked(
     context.workspace.wikijs.siteId,
     page.id
   )
+  // Share the inbound applier's `(contextGraphId, globalPageId)` lock so a capture
+  // and an apply for the same page never overlap, while the wiki-id lock above
+  // still serialises the first export, which has no global id yet.
+  if (existing) {
+    const globalKey = `${context.workspace.contextGraphId}\u0000${existing.global_page_id}`
+    return withPageLock(globalKey, () =>
+      capturePageObject(context, page, existing, options.mode)
+    )
+  }
   return capturePageObject(context, page, existing, options.mode)
 }
 
@@ -199,6 +210,26 @@ async function capturePageObject(
   }
 
   const path = normalizePath(page.path)
+  // Applied content read back as a local edit is an echo, not a new revision.
+  if (existing && isEchoSuppressed(store, existing, workspace.wikijs.siteId, page.id, computeContentHash(page.content))) {
+    if (mode === 'enqueue') {
+      recordEchoSuppressed(store)
+      store.writeAudit({
+        ts: nowIso(context),
+        principal: 'bridge',
+        action: 'capture',
+        context_graph_id: workspace.contextGraphId,
+        global_page_id: existing.global_page_id,
+        revision_id: existing.last_applied_rev_id,
+        submission_id: null,
+        ka_name: null,
+        idempotency_key: null,
+        outcome: 'noop',
+        error_code: 'ECHO_SUPPRESSED'
+      })
+    }
+    return { status: 'skipped', reason: 'ECHO_SUPPRESSED', path }
+  }
   const pathConflict = store.getPageStateByPath(workspace.wikijs.siteId, path, page.locale)
   if (pathConflict && pathConflict.wiki_page_id !== page.id) {
     writeAudit(context, pathConflict.global_page_id, 'PATH_CONFLICT')

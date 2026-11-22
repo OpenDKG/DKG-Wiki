@@ -1,6 +1,7 @@
 import { createHash } from 'node:crypto'
+import { Parser } from 'n3'
 import type { DkgQuad } from './client.js'
-import type { Chunk } from '../../canonical/chunker.js'
+import { rdfLiteralBytes, type Chunk } from '../../canonical/chunker.js'
 import { canonicalJson } from '../../canonical/jcs.js'
 import type { RevisionEnvelope } from '../../domain/revisions/envelope.js'
 
@@ -241,6 +242,402 @@ export function buildHeadQuads(input: HeadQuadInput): DkgQuad[] {
     quad(subject, iri('updatedAt'), literal(input.updatedAt, 'dateTime')),
     quad(subject, iri('generation'), literal(String(input.generation), 'integer'))
   ]
+}
+
+function termValue(term: DkgQuad['object']): string | undefined {
+  if (typeof term === 'string') return undefined
+  return term.value
+}
+
+function groupBySubject(quads: readonly DkgQuad[]): Map<string, Map<string, DkgQuad['object'][]>> {
+  const subjects = new Map<string, Map<string, DkgQuad['object'][]>>()
+  for (const entry of quads) {
+    let predicates = subjects.get(entry.subject)
+    if (!predicates) {
+      predicates = new Map()
+      subjects.set(entry.subject, predicates)
+    }
+    const values = predicates.get(entry.predicate)
+    if (values) values.push(entry.object)
+    else predicates.set(entry.predicate, [entry.object])
+  }
+  return subjects
+}
+
+function valuesOf(
+  predicates: Map<string, DkgQuad['object'][]> | undefined,
+  predicate: string
+): string[] {
+  if (!predicates) return []
+  return (predicates.get(`${WJD_NS}${predicate}`) ?? []).flatMap((term) => {
+    const value = termValue(term)
+    return value === undefined ? [] : [value]
+  })
+}
+
+function firstValue(
+  predicates: Map<string, DkgQuad['object'][]> | undefined,
+  predicate: string
+): string | undefined {
+  return valuesOf(predicates, predicate)[0]
+}
+
+function integerValue(
+  predicates: Map<string, DkgQuad['object'][]> | undefined,
+  predicate: string
+): number | undefined {
+  const raw = firstValue(predicates, predicate)
+  if (raw === undefined) return undefined
+  const value = Number.parseInt(raw, 10)
+  return Number.isFinite(value) ? value : undefined
+}
+
+function booleanValue(
+  predicates: Map<string, DkgQuad['object'][]> | undefined,
+  predicate: string
+): boolean | undefined {
+  const raw = firstValue(predicates, predicate)
+  if (raw === undefined) return undefined
+  return raw.toLowerCase() === 'true'
+}
+
+function isDkgQuad(value: unknown): value is DkgQuad {
+  if (!value || typeof value !== 'object') return false
+  const raw = value as Record<string, unknown>
+  return (
+    typeof raw.subject === 'string' &&
+    typeof raw.predicate === 'string' &&
+    'object' in raw &&
+    (typeof raw.object === 'string' || (Boolean(raw.object) && typeof raw.object === 'object'))
+  )
+}
+
+function jsonLdQuads(entry: unknown): DkgQuad[] {
+  if (!entry || typeof entry !== 'object') return []
+  const raw = entry as Record<string, unknown>
+  const subject = typeof raw['@id'] === 'string' ? raw['@id'] : undefined
+  if (!subject) return []
+  const quads: DkgQuad[] = []
+  for (const [predicate, value] of Object.entries(raw)) {
+    if (predicate.startsWith('@')) continue
+    for (const item of Array.isArray(value) ? value : [value]) pushJsonLdQuad(quads, subject, predicate, item)
+  }
+  return quads
+}
+
+function pushJsonLdQuad(
+  quads: DkgQuad[],
+  subject: string,
+  predicate: string,
+  value: unknown
+): void {
+  if (typeof value === 'string') {
+    quads.push({ subject, predicate, object: value })
+    return
+  }
+  if (!value || typeof value !== 'object') return
+  const raw = value as Record<string, unknown>
+  if (typeof raw['@id'] === 'string') {
+    quads.push({ subject, predicate, object: raw['@id'] })
+    return
+  }
+  if (typeof raw['@value'] !== 'string') return
+  const datatype = typeof raw['@type'] === 'string' ? raw['@type'] : undefined
+  const language = typeof raw['@language'] === 'string' ? raw['@language'] : undefined
+  quads.push({
+    subject,
+    predicate,
+    object: {
+      value: raw['@value'],
+      ...(datatype === undefined ? {} : { datatype }),
+      ...(language === undefined ? {} : { language })
+    }
+  })
+}
+
+function n3TermToObject(term: import('n3').Term): DkgQuad['object'] {
+  if (term.termType === 'NamedNode') return term.value
+  const literal = term as import('n3').Literal
+  return {
+    value: literal.value,
+    ...(literal.datatype === undefined ? {} : { datatype: literal.datatype.value }),
+    ...(literal.language === undefined || literal.language === ''
+      ? {}
+      : { language: literal.language })
+  }
+}
+
+/**
+ * KA reads may hand back the quad array the node accepts, N-Quads text, or a
+ * JSON-LD array. One parser keeps the verifier independent of transport shape.
+ */
+export function parseQuadPayload(payload: unknown): DkgQuad[] {
+  if (payload === undefined || payload === null) return []
+  if (typeof payload === 'string') {
+    try {
+      return new Parser({ format: 'N-Quads' })
+        .parse(payload)
+        .map((quad) => ({
+          subject: quad.subject.value,
+          predicate: quad.predicate.value,
+          object: n3TermToObject(quad.object)
+        }))
+    } catch {
+      return []
+    }
+  }
+  if (Array.isArray(payload)) {
+    return payload.flatMap((entry) => (isDkgQuad(entry) ? [entry] : jsonLdQuads(entry)))
+  }
+  if (typeof payload === 'object') {
+    const raw = payload as Record<string, unknown>
+    for (const key of ['quads', 'nquads', 'data']) {
+      if (key in raw) return parseQuadPayload(raw[key])
+    }
+  }
+  return []
+}
+
+export interface ParsedChunk {
+  subject: string
+  index: number | undefined
+  total: number | undefined
+  sha256: string | undefined
+  body: string | undefined
+  revisionSubject: string | undefined
+}
+
+/** One revision KA (or one part of it) as the P3 reader sees it. */
+export interface ParsedRevisionKa {
+  subject: string | undefined
+  schemaVersion: number | undefined
+  revisionId: string | undefined
+  pageId: string | undefined
+  parentRevisionIds: string[]
+  authorIdentity: string | undefined
+  authorType: string | undefined
+  originWorkspace: string | undefined
+  originNodeIdentity: string | undefined
+  operation: string | undefined
+  path: string | undefined
+  locale: string | undefined
+  title: string | undefined
+  contentHash: string | undefined
+  byteLength: number | undefined
+  chunkCount: number | undefined
+  deleted: boolean | undefined
+  format: string | undefined
+  policyVersion: number | undefined
+  createdAt: string | undefined
+  description: string
+  tags: string[]
+  links: string[]
+  sources: string[]
+  /** Later KAs of a split revision, in write order. */
+  partNames: string[]
+  chunks: ParsedChunk[]
+}
+
+function isChunkSubject(predicates: Map<string, DkgQuad['object'][]>): boolean {
+  if (predicates.has(`${WJD_NS}body`)) return true
+  return (predicates.get(RDF_TYPE) ?? []).some((term) => term === iri('Chunk'))
+}
+
+/** Parse one KA's quads; multi-part reassembly is `mergeRevisionKas`. */
+export function parseRevisionQuads(quads: readonly DkgQuad[]): ParsedRevisionKa {
+  const subjects = groupBySubject(quads)
+  let envelopeSubject: string | undefined
+  const chunks: ParsedChunk[] = []
+
+  for (const [subject, predicates] of subjects) {
+    if (isChunkSubject(predicates)) {
+      chunks.push({
+        subject,
+        index: integerValue(predicates, 'index'),
+        total: integerValue(predicates, 'total'),
+        sha256: firstValue(predicates, 'sha256'),
+        body: firstValue(predicates, 'body'),
+        revisionSubject: typeof predicates.get(`${WJD_NS}of`)?.[0] === 'string'
+          ? (predicates.get(`${WJD_NS}of`)![0] as string)
+          : undefined
+      })
+      continue
+    }
+    if (envelopeSubject === undefined) {
+      if (predicates.has(`${WJD_NS}revisionId`)) envelopeSubject = subject
+      else if (
+        (predicates.get(RDF_TYPE) ?? []).some((term) => term === iri('Revision'))
+      ) {
+        envelopeSubject = subject
+      }
+    }
+  }
+
+  const envelope = envelopeSubject === undefined ? undefined : subjects.get(envelopeSubject)
+  let description = ''
+  let tags: string[] = []
+  let links: string[] = []
+  let sources: string[] = []
+  const presentation = firstValue(envelope, 'presentation')
+  if (presentation !== undefined) {
+    try {
+      const parsed = JSON.parse(presentation) as Record<string, unknown>
+      if (typeof parsed.description === 'string') description = parsed.description
+      if (Array.isArray(parsed.tags)) tags = parsed.tags.filter((tag) => typeof tag === 'string')
+      if (Array.isArray(parsed.links)) links = parsed.links.filter((link) => typeof link === 'string')
+      if (Array.isArray(parsed.sources)) {
+        sources = parsed.sources.filter((source) => typeof source === 'string')
+      }
+    } catch {
+      // A malformed presentation is not identity; drop it rather than fail the read.
+    }
+  }
+
+  return {
+    subject: envelopeSubject,
+    schemaVersion: integerValue(envelope, 'schemaVersion'),
+    revisionId: firstValue(envelope, 'revisionId'),
+    pageId: firstValue(envelope, 'pageId'),
+    parentRevisionIds: valuesOf(envelope, 'parentRevisionId'),
+    authorIdentity: firstValue(envelope, 'authorIdentity'),
+    authorType: firstValue(envelope, 'authorType'),
+    originWorkspace: firstValue(envelope, 'originWorkspace'),
+    originNodeIdentity: firstValue(envelope, 'originNodeIdentity'),
+    operation: firstValue(envelope, 'operation'),
+    path: firstValue(envelope, 'path'),
+    locale: firstValue(envelope, 'locale'),
+    title: firstValue(envelope, 'title'),
+    contentHash: firstValue(envelope, 'contentHash'),
+    byteLength: integerValue(envelope, 'byteLength'),
+    chunkCount: integerValue(envelope, 'chunkCount'),
+    deleted: booleanValue(envelope, 'deleted'),
+    format: firstValue(envelope, 'format'),
+    policyVersion: integerValue(envelope, 'policyVersion'),
+    createdAt: firstValue(envelope, 'createdAt'),
+    description,
+    tags,
+    links,
+    sources,
+    partNames: valuesOf(envelope, 'partName'),
+    chunks
+  }
+}
+
+export interface ReassembledRevision {
+  /** The first part's envelope; later parts repeat it. */
+  parsed: ParsedRevisionKa
+  chunks: Chunk[]
+  /** Indices below `chunkCount` that no part carried. */
+  missingIndices: number[]
+  /** Concatenated bodies of the chunks that are present, in index order. */
+  body: string
+}
+
+/**
+ * Follow a split revision: every part repeats the envelope, and chunk indices
+ * are global. A gap is reported, never filled with a guess.
+ */
+export function mergeRevisionKas(kas: readonly ParsedRevisionKa[]): ReassembledRevision {
+  const first = kas.find((ka) => ka.revisionId !== undefined) ?? kas[0]
+  if (!first) throw new Error('no revision parts to merge')
+
+  const byIndex = new Map<number, ParsedChunk>()
+  for (const ka of kas) {
+    for (const chunk of ka.chunks) {
+      if (chunk.index === undefined) continue
+      if (!byIndex.has(chunk.index)) byIndex.set(chunk.index, chunk)
+    }
+  }
+
+  const chunkCount =
+    first.chunkCount ??
+    kas.reduce((max, ka) => Math.max(max, ka.chunks.reduce((inner, c) => Math.max(inner, c.total ?? 0), 0)), 0)
+  const present = [...byIndex.values()]
+    .sort((left, right) => (left.index ?? 0) - (right.index ?? 0))
+    .filter((chunk): chunk is ParsedChunk & { index: number } => chunk.index !== undefined)
+
+  const missingIndices: number[] = []
+  for (let index = 0; index < chunkCount; index += 1) {
+    if (!byIndex.has(index)) missingIndices.push(index)
+  }
+
+  const chunks: Chunk[] = present.map((chunk) => {
+    const text = chunk.body ?? ''
+    return {
+      index: chunk.index,
+      text,
+      rdfLiteralBytes: rdfLiteralBytes(text),
+      sha256: chunk.sha256 ?? ''
+    }
+  })
+
+  return {
+    parsed: first,
+    chunks,
+    missingIndices,
+    body: chunks.map((chunk) => chunk.text).join('')
+  }
+}
+
+/** `…/ns#rev/<pageKey>/<revShort>` back to the KA that carries it. */
+export function parseRevisionIri(
+  value: string
+): { pageKey: string; revShort: string } | undefined {
+  const prefix = iri('rev/')
+  if (!value.startsWith(prefix)) return undefined
+  const [pageKey, revShort] = value.slice(prefix.length).split('/')
+  if (!pageKey || !revShort) return undefined
+  return { pageKey, revShort }
+}
+
+export interface ParsedHead {
+  subject: string | undefined
+  pageId: string | undefined
+  workspace: string | undefined
+  acceptedHead: string[]
+  proposedTip: string[]
+  updatedAt: string | undefined
+  generation: number
+}
+
+/**
+ * Head snapshots are append-only, so a KA can carry several historical
+ * `generation` values. The greatest one is the current marker (DATA_MODEL §3).
+ */
+export function parseHeadQuads(quads: readonly DkgQuad[]): ParsedHead {
+  const subjects = groupBySubject(quads)
+  let chosen: { subject: string; predicates: Map<string, DkgQuad['object'][]>; generation: number } | undefined
+
+  for (const [subject, predicates] of subjects) {
+    const generations = valuesOf(predicates, 'generation').map((raw) => Number.parseInt(raw, 10))
+    const generation = Math.max(...generations.filter((value) => Number.isFinite(value)), -1)
+    if (generation < 0) continue
+    if (!chosen || generation > chosen.generation) chosen = { subject, predicates, generation }
+  }
+
+  if (!chosen) {
+    return {
+      subject: undefined,
+      pageId: undefined,
+      workspace: undefined,
+      acceptedHead: [],
+      proposedTip: [],
+      updatedAt: undefined,
+      generation: 0
+    }
+  }
+
+  return {
+    subject: chosen.subject,
+    pageId: firstValue(chosen.predicates, 'pageId'),
+    workspace: firstValue(chosen.predicates, 'workspace'),
+    acceptedHead: valuesOf(chosen.predicates, 'acceptedHead'),
+    proposedTip: valuesOf(chosen.predicates, 'proposedTip'),
+    updatedAt: valuesOf(chosen.predicates, 'updatedAt').sort(
+      (left, right) => Date.parse(left) - Date.parse(right)
+    ).at(-1),
+    generation: chosen.generation
+  }
 }
 
 /** Deterministic size proxy: the JSON quad payload the node receives. */

@@ -115,6 +115,33 @@ export function readHeadState(
   }
 }
 
+/**
+ * Two revisions for one page can drain in one batch before either head is
+ * written. The generation must stay monotonic across those queued heads, not
+ * just across the cursor, or the second head would collide and be dropped.
+ */
+function nextHeadGeneration(store: Store, contextGraphId: string, pageId: string): number {
+  let generation = readHeadState(store, contextGraphId, pageId)?.generation ?? 0
+  const rows = store.db
+    .prepare(
+      `SELECT payload_json FROM outbox
+       WHERE context_graph_id = ? AND global_page_id = ? AND kind = 'head'
+         AND state IN ('pending', 'inflight')`
+    )
+    .all(contextGraphId, pageId) as Array<{ payload_json: string }>
+  for (const row of rows) {
+    try {
+      const payload = JSON.parse(row.payload_json) as { generation?: unknown }
+      if (typeof payload.generation === 'number' && payload.generation > generation) {
+        generation = payload.generation
+      }
+    } catch {
+      // A malformed payload cannot raise the generation; the cursor remains the floor.
+    }
+  }
+  return generation + 1
+}
+
 export function enqueueRevisionExport(
   store: Store,
   args: {
@@ -681,8 +708,7 @@ async function completeRevision(
   })
   report.exported += 1
 
-  const previous = readHeadState(store, payload.contextGraphId, payload.pageId)
-  const generation = (previous?.generation ?? 0) + 1
+  const generation = nextHeadGeneration(store, payload.contextGraphId, payload.pageId)
   enqueueHeadUpdate(store, {
     workspaceId: payload.workspaceId,
     contextGraphId: payload.contextGraphId,
@@ -907,7 +933,7 @@ export function repairHeads(options: OutboxWorkerOptions): number {
       acceptedHead,
       proposedTip,
       updatedAt: nowIso(options),
-      generation: (previous?.generation ?? 0) + 1,
+      generation: nextHeadGeneration(store, state.context_graph_id, state.global_page_id),
       force: true
     })
     queued += 1

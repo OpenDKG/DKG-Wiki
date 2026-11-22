@@ -148,6 +148,8 @@ export interface Store {
   appendRevision(row: RevisionRow): boolean
   getRevision(revisionId: string): RevisionRow | undefined
   setAcceptance(revisionId: string, acceptance: RevisionRow['acceptance']): void
+  /** One UPDATE so the append-only trigger sees `proposed -> accepted` and an applied time. */
+  markAccepted(revisionId: string, appliedAt: string): void
   findRevisionByKaName(kaName: string): RevisionRow | undefined
   hasKaName(kaName: string): boolean
   listRevisionsByPage(globalPageId: string): RevisionRow[]
@@ -335,6 +337,12 @@ export function openStore(options: OpenStoreOptions): Store {
         acceptance,
         revisionId
       )
+    },
+    markAccepted(revisionId, appliedAt) {
+      db.prepare(
+        `UPDATE revisions SET acceptance = 'accepted', applied_at = ?
+         WHERE revision_id = ? AND acceptance = 'proposed'`
+      ).run(appliedAt, revisionId)
     },
     findRevisionByKaName(kaName) {
       const row = db.prepare('SELECT * FROM revisions WHERE ka_name = ?').get(kaName) as

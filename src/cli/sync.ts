@@ -18,12 +18,16 @@ import {
   type KnownPage
 } from '../sync/capture.js'
 import { drainOutbox, repairHeads, type DrainReport } from '../sync/outbox.js'
+import { scanInbound, type InboundContext, type InboundScanReport } from '../sync/inbound.js'
 import { workspaceStoreFilename } from './paths.js'
 import { table, type CliIo } from './io.js'
+
+export type SyncDirection = 'inbound' | 'outbound' | 'both'
 
 export interface SyncArgs {
   dryRun: boolean
   json: boolean
+  direction: SyncDirection
 }
 
 interface PlannedPage {
@@ -68,6 +72,7 @@ interface WorkspacePlan {
   skipped: SkippedPage[]
   errors: Array<{ path: string; message: string }>
   diff: WorkspaceDiff
+  inbound?: InboundScanReport
 }
 
 export interface SyncPlan {
@@ -100,6 +105,7 @@ interface LiveWorkspaceReport {
   outbox: Record<string, number>
   drain: DrainReport
   headsRepaired: number
+  inbound?: InboundScanReport
 }
 
 interface LiveReport {
@@ -134,7 +140,7 @@ export async function runSync(config: Config, args: SyncArgs, io: CliIo): Promis
   if (args.dryRun) {
     const plans: WorkspacePlan[] = []
     for (const workspace of config.workspaces) {
-      plans.push(await planWorkspace(workspace, config, policies, identities, knownPages))
+      plans.push(await planWorkspace(workspace, config, policies, identities, knownPages, args.direction))
     }
     const report: SyncPlan = {
       dryRun: true,
@@ -157,7 +163,7 @@ export async function runSync(config: Config, args: SyncArgs, io: CliIo): Promis
 
   const reports: LiveWorkspaceReport[] = []
   for (const workspace of config.workspaces) {
-    reports.push(await liveWorkspace(workspace, config, policies, identities, knownPages))
+    reports.push(await liveWorkspace(workspace, config, policies, identities, knownPages, args.direction))
   }
   const report: LiveReport = {
     dryRun: false,
@@ -207,6 +213,16 @@ function printPlan(report: SyncPlan, io: CliIo, json: boolean): void {
   for (const plan of report.workspaces) {
     for (const skipped of plan.skipped) io.out(`skip ${skipped.path} (${skipped.reason})`)
     for (const error of plan.errors) io.out(`error ${error.path}: ${error.message}`)
+    if (plan.inbound) {
+      io.out(
+        `inbound ${plan.contextGraphId}: planned ${plan.inbound.planned}, skipped ${plan.inbound.skipped}, rejected ${plan.inbound.rejected}`
+      )
+      for (const item of plan.inbound.items) {
+        if (item.action !== 'planned' && item.action !== 'rejected') continue
+        const code = item.code === undefined ? '' : ` (${item.code})`
+        io.out(`  ${item.action} ${item.path ?? item.pageId}${code}`)
+      }
+    }
     const diff = plan.diff
     if (diff.added.length + diff.changed.length + diff.removed.length > 0) {
       io.out(
@@ -239,6 +255,16 @@ function printLive(report: LiveReport, io: CliIo, json: boolean): void {
     io.out(
       `outbox ${workspace.contextGraphId}: ${counts || 'empty'}; heads repaired ${workspace.headsRepaired}`
     )
+    if (workspace.inbound) {
+      io.out(
+        `inbound ${workspace.contextGraphId}: applied ${workspace.inbound.applied}, retained ${workspace.inbound.retained}, skipped ${workspace.inbound.skipped}, rejected ${workspace.inbound.rejected}`
+      )
+      for (const item of workspace.inbound.items) {
+        if (item.action === 'rejected') {
+          io.out(`  rejected ${item.path ?? item.pageId} (${item.code ?? 'ERROR'})`)
+        }
+      }
+    }
   }
   io.out(
     `\ncaptured ${report.totals.captured}, unchanged ${report.totals.unchanged}, exported ${report.totals.exported}, failed ${report.totals.failed}, awaiting recovery ${report.totals.awaitingRecovery}`
@@ -250,13 +276,19 @@ async function planWorkspace(
   config: Config,
   policies: WorkspacePolicy[],
   identities: Map<string, { authorIdentity: string; nodeIdentity: string }>,
-  knownPages: Map<string, KnownPage>
+  knownPages: Map<string, KnownPage>,
+  direction: SyncDirection
 ): Promise<WorkspacePlan> {
   const context = await openCaptureContext(workspace, config, policies, identities, knownPages)
   try {
-    const results = await scanWorkspacePages(context, 'plan')
-    results.push(...(await captureDeletedPages(context, 'plan')))
+    const results = direction === 'inbound' ? [] : await scanWorkspacePages(context, 'plan')
+    if (direction !== 'inbound') results.push(...(await captureDeletedPages(context, 'plan')))
     const plan = aggregatePlan(workspace, results)
+    if (direction !== 'outbound') {
+      plan.inbound = await scanInbound(inboundContext(workspace, config, policies, context), {
+        dryRun: true
+      })
+    }
     plan.diff = recordDryRunDiff(context.store, workspace.workspaceId, plan.pages)
     return plan
   } finally {
@@ -269,7 +301,8 @@ async function liveWorkspace(
   config: Config,
   policies: WorkspacePolicy[],
   identities: Map<string, { authorIdentity: string; nodeIdentity: string }>,
-  knownPages: Map<string, KnownPage>
+  knownPages: Map<string, KnownPage>,
+  direction: SyncDirection
 ): Promise<LiveWorkspaceReport> {
   const context = await openCaptureContext(workspace, config, policies, identities, knownPages)
   const dkg = new DkgClient({ baseUrl: workspace.dkg.baseUrl, token: workspace.dkg.token })
@@ -282,24 +315,26 @@ async function liveWorkspace(
   let unchanged = 0
 
   try {
-    const results = await scanWorkspacePages(context, 'enqueue')
-    results.push(...(await captureDeletedPages(context, 'enqueue')))
-    for (const result of results) {
-      if (result.status === 'queued') {
-        captured.push({
-          pageId: result.capture.globalPageId,
-          path: result.capture.revision.path,
-          revisionId: result.capture.revision.revisionId,
-          operation: result.capture.revision.operation,
-          parts: result.capture.parts.length,
-          kaNames: result.capture.parts.map((part) => part.name)
-        })
-      } else if (result.status === 'unchanged') {
-        unchanged += 1
-      } else if (result.status === 'skipped') {
-        skipped.push(toSkipped(workspace, result))
-      } else if (result.status === 'error') {
-        errors.push({ path: result.path ?? '(unknown)', message: result.message })
+    if (direction !== 'inbound') {
+      const results = await scanWorkspacePages(context, 'enqueue')
+      results.push(...(await captureDeletedPages(context, 'enqueue')))
+      for (const result of results) {
+        if (result.status === 'queued') {
+          captured.push({
+            pageId: result.capture.globalPageId,
+            path: result.capture.revision.path,
+            revisionId: result.capture.revision.revisionId,
+            operation: result.capture.revision.operation,
+            parts: result.capture.parts.length,
+            kaNames: result.capture.parts.map((part) => part.name)
+          })
+        } else if (result.status === 'unchanged') {
+          unchanged += 1
+        } else if (result.status === 'skipped') {
+          skipped.push(toSkipped(workspace, result))
+        } else if (result.status === 'error') {
+          errors.push({ path: result.path ?? '(unknown)', message: result.message })
+        }
       }
     }
 
@@ -314,8 +349,13 @@ async function liveWorkspace(
       maxKaBytes: config.maxKaBytes,
       ...(config.recovery.peers.length === 0 ? {} : { peers: config.recovery.peers })
     }
-    const headsRepaired = repairHeads(worker)
-    const drain = await drainOutbox(worker)
+    const headsRepaired = direction === 'inbound' ? 0 : repairHeads(worker)
+    const drain = direction === 'inbound'
+      ? emptyDrain()
+      : await drainOutbox(worker)
+    const inbound = direction !== 'outbound'
+      ? await scanInbound(inboundContext(workspace, config, policies, context))
+      : undefined
 
     return {
       workspaceId: workspace.workspaceId,
@@ -326,10 +366,39 @@ async function liveWorkspace(
       errors,
       outbox: context.store.countOutboxByState(),
       drain,
-      headsRepaired
+      headsRepaired,
+      ...(inbound === undefined ? {} : { inbound })
     }
   } finally {
     context.store.close()
+  }
+}
+
+function inboundContext(
+  workspace: WorkspaceConfig,
+  config: Config,
+  policies: WorkspacePolicy[],
+  context: CaptureContext
+): InboundContext {
+  return {
+    config,
+    workspace,
+    policies,
+    wiki: context.wiki,
+    store: context.store,
+    dkg: new DkgClient({ baseUrl: workspace.dkg.baseUrl, token: workspace.dkg.token })
+  }
+}
+
+function emptyDrain(): DrainReport {
+  return {
+    processed: 0,
+    exported: 0,
+    heads: 0,
+    failed: 0,
+    retried: 0,
+    awaitingRecovery: 0,
+    polls: 0
   }
 }
 

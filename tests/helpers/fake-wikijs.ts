@@ -1,3 +1,4 @@
+import { randomUUID } from 'node:crypto'
 import { createServer, type IncomingMessage, type Server } from 'node:http'
 
 export interface FakePage {
@@ -18,6 +19,7 @@ export interface RecordedRequest {
   method: string
   path: string
   query: string
+  body?: unknown
 }
 
 export interface FakeWikiOptions {
@@ -72,18 +74,50 @@ function send(response: import('node:http').ServerResponse, status: number, body
   response.end(payload)
 }
 
+async function readJsonBody(request: IncomingMessage): Promise<Record<string, unknown>> {
+  const chunks: Buffer[] = []
+  for await (const chunk of request) {
+    chunks.push(Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk as Uint8Array))
+  }
+  if (chunks.length === 0) return {}
+  try {
+    const parsed = JSON.parse(Buffer.concat(chunks).toString('utf8')) as unknown
+    return parsed && typeof parsed === 'object' ? (parsed as Record<string, unknown>) : {}
+  } catch {
+    return {}
+  }
+}
+
+function canWrite(permissions: readonly string[]): boolean {
+  return (
+    permissions.includes('pages') ||
+    permissions.includes('write:pages') ||
+    permissions.includes('pages:write')
+  )
+}
+
 export async function startFakeWikijs(options: FakeWikiOptions): Promise<FakeServer> {
   const requests: RecordedRequest[] = []
   const pages = [...options.pages].sort((a, b) => b.updatedAt.localeCompare(a.updatedAt))
   const version = options.version ?? '3.5.0'
   const permissions = options.permissions ?? ['read:pages', 'write:pages']
+  let writeSequence = 0
+
+  const nextUpdatedAt = (): string =>
+    new Date(Date.parse('2026-11-21T12:00:00.000Z') + writeSequence++ * 1_000).toISOString()
 
   const server = createServer(async (request: IncomingMessage, response) => {
     const url = new URL(request.url ?? '/', 'http://127.0.0.1')
+    const method = request.method ?? 'GET'
+    const body =
+      method === 'POST' || method === 'PATCH' || method === 'PUT'
+        ? await readJsonBody(request)
+        : undefined
     requests.push({
-      method: request.method ?? 'GET',
+      method,
       path: url.pathname,
-      query: url.search
+      query: url.search,
+      ...(body === undefined ? {} : { body })
     })
 
     const siteId = options.siteId
@@ -111,6 +145,7 @@ export async function startFakeWikijs(options: FakeWikiOptions): Promise<FakeSer
     if (url.pathname === `/_api/sites/${siteId}/pages/search`) {
       const limit = Number(url.searchParams.get('limit') ?? 10)
       const offset = Number(url.searchParams.get('offset') ?? 0)
+      pages.sort((a, b) => b.updatedAt.localeCompare(a.updatedAt))
       send(response, 200, {
         results: pages.slice(offset, offset + limit).map((page) => ({
           id: page.id,
@@ -149,7 +184,7 @@ export async function startFakeWikijs(options: FakeWikiOptions): Promise<FakeSer
     const suggestionMatch = url.pathname.match(
       new RegExp(`^/_api/sites/${siteId}/pages/([^/]+)/suggestions/self$`)
     )
-    if (suggestionMatch && request.method === 'PUT') {
+    if (suggestionMatch && method === 'PUT') {
       send(response, 200, {
         ok: true,
         submission: {
@@ -160,11 +195,93 @@ export async function startFakeWikijs(options: FakeWikiOptions): Promise<FakeSer
       return
     }
 
-    const pageMatch = url.pathname.match(
-      new RegExp(`^/_api/sites/${siteId}/pages/([^/]+)$`)
-    )
+    // Create is collection-level and POST-only; an existing path is a 409.
+    if (url.pathname === `/_api/sites/${siteId}/pages` && method === 'POST') {
+      if (!canWrite(permissions)) {
+        send(response, 403, { statusCode: 403, error: 'Forbidden', message: 'Insufficient scope' })
+        return
+      }
+      const path = typeof body?.path === 'string' ? body.path : undefined
+      const locale = typeof body?.locale === 'string' ? body.locale : undefined
+      const editor = typeof body?.editor === 'string' ? body.editor : undefined
+      const render = typeof body?.render === 'string' ? body.render : undefined
+      if (!path || !locale || !editor || render === undefined) {
+        send(response, 400, {
+          statusCode: 400,
+          error: 'Bad Request',
+          message: 'path, locale, editor and render are required'
+        })
+        return
+      }
+      if (pages.some((page) => page.path === path && page.locale === locale)) {
+        send(response, 409, {
+          statusCode: 409,
+          error: 'Conflict',
+          message: 'A page with that path already exists'
+        })
+        return
+      }
+      const created: FakePage = {
+        id: randomUUID(),
+        path,
+        locale,
+        title: typeof body?.title === 'string' ? body.title : path,
+        description: typeof body?.description === 'string' ? body.description : '',
+        content: typeof body?.content === 'string' ? body.content : '',
+        tags: Array.isArray(body?.tags) ? (body.tags as string[]) : [],
+        publishState: 'published',
+        updatedAt: nextUpdatedAt()
+      }
+      pages.push(created)
+      send(response, 200, { ok: true, message: 'Page created', page: created })
+      return
+    }
+
+    const pageMatch = url.pathname.match(new RegExp(`^/_api/sites/${siteId}/pages/([^/]+)$`))
     if (pageMatch) {
       const page = pages.find((entry) => entry.id === pageMatch[1])
+
+      if (method === 'PATCH') {
+        if (!canWrite(permissions)) {
+          send(response, 403, { statusCode: 403, error: 'Forbidden', message: 'Insufficient scope' })
+          return
+        }
+        if (!page) {
+          send(response, 404, { statusCode: 404, error: 'Not Found', message: 'No such page' })
+          return
+        }
+        if (page.isEditLocked === true) {
+          send(response, 423, {
+            statusCode: 423,
+            error: 'Locked',
+            code: 'pageEditLocked',
+            message: 'This page is locked for edits'
+          })
+          return
+        }
+        if (typeof body?.content === 'string') page.content = body.content
+        if (typeof body?.title === 'string') page.title = body.title
+        if (typeof body?.description === 'string') page.description = body.description
+        if (Array.isArray(body?.tags)) page.tags = body.tags as string[]
+        page.updatedAt = nextUpdatedAt()
+        send(response, 200, { ok: true, message: 'Page updated', page })
+        return
+      }
+
+      if (method === 'DELETE') {
+        if (!canWrite(permissions)) {
+          send(response, 403, { statusCode: 403, error: 'Forbidden', message: 'Insufficient scope' })
+          return
+        }
+        if (!page) {
+          send(response, 404, { statusCode: 404, error: 'Not Found', message: 'No such page' })
+          return
+        }
+        pages.splice(pages.indexOf(page), 1)
+        send(response, 200, { ok: true, message: 'Page deleted' })
+        return
+      }
+
       const hidden = (options.notFoundOnGet ?? []).includes(pageMatch[1]!)
       if (!page || hidden) {
         send(response, 404, { statusCode: 404, error: 'Not Found', message: 'No such page' })

@@ -1,4 +1,4 @@
-import { createServer, type IncomingMessage, type Server } from 'node:http'
+import { createServer, type IncomingMessage, type Server, type ServerResponse } from 'node:http'
 import type { FakeServer, RecordedRequest } from './fake-wikijs.js'
 
 export interface FakeDkgOptions {
@@ -48,6 +48,11 @@ export interface FakeDkgState {
   faults: FakeDkgFault[]
   shareCalls: number
   chat: Array<{ to: string; text: string }>
+  /** SSE frames waiting for a subscriber (or already flushed to one). */
+  sseEvents: Array<{ event: string; data: unknown }>
+  sseConnections: number
+  emit(event: string, data: unknown): void
+  dropStreams(): void
   completeJobs(): void
 }
 
@@ -62,6 +67,11 @@ function send(response: import('node:http').ServerResponse, status: number, body
     'Content-Length': Buffer.byteLength(payload)
   })
   response.end(payload)
+}
+
+function writeSse(response: ServerResponse, event: string, data: unknown): void {
+  if (response.writableEnded) return
+  response.write(`event: ${event}\ndata: ${JSON.stringify(data)}\n\n`)
 }
 
 async function readJson(request: IncomingMessage): Promise<Record<string, unknown>> {
@@ -110,12 +120,26 @@ export async function startFakeDkg(options: FakeDkgOptions = {}): Promise<FakeDk
   const participants = options.participants ?? { docs: [agentAddress] }
 
   let jobCounter = 0
+  const sseClients = new Set<ServerResponse>()
   const state: FakeDkgState = {
     kas: new Map(),
     jobs: new Map(),
     faults: [],
     shareCalls: 0,
     chat: [],
+    sseEvents: [],
+    sseConnections: 0,
+    emit(event, data) {
+      if (sseClients.size === 0) {
+        state.sseEvents.push({ event, data })
+        return
+      }
+      for (const client of sseClients) writeSse(client, event, data)
+    },
+    dropStreams() {
+      for (const client of sseClients) client.end()
+      sseClients.clear()
+    },
     completeJobs() {
       for (const job of state.jobs.values()) {
         job.state = 'succeeded'
@@ -153,9 +177,18 @@ export async function startFakeDkg(options: FakeDkgOptions = {}): Promise<FakeDk
       return
     }
     if (url.pathname === '/api/events') {
-      response.writeHead(200, { 'Content-Type': 'text/event-stream' })
+      state.sseConnections += 1
+      response.writeHead(200, {
+        'Content-Type': 'text/event-stream',
+        'Cache-Control': 'no-cache',
+        Connection: 'keep-alive'
+      })
       response.write('event: connected\ndata: {}\n\n')
-      response.end()
+      for (const frame of state.sseEvents.splice(0)) {
+        writeSse(response, frame.event, frame.data)
+      }
+      sseClients.add(response)
+      request.on('close', () => sseClients.delete(response))
       return
     }
     if (url.pathname === '/api/chat') {
@@ -169,14 +202,46 @@ export async function startFakeDkg(options: FakeDkgOptions = {}): Promise<FakeDk
     if (url.pathname === '/api/query') {
       const body = await readJson(request)
       const sparql = typeof body.sparql === 'string' ? body.sparql : ''
-      const bindings = [...state.kas.values()].flatMap((ka) =>
-        ka.quads
-          .filter((entry) => entry.predicate.endsWith('#revisionId'))
-          .filter((entry) => !sparql.includes('<') || sparql.includes(`<${entry.subject}>`))
-          .map((entry) => ({
-            revisionId: typeof entry.object === 'string' ? entry.object : entry.object.value
-          }))
-      )
+      const graph = typeof body.contextGraphId === 'string' ? body.contextGraphId : undefined
+      const specific = /<([^>\s]+#rev\/[^>\s]+)>/.exec(sparql)?.[1]
+      const sinceMatch = />= "([^"]+)"/.exec(sparql)
+      const sinceMs = sinceMatch === null ? undefined : Date.parse(sinceMatch[1]!)
+
+      const bindings: Array<Record<string, string>> = []
+      for (const ka of state.kas.values()) {
+        if (graph !== undefined && ka.contextGraphId !== graph) continue
+        const bySubject = new Map<string, FakeQuad[]>()
+        for (const quad of ka.quads) {
+          const list = bySubject.get(quad.subject)
+          if (list) list.push(quad)
+          else bySubject.set(quad.subject, [quad])
+        }
+        for (const [subject, quads] of bySubject) {
+          const values = (suffix: string): string[] =>
+            quads
+              .filter((entry) => entry.predicate.endsWith(`#${suffix}`))
+              .map((entry) => (typeof entry.object === 'string' ? entry.object : entry.object.value))
+          const revisionId = values('revisionId')[0]
+          if (revisionId === undefined) continue
+          if (specific !== undefined && subject !== specific) continue
+          const createdAt = values('createdAt')[0]
+          if (sinceMs !== undefined && createdAt !== undefined && Date.parse(createdAt) < sinceMs) {
+            continue
+          }
+          const pageId = values('pageId')[0] ?? ''
+          const parents = values('parentRevisionId')
+          const rows = parents.length === 0 ? [undefined] : parents
+          for (const parent of rows) {
+            bindings.push({
+              ka: subject,
+              revisionId,
+              pageId,
+              createdAt: createdAt ?? '',
+              ...(parent === undefined ? {} : { parentRevisionId: parent })
+            })
+          }
+        }
+      }
       send(response, 200, { bindings })
       return
     }

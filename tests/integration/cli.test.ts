@@ -180,7 +180,11 @@ describe('CLI integration against fake Wiki.js and DKG', () => {
     const dbFile = join(directory, 'data', `${workspaceId.replace('urn:uuid:', '')}.sqlite`)
     expect(existsSync(dbFile)).toBe(true)
     expect(forbiddenDkgRequests()).toEqual([])
-    expect(dkg.requests.every((request) => request.method === 'GET')).toBe(true)
+    expect(
+      dkg.requests.every(
+        (request) => request.method === 'GET' || (request.method === 'POST' && request.path === '/api/query')
+      )
+    ).toBe(true)
   })
 
   it('doctor, workspace list and sync --dry-run work end to end', async () => {
@@ -233,7 +237,11 @@ describe('CLI integration against fake Wiki.js and DKG', () => {
       'EXCLUDED_PATH'
     ])
     expect(first.out).not.toContain(bodySentinel)
-    expect(dkg.requests.every((request) => request.method === 'GET')).toBe(true)
+    expect(
+      dkg.requests.every(
+        (request) => request.method === 'GET' || (request.method === 'POST' && request.path === '/api/query')
+      )
+    ).toBe(true)
     expect(forbiddenDkgRequests()).toEqual([])
 
     const dbFile = join(directory, 'data', `${workspaceId.replace('urn:uuid:', '')}.sqlite`)
@@ -333,7 +341,11 @@ describe('CLI integration against fake Wiki.js and DKG', () => {
     const secondReport = JSON.parse(second.out) as { totals: { captured: number; exported: number } }
     expect(secondReport.totals.captured).toBe(0)
     expect(secondReport.totals.exported).toBe(0)
-    expect(dkg.requests.every((request) => request.method === 'GET')).toBe(true)
+    expect(
+      dkg.requests.every(
+        (request) => request.method === 'GET' || (request.method === 'POST' && request.path === '/api/query')
+      )
+    ).toBe(true)
   })
 
   it('keeps the urn:uuid identity across a path rename', async () => {

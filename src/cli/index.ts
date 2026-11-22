@@ -18,10 +18,12 @@ Usage:
       [--namespace <prefix>]... [--exclude <prefix>]... [--data-dir <dir>] \\
       [--workspace-id <urn:uuid>] [--allow-remote] [--force] [--json]
   wikijs-dkg workspace list [--config <path>] [--json]
-  wikijs-dkg sync [--dry-run] [--config <path>] [--json]
+  wikijs-dkg sync [--dry-run] [--direction inbound|outbound|both] \\
+      [--config <path>] [--json]
 
 \`sync --dry-run\` plans revisions and prints deterministic quad summaries; live
-\`sync\` captures, drains the outbox and repairs advisory heads. VM publishing is
+\`sync\` captures, drains the outbox and repairs advisory heads. \`--direction\`
+defaults to \`both\`: outbound capture plus an inbound scan. VM publishing is
 never called.
 Configuration defaults to $WIKIJS_DKG_CONFIG or ./wikijs-dkg.config.json.`
 
@@ -56,6 +58,7 @@ export async function runCli(
         'create-context-graph': { type: 'string' },
         'workspace-id': { type: 'string' },
         'data-dir': { type: 'string' },
+        direction: { type: 'string' },
         'chunk-budget': { type: 'string' },
         'max-ka-bytes': { type: 'string' },
         namespace: { type: 'string', multiple: true },
@@ -116,6 +119,7 @@ export async function runCli(
     if (command === 'sync') {
       return await runSync(loadConfig({ configPath }), {
         dryRun: parsed.values['dry-run'] === true,
+        direction: syncDirection(parsed),
         json
       }, io)
     }
@@ -132,6 +136,13 @@ export async function runCli(
 function stringValue(parsed: Parsed, name: string): string | undefined {
   const value = parsed.values[name]
   return typeof value === 'string' ? value : undefined
+}
+
+function syncDirection(parsed: Parsed): 'inbound' | 'outbound' | 'both' {
+  const value = stringValue(parsed, 'direction')
+  if (value === undefined) return 'both'
+  if (value === 'inbound' || value === 'outbound' || value === 'both') return value
+  throw new Error('--direction must be inbound, outbound or both')
 }
 
 function required(parsed: Parsed, name: string): string {

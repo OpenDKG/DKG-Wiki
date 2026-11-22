@@ -108,7 +108,11 @@ describe('P2 outbound sync', () => {
       expect(planned.kaNames[0]).toMatch(/^wj-rev-[0-9a-f]{16}-[0-9a-f]{16}$/)
       expect(firstPlan.workspaces[0]!.diff.added).toEqual(['/docs/onboarding'])
       expect(first.out).not.toContain(bodySentinel)
-      expect(dkg.requests.every((request) => request.method === 'GET')).toBe(true)
+      expect(
+      dkg.requests.every(
+        (request) => request.method === 'GET' || (request.method === 'POST' && request.path === '/api/query')
+      )
+    ).toBe(true)
       expect(dkg.state.kas.size).toBe(0)
 
       // A planning run keeps sync state untouched: no mapping, no miss counter.

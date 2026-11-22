@@ -160,7 +160,8 @@ describe('DKG v10.0.27 contract', () => {
     expect((await client().getKnowledgeAsset('wj-rev-1', 'docs')).state).toBe('finalized')
     const layer = await client().getKnowledgeAssetLayer('wj-rev-1', 'swm', 'docs')
     expect(layer).toMatchObject({ layer: 'swm', revisionId: 'sha256:9f3c' })
-    expect(layer.quads?.[0]?.predicate).toMatch(/#revisionId$/)
+    const layerQuads = Array.isArray(layer.quads) ? layer.quads : []
+    expect(layerQuads[0]?.predicate).toMatch(/#revisionId$/)
   })
 
   it('maps share recovery and oversized-literal failures to typed errors', async () => {

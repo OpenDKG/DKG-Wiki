@@ -2,6 +2,7 @@ import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 import { DkgClient } from '../../src/adapters/dkg/client.js'
 import {
   WJD_NS,
+  buildRevisionParts,
   headKaName,
   pageKeyFor,
   revisionKaName,
@@ -9,6 +10,7 @@ import {
   workspaceShortFor
 } from '../../src/adapters/dkg/quads.js'
 import { chunkRevision, REVISION_SCHEMA_VERSION, createRevisionEnvelope } from '../../src/domain/revisions/envelope.js'
+import type { RevisionEnvelope } from '../../src/domain/revisions/envelope.js'
 import { openStore, type Store } from '../../src/storage/store.js'
 import {
   drainOutbox,
@@ -74,7 +76,11 @@ function revisionShares(): number {
   ).length
 }
 
-function enqueue(content = '# Guide\n\nhello\n', operation: 'create' | 'update' = 'update') {
+function enqueue(
+  content = '# Guide\n\nhello\n',
+  operation: 'create' | 'update' = 'update',
+  chunkBudgetBytes = 48 * 1024
+) {
   const revision = createRevisionEnvelope({
     schemaVersion: REVISION_SCHEMA_VERSION,
     workspaceId,
@@ -97,7 +103,7 @@ function enqueue(content = '# Guide\n\nhello\n', operation: 'create' | 'update' 
     sources: [],
     policyVersion: 1
   })
-  const chunks = chunkRevision(revision, 48 * 1024)
+  const chunks = chunkRevision(revision, chunkBudgetBytes)
   const pageKey = pageKeyFor(pageId)
   const short = revisionShort(revision.revisionId)
   return enqueueRevisionExport(store, {
@@ -378,5 +384,64 @@ describe('outbox worker', () => {
       state: 'done'
     })
     expect(store.getCursor(headCursorKey('docs', pageId))).toContain('"generation":1')
+  })
+
+  it('keeps head generations monotonic when two revisions drain in one batch', async () => {
+    enqueue('# one\n', 'create')
+    enqueue('# two\n', 'update')
+
+    const report = await drainOutbox(worker({ concurrency: 2 }))
+    expect(report.exported).toBe(2)
+
+    const heads = store.db
+      .prepare("SELECT state FROM outbox WHERE kind = 'head' ORDER BY created_at")
+      .all() as Array<{ state: string }>
+    expect(heads).toHaveLength(2)
+    expect(heads.every((row) => row.state === 'done')).toBe(true)
+    const head = JSON.parse(store.getCursor(headCursorKey('docs', pageId))!) as {
+      generation: number
+    }
+    expect(head.generation).toBe(2)
+    expect(store.getPageState('docs', pageId)?.last_exported_rev_id).toMatch(/^sha256:/)
+  })
+
+  it('publishes the parts a 503 left behind without re-sharing the first ones', async () => {
+    const content = 'paragraph line\n\n'.repeat(900)
+    const queued = enqueue(content, 'create', 1_024)
+    const payload = JSON.parse(queued.row.payload_json) as {
+      kaName: string
+      pageKey: string
+      revShort: string
+      envelope: RevisionEnvelope
+      chunks: Array<{ index: number; text: string; sha256: string; rdfLiteralBytes: number }>
+    }
+    const parts = buildRevisionParts({
+      revision: payload.envelope,
+      pageKey: payload.pageKey,
+      revShort: payload.revShort,
+      chunks: payload.chunks,
+      maxKaBytes: 8_192
+    })
+    expect(parts.length).toBeGreaterThan(1)
+    dkg.state.faults.push({ kind: 'recovery', kaName: parts[1]!.name })
+
+    const first = await drainOutbox(worker({ maxKaBytes: 8_192 }))
+    expect(first).toMatchObject({ exported: 0, awaitingRecovery: 1 })
+    const awaiting = store.getOutboxByKey(queued.row.idempotency_key)
+    expect(awaiting?.state).toBe('awaiting_recovery')
+    const stored = JSON.parse(awaiting!.payload_json) as {
+      recovery?: { remainingParts: string[] }
+    }
+    expect(stored.recovery?.remainingParts).toEqual(parts.slice(2).map((part) => part.name))
+    for (const later of parts.slice(2)) expect(dkg.state.kas.has(later.name)).toBe(false)
+
+    dkg.state.completeJobs()
+    const second = await drainOutbox(worker({ maxKaBytes: 8_192 }))
+    expect(second.exported).toBe(1)
+    expect(store.getOutboxByKey(queued.row.idempotency_key)?.state).toBe('done')
+    for (const part of parts) {
+      expect(dkg.state.kas.get(part.name)?.state).toBe('swm-shared')
+    }
+    expect(store.getRevision(payload.envelope.revisionId)?.ka_name).toBe(parts[0]!.name)
   })
 })

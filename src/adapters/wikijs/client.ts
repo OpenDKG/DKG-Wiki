@@ -201,6 +201,8 @@ export interface CreatePageInput {
   description?: string
   publishState?: 'draft' | 'published' | 'scheduled'
   tags?: string[]
+  /** Sanitized HTML; Wiki.js 3.5.0 stores an empty body when a create omits it. */
+  render?: string
 }
 
 export interface UpdatePageInput {
@@ -208,6 +210,7 @@ export interface UpdatePageInput {
   title?: string
   description?: string
   tags?: string[]
+  render?: string
 }
 
 export interface MovePageInput {
@@ -333,6 +336,12 @@ export class WikiJsClient {
       pageWriteResultSchema,
       compact(input)
     )
+  }
+
+  /** 3.5.0 `DELETE /_api/sites/:siteId/pages/:id`; a tombstone needs no body. */
+  async deletePage(pageId: string): Promise<z.infer<typeof pageWriteResultSchema>> {
+    const url = new URL(`${this.#baseUrl}/_api/sites/${this.#siteId}/pages/${pageId}`)
+    return this.#request(url, { method: 'DELETE' }, pageWriteResultSchema)
   }
 
   async restorePage(
