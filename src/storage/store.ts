@@ -89,6 +89,23 @@ export interface DkgJobRow {
   last_seen_at: string
 }
 
+export interface PeerAckRow {
+  peer_id: string
+  workspace_id: string
+  global_page_id: string
+  revision_id: string
+  acked_at: string
+}
+
+export interface PeerMessageRow {
+  message_id: string
+  peer_id: string
+  kind: string
+  received_at: string
+  payload_json: string
+  handled: number
+}
+
 export interface WebhookDeliveryRow {
   id: string
   received_at: string
@@ -161,7 +178,16 @@ export interface Store {
   updateOutbox(id: string, patch: OutboxUpdate): void
   recoverInflightOutbox(now: string): number
   listAwaitingRecoveryOutbox(): OutboxRow[]
+  /** Claim only the given kinds, leaving revision/head rows for the outbox drain. */
+  claimOutboxBatchForKinds(kinds: readonly string[], limit: number, now: string): OutboxRow[]
   countOutboxByState(): Record<string, number>
+  upsertPeerAck(row: PeerAckRow): void
+  listPeerAcksByPage(globalPageId: string): PeerAckRow[]
+  listPeerAcksByRevision(revisionId: string): PeerAckRow[]
+  countPeerAcks(): number
+  hasPeerMessage(messageId: string): boolean
+  recordPeerMessage(row: PeerMessageRow): boolean
+  markPeerMessageHandled(messageId: string): void
   upsertDkgJob(row: DkgJobRow): void
   getDkgJob(jobId: string): DkgJobRow | undefined
   recordRevisionExport(input: RecordRevisionExportInput): void
@@ -200,6 +226,41 @@ function insertRevision(db: Database.Database, row: RevisionRow): boolean {
 
 function inflateRevision(row: RevisionRow): RevisionRow {
   return { ...row, body: row.body === null ? null : inflateSync(row.body) }
+}
+
+function claimOutbox(
+  db: Database.Database,
+  limit: number,
+  now: string,
+  kinds?: readonly string[]
+): OutboxRow[] {
+  return db.transaction(() => {
+    const filter =
+      kinds === undefined || kinds.length === 0
+        ? ''
+        : `AND kind IN (${kinds.map(() => '?').join(', ')})`
+    const rows = db
+      .prepare(
+        `SELECT * FROM outbox
+         WHERE state = 'pending'
+           AND (next_attempt_at IS NULL OR next_attempt_at <= ?)
+           ${filter}
+         ORDER BY created_at, id
+         LIMIT ?`
+      )
+      .all(now, ...(kinds ?? []), limit) as OutboxRow[]
+    const update = db.prepare(
+      `UPDATE outbox
+       SET state = 'inflight', attempts = attempts + 1, updated_at = ?
+       WHERE id = ? AND state = 'pending'`
+    )
+    const claimed: OutboxRow[] = []
+    for (const row of rows) {
+      if (update.run(now, row.id).changes === 0) continue
+      claimed.push({ ...row, state: 'inflight', attempts: row.attempts + 1, updated_at: now })
+    }
+    return claimed
+  })()
 }
 
 function upsertPageStateRow(db: Database.Database, row: PageStateRow): void {
@@ -397,28 +458,10 @@ export function openStore(options: OpenStoreOptions): Store {
         .get(idempotencyKey) as OutboxRow | undefined
     },
     claimOutboxBatch(limit, now) {
-      return db.transaction(() => {
-        const rows = db
-          .prepare(
-            `SELECT * FROM outbox
-             WHERE state = 'pending'
-               AND (next_attempt_at IS NULL OR next_attempt_at <= ?)
-             ORDER BY created_at, id
-             LIMIT ?`
-          )
-          .all(now, limit) as OutboxRow[]
-        const update = db.prepare(
-          `UPDATE outbox
-           SET state = 'inflight', attempts = attempts + 1, updated_at = ?
-           WHERE id = ? AND state = 'pending'`
-        )
-        const claimed: OutboxRow[] = []
-        for (const row of rows) {
-          if (update.run(now, row.id).changes === 0) continue
-          claimed.push({ ...row, state: 'inflight', attempts: row.attempts + 1, updated_at: now })
-        }
-        return claimed
-      })()
+      return claimOutbox(db, limit, now)
+    },
+    claimOutboxBatchForKinds(kinds, limit, now) {
+      return claimOutbox(db, limit, now, kinds)
     },
     updateOutbox(id, patch) {
       const columns: string[] = []
@@ -464,6 +507,51 @@ export function openStore(options: OpenStoreOptions): Store {
         .prepare('SELECT state, COUNT(*) AS count FROM outbox GROUP BY state')
         .all() as Array<{ state: string; count: number }>
       return Object.fromEntries(rows.map((row) => [row.state, row.count]))
+    },
+    upsertPeerAck(row) {
+      db.prepare(
+        `INSERT INTO peer_ack
+           (peer_id, workspace_id, global_page_id, revision_id, acked_at)
+         VALUES (@peer_id, @workspace_id, @global_page_id, @revision_id, @acked_at)
+         ON CONFLICT(peer_id, global_page_id, revision_id) DO UPDATE SET
+           workspace_id = excluded.workspace_id,
+           acked_at = excluded.acked_at`
+      ).run(row)
+    },
+    listPeerAcksByPage(globalPageId) {
+      return db
+        .prepare('SELECT * FROM peer_ack WHERE global_page_id = ? ORDER BY acked_at')
+        .all(globalPageId) as PeerAckRow[]
+    },
+    listPeerAcksByRevision(revisionId) {
+      return db
+        .prepare('SELECT * FROM peer_ack WHERE revision_id = ? ORDER BY acked_at')
+        .all(revisionId) as PeerAckRow[]
+    },
+    countPeerAcks() {
+      const row = db.prepare('SELECT COUNT(*) AS count FROM peer_ack').get() as { count: number }
+      return row.count
+    },
+    hasPeerMessage(messageId) {
+      return (
+        db.prepare('SELECT 1 AS hit FROM peer_message WHERE message_id = ? LIMIT 1').get(
+          messageId
+        ) !== undefined
+      )
+    },
+    recordPeerMessage(row) {
+      const result = db
+        .prepare(
+          `INSERT INTO peer_message
+             (message_id, peer_id, kind, received_at, payload_json, handled)
+           VALUES (@message_id, @peer_id, @kind, @received_at, @payload_json, @handled)
+           ON CONFLICT(message_id) DO NOTHING`
+        )
+        .run(row)
+      return result.changes > 0
+    },
+    markPeerMessageHandled(messageId) {
+      db.prepare('UPDATE peer_message SET handled = 1 WHERE message_id = ?').run(messageId)
     },
     upsertDkgJob(row) {
       db.prepare(

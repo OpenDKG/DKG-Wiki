@@ -16,6 +16,8 @@ import { matchPagePath, normalizePath, type WorkspacePolicy } from '../domain/wo
 import type { PageStateRow, RevisionRow, Store } from '../storage/store.js'
 import { globalLockKey, pathLockKey, wikiLockKey, withOrderedLocks } from './locks.js'
 import { clearEcho, recordEcho } from './echo.js'
+import { enqueueHeadForPage } from './outbox.js'
+import { queueRecoveryRequest, queueReplicaAck } from './chat.js'
 import {
   advanceInboundCursor,
   discoverInboundRevisions,
@@ -598,6 +600,7 @@ export async function scanInbound(
         } else {
           const created = retainRevision(context, result.revision)
           if (created) report.retained += 1
+          queueInboundAck(context, result.revision)
           item = await applyRetainedRevision(context, result.revision)
         }
       }
@@ -819,7 +822,7 @@ async function applyLocked(
 
   const rows = context.store.listRevisionsByPage(envelope.pageId)
   const knownIds = new Set(rows.map((row) => row.revision_id))
-  const tips = acceptedTips(context, state, rows)
+  const tips = activeTips(context, state, rows, envelope.revisionId)
   const classification = classifyIncomingRevision(
     {
       revisionId: envelope.revisionId,
@@ -831,7 +834,8 @@ async function applyLocked(
   )
 
   if (classification.kind === 'missing-parent') {
-    markState(context, envelope, state, 'pending', 'MISSING_PARENT')
+    // Retained, not applied, and never marked divergent (SYNC_PROTOCOL §5).
+    queueRecoveryForMissing(context, envelope.pageId, classification.missingParentIds)
     return done({
       ...base,
       action: 'retained',
@@ -840,18 +844,46 @@ async function applyLocked(
     })
   }
   if (classification.kind === 'divergent') {
-    markState(context, envelope, state, 'divergent', 'DIVERGENT')
-    return done({ ...base, action: 'retained', code: 'DIVERGENT' })
+    const alreadyDivergent = state?.state === 'divergent'
+    const missingTips = tips
+      .map((tip) => tip.revisionId)
+      .filter((tipId) => !envelope.parentRevisionIds.includes(tipId))
+    const badMerge = envelope.operation === 'merge' && missingTips.length > 0
+    markState(context, envelope, state, 'divergent', badMerge ? 'MERGE_MISSING_TIP' : 'DIVERGENT')
+    if (!alreadyDivergent) queueHeadUpdate(context, envelope.pageId)
+    return done({
+      ...base,
+      action: 'retained',
+      code: badMerge ? 'MERGE_MISSING_TIP' : 'DIVERGENT',
+      ...(badMerge ? { detail: missingTips.join(', ') } : {})
+    })
   }
   if (classification.kind === 'content-equal') {
     context.store.markAccepted(envelope.revisionId, nowIso(context))
     if (state?.wiki_page_id) clearEcho(context.store, siteId, state.wiki_page_id)
-    markState(context, envelope, state, state?.state === 'tombstoned' ? 'tombstoned' : 'synced', null, {
-      last_applied_rev_id: classification.revisionId,
-      accepted_head_ids_json: JSON.stringify([classification.revisionId])
-    })
+    const stillDivergent = tips.length > 1 && state?.state === 'divergent'
+    markState(
+      context,
+      envelope,
+      state,
+      stillDivergent
+        ? 'divergent'
+        : state?.state === 'tombstoned'
+          ? 'tombstoned'
+          : 'synced',
+      stillDivergent ? 'DIVERGENT' : null,
+      {
+        last_applied_rev_id: state?.last_applied_rev_id ?? classification.revisionId,
+        accepted_head_ids_json:
+          tips.length > 1
+            ? (state?.accepted_head_ids_json ?? JSON.stringify([classification.revisionId]))
+            : JSON.stringify([classification.revisionId])
+      }
+    )
+    queueHeadUpdate(context, envelope.pageId)
     return done({ ...base, action: 'applied', code: 'CONTENT_EQUAL' })
   }
+  const isMerge = classification.kind === 'merge'
 
   try {
     await assertApplyScope(context.wiki)
@@ -876,7 +908,7 @@ async function applyLocked(
         publishState: 'published',
         render: renderMarkdown(envelope.content)
       })
-      return done(await finishApply(context, verified, state, created.page?.id ?? undefined))
+      return done(await finishApply(context, verified, state, created.page?.id ?? undefined, isMerge))
     }
 
     await context.wiki.updatePage(state.wiki_page_id, {
@@ -884,7 +916,7 @@ async function applyLocked(
       title: envelope.title,
       render: renderMarkdown(envelope.content)
     })
-    return done(await finishApply(context, verified, state, state.wiki_page_id))
+    return done(await finishApply(context, verified, state, state.wiki_page_id, isMerge))
   } catch (error) {
     return done(handleApplyError(context, verified, state, error))
   }
@@ -923,6 +955,7 @@ async function applyTombstone(
     last_applied_rev_id: envelope.revisionId,
     accepted_head_ids_json: JSON.stringify([envelope.revisionId])
   })
+  queueHeadUpdate(context, envelope.pageId)
   return { ...base, action: 'applied' }
 }
 
@@ -930,7 +963,8 @@ async function finishApply(
   context: InboundContext,
   verified: VerifiedRevision,
   state: PageStateRow | undefined,
-  wikiPageId: string | undefined
+  wikiPageId: string | undefined,
+  isMerge = false
 ): Promise<InboundItem> {
   const { envelope } = verified
   const base = {
@@ -950,6 +984,17 @@ async function finishApply(
   }
 
   context.store.markAccepted(envelope.revisionId, nowIso(context))
+  const timestamp = nowIso(context)
+  // A merge resolves the branches it cites: only `proposed -> superseded` is legal.
+  if (isMerge) {
+    for (const parentId of envelope.parentRevisionIds) {
+      if (parentId === envelope.revisionId) continue
+      const parent = context.store.getRevision(parentId)
+      if (parent?.acceptance === 'proposed') {
+        context.store.setAcceptance(parentId, 'superseded')
+      }
+    }
+  }
   upsertState(context, envelope, state, {
     wiki_page_id: readBack.page.id,
     state: 'synced',
@@ -961,6 +1006,7 @@ async function finishApply(
     contentHash: envelope.contentHash,
     revisionId: envelope.revisionId
   })
+  queueHeadUpdate(context, envelope.pageId)
   return { ...base, action: 'applied' }
 }
 
@@ -1011,25 +1057,41 @@ function handleApplyError(
   }
 }
 
-function acceptedTips(
+/**
+ * Active tips: the local acceptance set plus every unmerged `proposed` leaf.
+ * A new revision that cites only the accepted tip while a divergent branch is
+ * retained therefore counts as divergent, not fast-forward.
+ */
+function activeTips(
   context: InboundContext,
   state: PageStateRow | undefined,
-  rows: readonly RevisionRow[]
+  rows: readonly RevisionRow[],
+  incomingRevisionId: string
 ): RevisionRef[] {
-  if (!state) return []
-  const ids = JSON.parse(state.accepted_head_ids_json) as string[]
   const byId = new Map(rows.map((row) => [row.revision_id, row]))
-  return ids.flatMap((id) => {
-    const row = byId.get(id)
-    if (!row) return []
-    return [
-      {
-        revisionId: row.revision_id,
-        parentRevisionIds: JSON.parse(row.parents_json) as string[],
-        contentHash: row.content_hash
-      }
-    ]
-  })
+  const ids = new Set<string>(
+    state === undefined ? [] : (JSON.parse(state.accepted_head_ids_json) as string[])
+  )
+  const cited = new Set(rows.flatMap((row) => JSON.parse(row.parents_json) as string[]))
+  for (const row of rows) {
+    if (row.acceptance === 'proposed' && !cited.has(row.revision_id)) {
+      ids.add(row.revision_id)
+    }
+  }
+  ids.delete(incomingRevisionId)
+  return [...ids]
+    .sort()
+    .flatMap((id) => {
+      const row = byId.get(id)
+      if (!row) return []
+      return [
+        {
+          revisionId: row.revision_id,
+          parentRevisionIds: JSON.parse(row.parents_json) as string[],
+          contentHash: row.content_hash
+        }
+      ]
+    })
 }
 
 interface StatePatch {
@@ -1095,6 +1157,53 @@ function upsertState(
 
 function nowIso(context: { now?: () => Date }): string {
   return (context.now?.() ?? new Date()).toISOString()
+}
+
+/** The head KA is advisory: a failed update is repaired from `revisions`, never fatal. */
+function queueHeadUpdate(context: InboundContext, pageId: string): void {
+  try {
+    enqueueHeadForPage(context.store, {
+      workspaceId: context.workspace.workspaceId,
+      contextGraphId: context.workspace.contextGraphId,
+      pageId,
+      updatedAt: nowIso(context)
+    })
+  } catch {
+    // A missing head is not data loss; `repairHeads()` rebuilds it.
+  }
+}
+
+/** Peer ACK is the only replication success signal; sending it never blocks. */
+function queueInboundAck(context: InboundContext, verified: VerifiedRevision): void {
+  try {
+    queueReplicaAck(context.store, {
+      workspaceId: context.workspace.workspaceId,
+      contextGraphId: context.workspace.contextGraphId,
+      pageId: verified.envelope.pageId,
+      revisionId: verified.envelope.revisionId,
+      appliedAt: nowIso(context)
+    })
+  } catch {
+    // Advisory only.
+  }
+}
+
+function queueRecoveryForMissing(
+  context: InboundContext,
+  pageId: string,
+  missingParentIds: readonly string[]
+): void {
+  if (missingParentIds.length === 0) return
+  try {
+    queueRecoveryRequest(context.store, {
+      workspaceId: context.workspace.workspaceId,
+      contextGraphId: context.workspace.contextGraphId,
+      want: new Map([[pageId, new Set(missingParentIds)]]),
+      now: nowIso(context)
+    })
+  } catch {
+    // The retained revision is retried from SQLite on the next scan.
+  }
 }
 
 function safeContentHash(content: string): string | undefined {

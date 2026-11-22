@@ -52,8 +52,12 @@ export function classifyIncomingRevision(
       : { kind: 'divergent' }
   }
 
-  if (acceptedTips.length === 1 && citesEveryTip) return { kind: 'fast-forward' }
-  if (acceptedTips.length > 1 && citesEveryTip) return { kind: 'merge' }
+  if (citesEveryTip) {
+    // Citing more parents than the tip set is a merge even when one tip exists:
+    // that is how a retained `proposed` branch is resolved.
+    if (incoming.parentRevisionIds.length > acceptedTips.length) return { kind: 'merge' }
+    return acceptedTips.length === 1 ? { kind: 'fast-forward' } : { kind: 'merge' }
+  }
 
   const equal = acceptedTips.find(
     (tip) =>
@@ -77,4 +81,23 @@ export function validateMergeParents(
       `merge does not cite accepted tip(s): ${missing.join(', ')}`
     )
   }
+}
+
+/**
+ * Merge parents are ordered by revision id, never by arrival or wall-clock
+ * (DATA_MODEL §4). Callers that build a merge use this; a received merge keeps
+ * the order it was hashed with.
+ */
+export function sortedRevisionIds(ids: Iterable<string>): string[] {
+  return [...new Set(ids)].sort()
+}
+
+/** Sorted every-tip parent list for a new merge, refusing a dropped branch. */
+export function mergeParentIds(
+  allTipIds: readonly string[],
+  extraParentIds: readonly string[] = []
+): string[] {
+  const parents = sortedRevisionIds([...allTipIds, ...extraParentIds])
+  validateMergeParents(parents, allTipIds)
+  return parents
 }

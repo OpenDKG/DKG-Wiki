@@ -151,6 +151,37 @@ const identitySchema = z
   .passthrough()
 const listSchema = z.object({ contextGraphs: z.array(recordSchema) }).passthrough()
 
+/** `POST /api/chat` (confirmed): body-free coordination text, capped at 256 KiB. */
+const chatSendSchema = z
+  .object({
+    ok: z.boolean().optional(),
+    messageId: z.string().optional(),
+    id: z.string().optional()
+  })
+  .passthrough()
+
+const chatMessageSchema = z
+  .object({
+    id: z.string().min(1),
+    peerId: z.string().min(1),
+    direction: z.string().optional(),
+    ts: z.number().nonnegative(),
+    text: z.string()
+  })
+  .passthrough()
+
+/** `GET /api/messages` — the shape recorded in `messages.json`. */
+const messagesSchema = z.object({ messages: z.array(chatMessageSchema) }).passthrough()
+
+const agentsSchema = z.object({ agents: z.array(recordSchema) }).passthrough()
+
+export type DkgChatMessage = z.infer<typeof chatMessageSchema>
+export type DkgChatSendResult = z.infer<typeof chatSendSchema>
+export type DkgAgentEntry = Record<string, unknown>
+
+/** `SMALL_BODY_BYTES` on 10.0.27; a larger request answers 413. */
+export const DKG_CHAT_BODY_LIMIT_BYTES = 256 * 1024
+
 export type DkgStatus = z.infer<typeof statusSchema>
 export type DkgAgentIdentity = z.infer<typeof identitySchema>
 export type DkgKaState = z.infer<typeof kaStateSchema>
@@ -503,8 +534,17 @@ export class DkgClient {
     to: string
     text: string
     contextGraphId?: string
-  }): Promise<Record<string, unknown>> {
-    return this.#request('POST', '/api/chat', recordSchema, compact(input))
+  }): Promise<DkgChatSendResult> {
+    const body = compact(input)
+    const bytes = Buffer.byteLength(JSON.stringify(body), 'utf8')
+    if (bytes > DKG_CHAT_BODY_LIMIT_BYTES) {
+      throw new DkgError({
+        message: `chat body is ${bytes} bytes, over the ${DKG_CHAT_BODY_LIMIT_BYTES}-byte cap`,
+        status: 413,
+        code: 'PAYLOAD_TOO_LARGE'
+      })
+    }
+    return this.#request('POST', '/api/chat', chatSendSchema, body)
   }
 
   async readMessages(
@@ -516,8 +556,13 @@ export class DkgClient {
       order?: 'asc' | 'desc'
       limit?: number
     } = {}
-  ): Promise<Record<string, unknown>> {
-    return this.#request('GET', '/api/messages', recordSchema, undefined, query)
+  ): Promise<z.infer<typeof messagesSchema>> {
+    return this.#request('GET', '/api/messages', messagesSchema, undefined, query)
+  }
+
+  async listAgents(): Promise<DkgAgentEntry[]> {
+    const body = await this.#request('GET', '/api/agents', agentsSchema)
+    return body.agents
   }
 
   async *connectEventsSse(signal?: AbortSignal): AsyncGenerator<DkgEvent> {

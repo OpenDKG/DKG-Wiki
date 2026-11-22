@@ -21,6 +21,7 @@ import {
 } from '../adapters/dkg/quads.js'
 import type { RevisionEnvelope } from '../domain/revisions/envelope.js'
 import type { OutboxRow, PageStateRow, RevisionRow, Store } from '../storage/store.js'
+import type { RevisionAvailableMessage } from './chat.js'
 
 export type RevisionOutboxKind = 'revision' | 'tombstone'
 
@@ -120,7 +121,7 @@ export function readHeadState(
  * written. The generation must stay monotonic across those queued heads, not
  * just across the cursor, or the second head would collide and be dropped.
  */
-function nextHeadGeneration(store: Store, contextGraphId: string, pageId: string): number {
+export function nextHeadGeneration(store: Store, contextGraphId: string, pageId: string): number {
   let generation = readHeadState(store, contextGraphId, pageId)?.generation ?? 0
   const rows = store.db
     .prepare(
@@ -264,11 +265,50 @@ export function enqueueHeadUpdate(
   return { created, row: created ? row : (store.getOutboxByKey(idempotencyKey) ?? row) }
 }
 
+/**
+ * Advisory head snapshot for a page: the local acceptance set plus retained
+ * `proposed` tips, with a generation that only moves forward (DATA_MODEL §3).
+ */
+export function enqueueHeadForPage(
+  store: Store,
+  args: {
+    workspaceId: string
+    contextGraphId: string
+    pageId: string
+    updatedAt: string
+    force?: boolean
+  }
+): { created: boolean; row: OutboxRow } {
+  const state = store.getPageState(args.contextGraphId, args.pageId)
+  const acceptedHead = [
+    ...(state === undefined ? [] : (JSON.parse(state.accepted_head_ids_json) as string[]))
+  ].sort()
+  if (acceptedHead.length === 0 && state?.last_exported_rev_id) {
+    acceptedHead.push(state.last_exported_rev_id)
+  }
+  const proposedTip = store
+    .listRevisionsByPage(args.pageId)
+    .filter((revision) => revision.acceptance === 'proposed')
+    .map((revision) => revision.revision_id)
+    .sort()
+  return enqueueHeadUpdate(store, {
+    workspaceId: args.workspaceId,
+    contextGraphId: args.contextGraphId,
+    pageId: args.pageId,
+    kaName: headKaName(pageKeyFor(args.pageId), workspaceShortFor(args.workspaceId)),
+    acceptedHead,
+    proposedTip,
+    updatedAt: args.updatedAt,
+    generation: nextHeadGeneration(store, args.contextGraphId, args.pageId),
+    ...(args.force === true ? { force: true } : {})
+  })
+}
+
 function parsePayload(row: OutboxRow): OutboxPayload {
   return JSON.parse(row.payload_json) as OutboxPayload
 }
 
-function isConflict(error: DkgError): boolean {
+export function isConflict(error: DkgError): boolean {
   return (
     error.code === 'SHARE_OWNER_CONFLICT' ||
     error.code === 'KA_ALREADY_EXISTS' ||
@@ -715,19 +755,25 @@ async function completeRevision(
     pageId: payload.pageId,
     kaName: headKaName(pageKeyFor(payload.pageId), workspaceShortFor(payload.workspaceId)),
     acceptedHead: [revision.revisionId],
-    proposedTip: [],
+    proposedTip: store
+      .listRevisionsByPage(payload.pageId)
+      .filter((row) => row.acceptance === 'proposed')
+      .map((row) => row.revision_id)
+      .sort(),
     updatedAt: timestamp,
     generation
   })
 
-  await announce(options, {
-    kind: 'revision-available',
-    contextGraphId: payload.contextGraphId,
-    workspaceId: payload.workspaceId,
-    pageId: payload.pageId,
-    revisionId: revision.revisionId,
-    kaName: kaNameOverride ?? payload.kaName
-  })
+  await announce(
+    options,
+    revisionAvailableMessage({
+      contextGraphId: payload.contextGraphId,
+      workspaceId: payload.workspaceId,
+      pageId: payload.pageId,
+      revisionId: revision.revisionId,
+      kaName: kaNameOverride ?? payload.kaName
+    })
+  )
 }
 
 async function processHeadPayload(
@@ -878,7 +924,7 @@ function retryOrFail(
 
 async function announce(
   options: OutboxWorkerOptions,
-  message: Record<string, unknown>
+  message: object
 ): Promise<void> {
   const peers = options.peers ?? []
   if (peers.length === 0) return
@@ -892,6 +938,12 @@ async function announce(
 
 function nowIso(options: { now?: () => Date }): string {
   return (options.now?.() ?? new Date()).toISOString()
+}
+
+function revisionAvailableMessage(
+  message: Omit<RevisionAvailableMessage, 'kind'>
+): RevisionAvailableMessage {
+  return { kind: 'revision-available', ...message }
 }
 
 /**

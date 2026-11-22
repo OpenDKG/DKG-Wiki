@@ -19,6 +19,8 @@ import {
 } from '../sync/capture.js'
 import { drainOutbox, repairHeads, type DrainReport } from '../sync/outbox.js'
 import { scanInbound, type InboundContext, type InboundScanReport } from '../sync/inbound.js'
+import { flushChat, pollChat } from '../sync/chat.js'
+import { mapWithConcurrency } from '../sync/locks.js'
 import { workspaceStoreFilename } from './paths.js'
 import { table, type CliIo } from './io.js'
 
@@ -88,6 +90,16 @@ export interface SyncPlan {
   workspaces: WorkspacePlan[]
 }
 
+interface ChatReport {
+  received: number
+  handled: number
+  acks: number
+  gaps: number
+  pollFailed: number
+  sent: number
+  sendFailed: number
+}
+
 interface LiveWorkspaceReport {
   workspaceId: string
   contextGraphId: string
@@ -105,6 +117,9 @@ interface LiveWorkspaceReport {
   outbox: Record<string, number>
   drain: DrainReport
   headsRepaired: number
+  peerAcks: number
+  divergent: number
+  chat?: ChatReport
   inbound?: InboundScanReport
 }
 
@@ -122,6 +137,8 @@ interface LiveReport {
     awaitingRecovery: number
     heads: number
     headsRepaired: number
+    peerAcks: number
+    divergent: number
   }
   workspaces: LiveWorkspaceReport[]
 }
@@ -178,7 +195,9 @@ export async function runSync(config: Config, args: SyncArgs, io: CliIo): Promis
       failed: reports.reduce((sum, entry) => sum + entry.drain.failed, 0),
       awaitingRecovery: reports.reduce((sum, entry) => sum + entry.drain.awaitingRecovery, 0),
       heads: reports.reduce((sum, entry) => sum + entry.drain.heads, 0),
-      headsRepaired: reports.reduce((sum, entry) => sum + entry.headsRepaired, 0)
+      headsRepaired: reports.reduce((sum, entry) => sum + entry.headsRepaired, 0),
+      peerAcks: reports.reduce((sum, entry) => sum + entry.peerAcks, 0),
+      divergent: reports.reduce((sum, entry) => sum + entry.divergent, 0)
     },
     workspaces: reports
   }
@@ -255,6 +274,14 @@ function printLive(report: LiveReport, io: CliIo, json: boolean): void {
     io.out(
       `outbox ${workspace.contextGraphId}: ${counts || 'empty'}; heads repaired ${workspace.headsRepaired}`
     )
+    io.out(
+      `revisions ${workspace.contextGraphId}: divergent ${workspace.divergent}, peer acks ${workspace.peerAcks}`
+    )
+    if (workspace.chat) {
+      io.out(
+        `chat ${workspace.contextGraphId}: received ${workspace.chat.received}, acks ${workspace.chat.acks}, gaps ${workspace.chat.gaps}, sent ${workspace.chat.sent}, failed ${workspace.chat.pollFailed + workspace.chat.sendFailed}`
+      )
+    }
     if (workspace.inbound) {
       io.out(
         `inbound ${workspace.contextGraphId}: applied ${workspace.inbound.applied}, retained ${workspace.inbound.retained}, skipped ${workspace.inbound.skipped}, rejected ${workspace.inbound.rejected}`
@@ -267,7 +294,7 @@ function printLive(report: LiveReport, io: CliIo, json: boolean): void {
     }
   }
   io.out(
-    `\ncaptured ${report.totals.captured}, unchanged ${report.totals.unchanged}, exported ${report.totals.exported}, failed ${report.totals.failed}, awaiting recovery ${report.totals.awaitingRecovery}`
+    `\ncaptured ${report.totals.captured}, unchanged ${report.totals.unchanged}, exported ${report.totals.exported}, failed ${report.totals.failed}, awaiting recovery ${report.totals.awaitingRecovery}, divergent ${report.totals.divergent}, peer acks ${report.totals.peerAcks}`
   )
 }
 
@@ -356,6 +383,34 @@ async function liveWorkspace(
     const inbound = direction !== 'outbound'
       ? await scanInbound(inboundContext(workspace, config, policies, context))
       : undefined
+    let chat: ChatReport | undefined
+    if (direction !== 'outbound' && config.recovery.peers.length > 0) {
+      try {
+        const poll = await pollChat({
+          store: context.store,
+          dkg,
+          workspace: { workspaceId: workspace.workspaceId, contextGraphId: workspace.contextGraphId },
+          peers: config.recovery.peers
+        })
+        const flush = await flushChat({
+          store: context.store,
+          dkg,
+          workspace: { workspaceId: workspace.workspaceId, contextGraphId: workspace.contextGraphId },
+          peers: config.recovery.peers
+        })
+        chat = {
+          received: poll.received,
+          handled: poll.handled,
+          acks: poll.acks,
+          gaps: poll.gaps,
+          pollFailed: poll.failed,
+          sent: flush.sent,
+          sendFailed: flush.failed
+        }
+      } catch {
+        // Coordination is advisory; capture and inbound apply already succeeded.
+      }
+    }
 
     return {
       workspaceId: workspace.workspaceId,
@@ -367,6 +422,14 @@ async function liveWorkspace(
       outbox: context.store.countOutboxByState(),
       drain,
       headsRepaired,
+      peerAcks: context.store.countPeerAcks(),
+      divergent: context.store
+        .listPageStates()
+        .filter(
+          (state) =>
+            state.context_graph_id === workspace.contextGraphId && state.state === 'divergent'
+        ).length,
+      ...(chat === undefined ? {} : { chat }),
       ...(inbound === undefined ? {} : { inbound })
     }
   } finally {
@@ -485,6 +548,7 @@ async function scanWorkspacePages(
     }
 
     let consumed = 0
+    const tasks: Array<() => Promise<CaptureResult>> = []
     for (const result of batch) {
       consumed += 1
       processed += 1
@@ -493,7 +557,7 @@ async function scanWorkspacePages(
         if (prefilter.reason === 'EXCLUDED_PATH') {
           const owner = matchWorkspace(result.path, context.policies)
           if (owner?.workspaceId === workspace.workspaceId && isExcludedPath(result.path, owner)) {
-            results.push({ status: 'skipped', reason: prefilter.reason, path: result.path })
+            tasks.push(async () => ({ status: 'skipped', reason: prefilter.reason, path: result.path }))
           }
         }
         if (processed >= config.maxScanPages) break
@@ -527,26 +591,25 @@ async function scanWorkspacePages(
             outcome: 'blocked',
             error_code: move.code
           })
-          results.push({
+          tasks.push(async () => ({
             status: 'skipped',
             reason: move.code,
             path: result.path,
             fromContextGraphId: move.fromContextGraphId,
             toContextGraphId: move.toContextGraphId
-          })
+          }))
           if (processed >= config.maxScanPages) break
           continue
         }
       }
 
-      results.push(
-        await capturePage(context, result.id, {
-          mode,
-          locale: result.locale
-        })
-      )
+      tasks.push(() => capturePage(context, result.id, { mode, locale: result.locale }))
       if (processed >= config.maxScanPages) break
     }
+    // Independent pages run up to the global cap; per-page locks stay ordered.
+    results.push(
+      ...(await mapWithConcurrency(tasks, config.outboxConcurrency, (run) => run()))
+    )
 
     offset += consumed
     store.setCursor(cursorKey, String(offset))

@@ -43,3 +43,27 @@ export async function withOrderedLocks<T>(
     index >= ordered.length ? fn() : withPageLock(ordered[index]!, () => acquire(index + 1))
   return acquire(0)
 }
+
+/**
+ * Bounded parallelism for independent pages (SYNC_PROTOCOL §9, default 4).
+ * Per-page serialisation still comes from `withOrderedLocks`.
+ */
+export async function mapWithConcurrency<T, R>(
+  items: readonly T[],
+  limit: number,
+  fn: (item: T, index: number) => Promise<R>
+): Promise<R[]> {
+  const results = new Array<R>(items.length)
+  const width = Math.max(1, Math.min(Math.floor(limit) || 1, items.length))
+  let next = 0
+  const worker = async (): Promise<void> => {
+    while (true) {
+      const index = next
+      next += 1
+      if (index >= items.length) return
+      results[index] = await fn(items[index]!, index)
+    }
+  }
+  await Promise.all(Array.from({ length: width }, worker))
+  return results
+}

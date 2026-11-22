@@ -48,6 +48,9 @@ export interface FakeDkgState {
   faults: FakeDkgFault[]
   shareCalls: number
   chat: Array<{ to: string; text: string }>
+  /** Inbound `/api/messages` rows a test wants `pollChat` to read. */
+  messages: Array<{ id: string; peerId: string; direction: 'in' | 'out'; ts: number; text: string }>
+  agents: Array<Record<string, unknown>>
   /** SSE frames waiting for a subscriber (or already flushed to one). */
   sseEvents: Array<{ event: string; data: unknown }>
   sseConnections: number
@@ -86,6 +89,14 @@ async function readJson(request: IncomingMessage): Promise<Record<string, unknow
   } catch {
     return {}
   }
+}
+
+async function readText(request: IncomingMessage): Promise<string> {
+  const chunks: Buffer[] = []
+  for await (const chunk of request) {
+    chunks.push(Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk as Uint8Array))
+  }
+  return Buffer.concat(chunks).toString('utf8')
 }
 
 function revisionIdOf(ka: FakeKa): string | undefined {
@@ -130,6 +141,8 @@ export async function startFakeDkg(options: FakeDkgOptions = {}): Promise<FakeDk
     faults: [],
     shareCalls: 0,
     chat: [],
+    messages: [],
+    agents: [],
     sseEvents: [],
     sseConnections: 0,
     emit(event, data) {
@@ -195,11 +208,45 @@ export async function startFakeDkg(options: FakeDkgOptions = {}): Promise<FakeDk
       return
     }
     if (url.pathname === '/api/chat') {
-      const body = await readJson(request)
+      const raw = await readText(request)
+      if (Buffer.byteLength(raw, 'utf8') > 256 * 1024) {
+        send(response, 413, {
+          error: 'Request body too large',
+          code: 'PAYLOAD_TOO_LARGE',
+          limitBytes: 262144
+        })
+        return
+      }
+      let body: Record<string, unknown> = {}
+      try {
+        const parsed = JSON.parse(raw) as unknown
+        if (parsed && typeof parsed === 'object') body = parsed as Record<string, unknown>
+      } catch {
+        body = {}
+      }
       if (typeof body.to === 'string' && typeof body.text === 'string') {
         state.chat.push({ to: body.to, text: body.text })
       }
       send(response, 200, { ok: true, messageId: `msg-${state.chat.length}` })
+      return
+    }
+    if (url.pathname === '/api/messages') {
+      const direction = url.searchParams.get('direction')
+      const peer = url.searchParams.get('peer')
+      const since = Number.parseInt(url.searchParams.get('since') ?? '', 10)
+      const limit = Number.parseInt(url.searchParams.get('limit') ?? '100', 10)
+      let rows = state.messages.filter(
+        (message) =>
+          (direction === null || message.direction === direction) &&
+          (peer === null || message.peerId === peer) &&
+          (!Number.isFinite(since) || message.ts >= since)
+      )
+      rows = [...rows].sort((left, right) => left.ts - right.ts)
+      send(response, 200, { messages: rows.slice(0, Number.isFinite(limit) ? limit : 100) })
+      return
+    }
+    if (url.pathname === '/api/agents') {
+      send(response, 200, { agents: state.agents })
       return
     }
     if (url.pathname === '/api/query') {
