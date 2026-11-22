@@ -237,11 +237,20 @@ export function noteIri(pageKey: string, noteShort: string): string {
 }
 
 /**
- * Note digest over the note text, URL and cited hash. The cited `sha256` alone
- * names the source, not the observation, so it cannot select the KA name.
+ * Note digest over the note text, URL, cited hash and page identity. A tuple with
+ * canonical JSON keeps field boundaries unambiguous; `|` concatenation would let
+ * one field absorb another. The cited `sha256` alone names the source, not the
+ * observation, so it cannot select the KA name.
  */
-export function noteShortFor(note: string, url?: string, sha256?: string): string {
-  return sha256Hex(`${note}|${url ?? ''}|${sha256 ?? ''}`).slice(0, 16)
+export function noteShortFor(
+  note: string,
+  url?: string,
+  sha256?: string,
+  pageId?: string
+): string {
+  return sha256Hex(
+    canonicalJson([note, url ?? null, sha256 ?? null, pageId ?? null])
+  ).slice(0, 16)
 }
 
 export interface NoteQuadInput {

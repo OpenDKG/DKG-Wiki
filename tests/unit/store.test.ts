@@ -65,6 +65,7 @@ describe('sqlite store', () => {
       'page_state',
       'peer_ack',
       'peer_message',
+      'proposal_claim',
       'proposal_submission',
       'revisions',
       'schema_meta',
@@ -351,6 +352,7 @@ describe('sqlite store', () => {
       status: 'pending',
       rationale: 'test',
       resulting_revision_id: null,
+      content_hash: null,
       created_at: '2026-11-21T10:00:00.000Z',
       updated_at: '2026-11-21T10:00:00.000Z'
     })
@@ -485,7 +487,7 @@ describe('sqlite store', () => {
       store.getRevision('sha256:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb')
         ?.operation
     ).toBe('delete')
-    expect(store.db.prepare('SELECT version FROM schema_meta').get()).toEqual({ version: 5 })
+    expect(store.db.prepare('SELECT version FROM schema_meta').get()).toEqual({ version: 6 })
     expect(() =>
       store.db
         .prepare("UPDATE revisions SET operation = 'create' WHERE revision_id = ?")
@@ -494,7 +496,7 @@ describe('sqlite store', () => {
     store.close()
   })
 
-  it('migrates a v3 store to v5 without losing rows', () => {
+  it('migrates a v3 store to v6 without losing rows', () => {
     const directory = dataDir()
     mkdirSync(directory, { recursive: true })
     const db = new Database(join(directory, 'wikijs-dkg.sqlite'))
@@ -519,7 +521,7 @@ describe('sqlite store', () => {
     db.close()
 
     const store = openStore({ dataDir: directory })
-    expect(store.db.prepare('SELECT version FROM schema_meta').get()).toEqual({ version: 5 })
+    expect(store.db.prepare('SELECT version FROM schema_meta').get()).toEqual({ version: 6 })
     expect(store.listWorkspaces()).toHaveLength(1)
     expect(
       store.recordProposalSubmission({
@@ -531,6 +533,7 @@ describe('sqlite store', () => {
         status: 'pending',
         rationale: 'test',
         resulting_revision_id: null,
+        content_hash: null,
         created_at: '2026-11-21T10:00:00.000Z',
         updated_at: '2026-11-21T10:00:00.000Z'
       })
@@ -543,6 +546,84 @@ describe('sqlite store', () => {
         }>
       ).map((column) => column.name)
     ).toContain('resulting_revision_id')
+    expect(
+      (
+        store.db.prepare('PRAGMA table_info(proposal_submission)').all() as Array<{
+          name: string
+        }>
+      ).map((column) => column.name)
+    ).toContain('content_hash')
+    expect(
+      store.db
+        .prepare("SELECT name FROM sqlite_master WHERE type = 'table' AND name = 'proposal_claim'")
+        .get()
+    ).toEqual({ name: 'proposal_claim' })
+    store.close()
+  })
+
+  it('claims one Wiki target durably across two connections', () => {
+    const directory = dataDir()
+    const first = openStore({ dataDir: directory })
+    const second = openStore({ dataDir: directory })
+    const input = {
+      wikiPageId: '22222222-2222-4222-8222-222222222222',
+      contextGraphId: 'docs',
+      now: '2026-11-22T10:00:00.000Z',
+      staleBefore: '2026-11-22T09:58:00.000Z'
+    }
+    expect(first.claimProposalTarget({ ...input, owner: 'owner-a' })).toBe(true)
+    expect(second.claimProposalTarget({ ...input, owner: 'owner-b' })).toBe(false)
+    expect(
+      second.claimProposalTarget({
+        ...input,
+        owner: 'owner-b',
+        now: '2026-11-22T10:05:00.000Z',
+        staleBefore: '2026-11-22T10:03:00.000Z'
+      })
+    ).toBe(true)
+    second.releaseProposalTarget(input.wikiPageId, 'owner-b')
+    expect(first.claimProposalTarget({ ...input, owner: 'owner-c' })).toBe(true)
+    first.close()
+    second.close()
+  })
+
+  it('migrates a v5 proposal row additively', () => {
+    const directory = dataDir()
+    mkdirSync(directory, { recursive: true })
+    const db = new Database(join(directory, 'wikijs-dkg.sqlite'))
+    db.exec(`
+      CREATE TABLE schema_meta (version INTEGER NOT NULL);
+      INSERT INTO schema_meta (version) VALUES (5);
+      CREATE TABLE proposal_submission (
+        submission_id TEXT,
+        context_graph_id TEXT NOT NULL,
+        global_page_id TEXT NOT NULL,
+        revision_id TEXT NOT NULL,
+        wiki_page_id TEXT NOT NULL,
+        status TEXT NOT NULL,
+        rationale TEXT,
+        created_at TEXT NOT NULL,
+        updated_at TEXT NOT NULL,
+        resulting_revision_id TEXT,
+        PRIMARY KEY (context_graph_id, global_page_id, revision_id)
+      );
+      INSERT INTO proposal_submission VALUES (
+        '99999999-9999-4999-8999-999999999999',
+        'docs', 'urn:uuid:11111111-1111-4111-8111-111111111111',
+        'sha256:${'a'.repeat(64)}', '22222222-2222-4222-8222-222222222222',
+        'pending', 'legacy', '2026-11-21T10:00:00.000Z',
+        '2026-11-21T10:00:00.000Z', NULL
+      );
+    `)
+    db.close()
+
+    const store = openStore({ dataDir: directory })
+    expect(store.db.prepare('SELECT version FROM schema_meta').get()).toEqual({ version: 6 })
+    expect(store.listProposalSubmissions('docs')[0]).toMatchObject({
+      status: 'pending',
+      resulting_revision_id: null,
+      content_hash: null
+    })
     store.close()
   })
 

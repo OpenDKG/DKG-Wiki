@@ -141,7 +141,10 @@ to graph knowledge, not about the human wiki losing content.
    reported as `peer-delivered`.
 4. **Rehydration** — the bridge re-shares a retained revision into SWM under the same
    `revisionId`, preserving `authorIdentity` and `parentRevisionIds`, marked
-   `wjd:rehydratedBy`. The reader sees `fidelity: restored`.
+   `wjd:rehydratedBy`. The reader sees `fidelity: restored`. **Implementation status:**
+   P5 is not implemented in this build. Until it is, the MCP reader never reports
+   `restored`: a revision verified by hash is `confirmed` for integrity, and a
+   foreign origin alone is not rehydration evidence.
 
 ### 4.3 What not to claim
 

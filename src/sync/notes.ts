@@ -4,6 +4,7 @@ import {
   WJD_NS,
   buildNoteQuads,
   noteKaName,
+  noteIri,
   noteLiteralBytes,
   noteShortFor,
   pageKeyFor,
@@ -27,7 +28,7 @@ export interface NotesContext {
 
 export type AddSourceNoteResult =
   | { ok: true; kaName: string }
-  | { ok: false; code: 'OUT_OF_SCOPE' | 'NOTE_TOO_LARGE' | 'INVALID_SHA256' }
+  | { ok: false; code: 'OUT_OF_SCOPE' | 'NOTE_TOO_LARGE' | 'INVALID_SHA256' | 'NOTE_CONFLICT' }
 
 const SHA256_PATTERN = /^sha256:[0-9a-f]{64}$/i
 
@@ -41,10 +42,63 @@ export interface AddSourceNoteInput {
 function allowedPage(context: NotesContext, pageId: string) {
   const state = context.store.getPageState(context.workspace.contextGraphId, pageId)
   if (!state) return undefined
+  if (state.is_private_flag !== 0) return undefined
   const decision = matchPagePath(state.path, context.policies)
   if (!decision.allowed) return undefined
   if (decision.workspace.contextGraphId !== context.workspace.contextGraphId) return undefined
   return state
+}
+
+function parseAcceptedHeadIds(raw: string): string[] {
+  try {
+    const parsed = JSON.parse(raw) as unknown
+    return Array.isArray(parsed)
+      ? parsed.filter((entry): entry is string => typeof entry === 'string')
+      : []
+  } catch {
+    return []
+  }
+}
+
+/** A 409 is success only if the shared KA holds exactly the note fields we wrote. */
+async function existingNoteMatches(
+  context: NotesContext,
+  expected: {
+    kaName: string
+    subject: string
+    input: AddSourceNoteInput
+    sha256: string
+  }
+): Promise<boolean> {
+  try {
+    const layer = await context.dkg.getKnowledgeAssetLayer(
+      expected.kaName,
+      'swm',
+      context.workspace.contextGraphId
+    )
+    const quads =
+      layer.quads !== undefined
+        ? parseQuadPayload(layer.quads)
+        : parseQuadPayload(
+            (
+              (await context.dkg.getKnowledgeAsset(
+                expected.kaName,
+                context.workspace.contextGraphId
+              )) as { quads?: unknown }
+            ).quads
+          )
+    return parseNoteQuads(quads).some(
+      (note) =>
+        note.subject === expected.subject &&
+        note.pageId === expected.input.pageId &&
+        note.note === expected.input.note &&
+        note.sha256 === expected.sha256 &&
+        (note.url ?? undefined) === (expected.input.url ?? undefined)
+    )
+  } catch {
+    // Missing, unshared or unreadable: the name collision is not proven benign.
+    return false
+  }
 }
 
 /**
@@ -65,7 +119,7 @@ export async function addSourceNote(
   }
 
   const sha256 = input.sha256 ?? `sha256:${sha256Hex(input.note)}`
-  const noteShort = noteShortFor(input.note, input.url, sha256)
+  const noteShort = noteShortFor(input.note, input.url, sha256, input.pageId)
   const pageKey = pageKeyFor(input.pageId)
   const kaName = noteKaName(pageKey, noteShort)
   let authorIdentity = context.workspace.workspaceId
@@ -97,8 +151,16 @@ export async function addSourceNote(
     await context.dkg.finalizeWm(kaName, { contextGraphId })
     await context.dkg.shareSwm(kaName, { contextGraphId })
   } catch (error) {
-    // An identical note is idempotent: the KA name already encodes its digest.
+    // An identical note is idempotent only when the existing KA proves it: same
+    // subject, page, note, URL and cited hash, and an actually shared SWM layer.
     if (!(error instanceof DkgError && error.status === 409)) throw error
+    const identical = await existingNoteMatches(context, {
+      kaName,
+      subject: noteIri(pageKey, noteShort),
+      input,
+      sha256
+    })
+    if (!identical) return { ok: false, code: 'NOTE_CONFLICT' }
   }
 
   context.store.writeAudit({
@@ -242,10 +304,19 @@ export async function getRelatedKnowledge(
   const state = allowedPage(context, pageId)
   if (!state) return undefined
 
+  const pathAllowed = (path: string): boolean => {
+    const decision = matchPagePath(path, context.policies)
+    return (
+      decision.allowed &&
+      decision.workspace.contextGraphId === context.workspace.contextGraphId
+    )
+  }
   const revisions = context.store
     .listRevisionsByPage(pageId)
-    .filter((row) => row.acceptance === 'accepted')
-  const latest = revisions.at(-1)
+    .filter((row) => row.acceptance === 'accepted' && pathAllowed(row.path))
+  const headIds = parseAcceptedHeadIds(state.accepted_head_ids_json)
+  const head = context.store.currentAcceptedRevisions(pageId, headIds)[0]
+  const latest = head && pathAllowed(head.path) ? head : undefined
   const citations = revisions.map((row) => ({
     revisionId: row.revision_id,
     contentHash: row.content_hash,

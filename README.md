@@ -38,16 +38,18 @@ run it.
   SQLite store and outbox, RDF quad builder with oversized-KA splitting, typed
   Wiki.js/DKG clients, webhook ingest, outbound capture, inbound verification and
   apply, echo suppression, revision DAG decisions, and body-free ACK/inventory
-  coordination over `/api/chat`. **Implemented** and **tested with mocks** (238
+  coordination over `/api/chat`. **Implemented** and **tested with mocks** (261
   tests over recorded `3.5.0` / `v10.0.27` fixtures, including the Mode A
   isolation, proposal-routing and MCP suites).
 - **Bridge MCP surface (B3/C)**: twelve loopback-only tools over stdio or
-  `127.0.0.1`/`::1` HTTP, every result framed as untrusted data: read tools with
+  `127.0.0.1`/`::1` HTTP, every result framed as untrusted data and every call
+  gated by current DKG membership. Read tools use the named accepted head,
   chunk-verified `fidelity`, verified-revision search, proposals, proposal status,
   delegated-prefix drafts, bridge-owned `wjd:Note` KAs and recovery requests.
-  Approval events link `submissionId` to the captured revision. **Implemented** and
-  **tested with mocks**, including the loopback/proxy refusal, refusal rules 3–6,
-  8, 12 and 16, and the propose → approve → capture trace.
+  Approval webhooks are unverified claims; a resulting revision is linked only when
+  its text hash matches the proposal and it cites the proposal's base. **Implemented**
+  and **tested with mocks**, including membership revocation/outage, the loopback/proxy
+  refusal, refusal rules 3–6, 8, 12 and 16, and the propose → approve → capture trace.
 - **P5–P7**: recovery/rehydration, hardening and the pilot are **Proposed**.
 - **Mode A isolation**: `mode: shared` is the default and
   `inbound.mode: proposals-only` is enforced — a verified remote revision is retained

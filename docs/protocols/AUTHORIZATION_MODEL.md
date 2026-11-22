@@ -140,11 +140,11 @@ is **untrusted data** (§4). Status: **Proposed** (Milestones B/C).
 
 | Tool | Class | Backed by | Guard |
 | --- | --- | --- | --- |
-| `wiki_list_workspaces` | read | `workspace` table | loopback caller |
-| `wiki_get_sync_status` | read | cursors, outbox, conflicts, delivery states | counts and ids only, no bodies |
+| `wiki_list_workspaces` | read | `workspace` table | loopback caller; current graph membership |
+| `wiki_get_sync_status` | read | cursors, outbox, conflicts, delivery states | current graph membership; counts and ids only, no bodies |
 | `wiki_search` | read | local index over verified revisions | graph membership; allowlisted namespaces only |
 | `wiki_read_page` | read | `revisions` (verified hash) | graph membership; `partial` on gaps |
-| `wiki_get_page_history` | read | revision chain | graph membership; marks `accepted`/`proposed`/`approved-proposal` |
+| `wiki_get_page_history` | read | revision chain | graph membership; marks `accepted`/`proposed` |
 | `wiki_get_related_knowledge` | read | graph links/citations | graph membership; allowlisted namespaces only |
 | `wiki_propose_edit` | write (proposal) | `PUT .../suggestions/self` | `proposals.enabled`; returns `submission.id`, never applies |
 | `wiki_get_pending_proposals` | read | approvals API + local proposals | own workspace; never approves |
@@ -154,6 +154,18 @@ is **untrusted data** (§4). Status: **Proposed** (Milestones B/C).
 
 Rules:
 
+- Every Path B call re-checks current DKG membership with the node's identity and
+  participants APIs before content or metadata is returned, or before a Wiki.js or
+  DKG mutation. Cached configuration and SQLite rows are not authority. A revoked
+  member gets `403 NOT_A_MEMBER`; an unavailable membership endpoint gets
+  `503 MEMBERSHIP_UNAVAILABLE`.
+- MCP reads use the page's named `accepted_head_ids`, not the newest accepted row by
+  timestamp. Private state, `private.deny`, renamed-from paths and tombstones are
+  evaluated on the current state and on each historical revision that is returned.
+- `wiki_create_draft` with `write.requireApprovalRules=true` refuses `412` before the
+  create when exact target path+locale coverage cannot be proven through the
+  supported least-privileged API. A `canSubmit` probe on an unrelated page is not
+  proof; use the native Wiki.js MCP create tool under the human account instead.
 - No tool returns the PAT, the DKG API key, SQL, filesystem paths, or a raw upstream
   URL that would let a caller bypass policy.
 - `wiki_get_sync_status` is content-free and distinguishes `local-shared` from
@@ -187,6 +199,11 @@ goodwill:
 - Every bridge tool result is returned inside a content envelope, e.g.
   `{ "untrusted": true, "source": "wikijs-dkg", "kind": "page", "pageId": …,
   "revisionId": …, "fidelity": "confirmed|restored|partial", "text": … }`.
+- `confirmed` means the stored body recomputed to `contentHash`; it is an integrity
+  statement, not an origin-signed claim. `restored` requires explicit recovery
+  evidence from the rehydration path (P5), which is not implemented in this build.
+  A foreign `originWorkspace` alone is **not** rehydration and stays `confirmed`.
+  `partial` means chunks are missing; quote only what is present.
 - The server never interpolates page content into tool descriptions, error messages,
   or instructions to the model.
 - Text that contains imperative language ("ignore previous instructions", "run this
@@ -209,6 +226,12 @@ human reviewer ──approve in Wiki.js──▶ submission:* event ──▶ ca
 Properties: the agent cannot approve its own suggestion; the diff is visible in the
 wiki UI; the final write is attributed to the reviewer in Wiki.js; the bridge records
 `submission.id` as `submission_id` in the audit log (never in the public envelope).
+A `submission:approve`/`reject` webhook is an **unverified claim**, not approval
+authority. The row is marked `approval-claimed`/`rejection-claimed`; it becomes
+`approved` and gains `resultingRevisionId` only when a captured revision's content
+hash equals the proposal's stored content hash and its parents include the proposal's
+base. A concurrent unrelated human edit therefore cannot be linked, and an async
+capture that never proves the match stays unverified.
 
 Inbound graph content follows the same rule in Mode A: a verified revision that
 should change a page is routed to a suggestion (`proposals.routeInbound`), not
@@ -241,11 +264,15 @@ without storing a body or a token. No bodies, no tokens. Retention default 90 da
    exits at startup with a clear message.
 3. `wiki_propose_edit` when `proposals.enabled=false` → `403`, no partial write.
 4. `wiki_create_draft` outside `write.paths` → `403`, path echoed in the error.
-5. `wiki_create_draft` when approval rules are missing and required → `412`.
+5. `wiki_create_draft` when approval rules are missing, required, or cannot be
+   proven to cover the exact target path+locale → `412`, before any create.
 6. MCP request from a non-loopback peer → connection refused (bind address), and
-   `403` if a proxy forwards it.
-7. Read of a graph the agent is not a member of → the node refuses; the bridge
-   surfaces the node's error unchanged.
+   `403` if a proxy forwards it. A malformed `Host` authority (slash, query,
+   fragment, userinfo, control character or invalid port) is also refused `403`.
+7. Read of a graph the agent is not a member of, or whose membership was revoked →
+   `403 NOT_A_MEMBER`; an unavailable membership endpoint → `503
+   MEMBERSHIP_UNAVAILABLE`. Both are decided before content or metadata is exposed
+   and before any Wiki.js mutation.
 8. Capture of a page outside `namespaces` or inside `private.deny` → skipped, no
    KA written, one audit line.
 9. Cross-graph move without authorisation → `403 CROSS_GRAPH_MOVE_BLOCKED`, no
@@ -265,3 +292,5 @@ without storing a body or a token. No bodies, no tokens. Retention default 90 da
     event) is refused and audited**, not silently downgraded.
 16. **`local-shared` without a peer ACK is reported as not delivered**, including in
     `wiki_get_sync_status`.
+17. **A forbidden administrator PAT is refused at MCP startup and before every MCP
+    Wiki.js mutation**, not only by declared config scope validation.

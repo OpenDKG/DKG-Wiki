@@ -1,10 +1,13 @@
 import { mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
+import Database from 'better-sqlite3'
 import { Client } from '@modelcontextprotocol/sdk/client/index.js'
 import { InMemoryTransport } from '@modelcontextprotocol/sdk/inMemory.js'
 import type { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js'
-import { afterEach, describe, expect, it } from 'vitest'
+import { afterEach, describe, expect, it, vi } from 'vitest'
+import { DkgClient } from '../../src/adapters/dkg/client.js'
+import { WikiJsClient } from '../../src/adapters/wikijs/client.js'
 import { runCli } from '../../src/cli/index.js'
 import { workspaceStoreFilename } from '../../src/cli/paths.js'
 import { chunkMarkdown, sha256Hex } from '../../src/canonical/chunker.js'
@@ -12,8 +15,10 @@ import { loadConfig } from '../../src/config/index.js'
 import { computeContentHash } from '../../src/domain/revisions/envelope.js'
 import { createBridgeServer } from '../../src/mcp/server.js'
 import { openStore, type RevisionRow, type Store } from '../../src/storage/store.js'
+import { routeInboundProposal } from '../../src/sync/proposals.js'
 import { startFakeDkg, type FakeDkgServer } from '../helpers/fake-dkg.js'
 import { startFakeWikijs, type FakePage, type FakeServer } from '../helpers/fake-wikijs.js'
+import { foreignAuthor, seedRevision } from '../helpers/revisions.js'
 
 const siteId = '0f8fad5b-d9cb-469f-a165-70867728950e'
 const workspaceId = 'urn:uuid:44444444-4444-4444-8444-444444444444'
@@ -142,6 +147,60 @@ async function call(
 
 function namesOf(payload: Record<string, unknown>): string[] {
   return Object.keys(payload)
+}
+
+const defaultAgentAddress = '0xAbCdEf0123456789aBcDeF0123456789AbCdEf01'
+
+function setHead(
+  store: Store,
+  pageId: string,
+  ids: readonly string[],
+  privateFlag = 0
+): void {
+  store.db
+    .prepare(
+      'UPDATE page_state SET accepted_head_ids_json = ?, is_private_flag = ? WHERE global_page_id = ?'
+    )
+    .run(JSON.stringify(ids), privateFlag, pageId)
+}
+
+function appendRow(
+  store: Store,
+  pageId: string,
+  input: {
+    revisionId: string
+    content: string
+    path?: string
+    title?: string
+    parentsJson?: string
+    acceptance?: RevisionRow['acceptance']
+    deleted?: number
+    originWorkspaceId?: string
+    receivedAt?: string
+  }
+): RevisionRow {
+  const row: RevisionRow = {
+    revision_id: input.revisionId,
+    global_page_id: pageId,
+    parents_json: input.parentsJson ?? '[]',
+    author_identity: foreignAuthor,
+    origin_workspace_id: input.originWorkspaceId ?? workspaceId,
+    schema_version: 2,
+    path: input.path ?? '/docs/handbook',
+    locale: 'en',
+    title: input.title ?? 'Handbook',
+    operation: input.deleted === 1 ? 'delete' : 'update',
+    deleted: input.deleted ?? 0,
+    content_hash: computeContentHash(input.content),
+    body: input.deleted === 1 ? null : Buffer.from(input.content, 'utf8'),
+    chunk_hashes_json: '[]',
+    ka_name: null,
+    acceptance: input.acceptance ?? 'accepted',
+    received_at: input.receivedAt ?? '2026-11-22T00:00:00.000Z',
+    applied_at: null
+  }
+  store.appendRevision(row)
+  return row
 }
 
 describe('bridge MCP tools over an in-memory transport', () => {
@@ -533,6 +592,9 @@ describe('bridge MCP tools over an in-memory transport', () => {
       received_at: '2099-01-01T00:00:00.000Z'
     }
     store.appendRevision(broken)
+    store.db
+      .prepare('UPDATE page_state SET accepted_head_ids_json = ?')
+      .run(JSON.stringify([broken.revision_id]))
 
     const read = await call(client, 'wiki_read_page', { pageId })
     expect(read.payload).toMatchObject({ fidelity: 'partial', untrusted: true })
@@ -583,6 +645,9 @@ describe('bridge MCP tools over an in-memory transport', () => {
       chunk_hashes_json: '[]',
       received_at: '2099-01-01T00:00:00.000Z'
     })
+    store.db
+      .prepare('UPDATE page_state SET accepted_head_ids_json = ?')
+      .run(JSON.stringify([`sha256:${'d'.repeat(64)}`]))
 
     const read = await call(client, 'wiki_read_page', { pageId })
     expect(read.payload).toMatchObject({ fidelity: 'partial' })
@@ -715,5 +780,561 @@ describe('bridge MCP tools over an in-memory transport', () => {
       expect.arrayContaining(['revisions', 'proposals', 'untrusted'])
     )
     expect(output.text).not.toMatch(/submission/i)
+  })
+
+  it('fails closed on revoked membership and participants outage for reads and writes', async () => {
+    const data = directory()
+    const participants = { docs: [defaultAgentAddress] }
+    const wiki = await startFakeWikijs({
+      siteId,
+      pages: [page()],
+      permissions: ['read:pages', 'pages', 'approvals']
+    })
+    const dkg = await startFakeDkg({ participants })
+    servers.push(wiki, dkg)
+    const configPath = writeConfig(data, wiki.url, dkg.url, {
+      write: { enabled: true, paths: ['/agent-notes'], requireApprovalRules: false }
+    })
+    await syncOutbound(configPath)
+    const client = await startClient(configPath)
+    const store = storeAt(data)
+    const pageId = pageIdAt(store)
+
+    participants.docs.length = 0
+    for (const [name, args] of [
+      ['wiki_list_workspaces', {}],
+      ['wiki_get_sync_status', {}],
+      ['wiki_list_pages', {}],
+      ['wiki_search', { query: 'ignore' }],
+      ['wiki_read_page', { pageId }],
+      ['wiki_get_page_history', { pageId }],
+      ['wiki_get_related_knowledge', { pageId }]
+    ] as Array<[string, Record<string, unknown>]>) {
+      const denied = await call(client, name, args)
+      expect(denied.payload, name).toMatchObject({ status: 403, code: 'NOT_A_MEMBER' })
+    }
+    const proposed = await call(client, 'wiki_propose_edit', {
+      pageId,
+      markdown: '# Revoked\n',
+      rationale: 'Must not write'
+    })
+    expect(proposed.payload).toMatchObject({ status: 403, code: 'NOT_A_MEMBER' })
+    const drafted = await call(client, 'wiki_create_draft', {
+      path: '/agent-notes/revoked',
+      markdown: '# Revoked\n'
+    })
+    expect(drafted.payload).toMatchObject({ status: 403, code: 'NOT_A_MEMBER' })
+    expect(wiki.suggestions.size).toBe(0)
+    expect(wiki.requests.filter((entry) => entry.method === 'POST')).toHaveLength(0)
+
+    participants.docs.push(defaultAgentAddress)
+    dkg.state.participantsUnavailable = true
+    const unavailableRead = await call(client, 'wiki_read_page', { pageId })
+    expect(unavailableRead.payload).toMatchObject({
+      status: 503,
+      code: 'MEMBERSHIP_UNAVAILABLE'
+    })
+    const unavailableWrite = await call(client, 'wiki_propose_edit', {
+      pageId,
+      markdown: '# Outage\n',
+      rationale: 'Must not write'
+    })
+    expect(unavailableWrite.payload).toMatchObject({
+      status: 503,
+      code: 'MEMBERSHIP_UNAVAILABLE'
+    })
+    const unavailableStatus = await call(client, 'wiki_get_sync_status')
+    expect(unavailableStatus.payload).toMatchObject({
+      status: 503,
+      code: 'MEMBERSHIP_UNAVAILABLE'
+    })
+    expect(wiki.suggestions.size).toBe(0)
+  })
+
+  it('refuses a forbidden Wiki token scope before an MCP mutation', async () => {
+    const data = directory()
+    const permissions = ['read:pages', 'pages', 'approvals']
+    const wiki = await startFakeWikijs({
+      siteId,
+      pages: [page()],
+      permissions
+    })
+    const dkg = await startFakeDkg()
+    servers.push(wiki, dkg)
+    const configPath = writeConfig(data, wiki.url, dkg.url, {
+      write: { enabled: true, paths: ['/agent-notes'], requireApprovalRules: false }
+    })
+    await syncOutbound(configPath)
+    const client = await startClient(configPath)
+    const pageId = pageIdAt(storeAt(data))
+
+    permissions.push('manage:pages')
+    const proposed = await call(client, 'wiki_propose_edit', {
+      pageId,
+      markdown: '# Scope\n',
+      rationale: 'Must be refused'
+    })
+    expect(proposed.payload).toMatchObject({ status: 403, code: 'FORBIDDEN_SCOPE' })
+    const drafted = await call(client, 'wiki_create_draft', {
+      path: '/agent-notes/scope',
+      markdown: '# Scope\n'
+    })
+    expect(drafted.payload).toMatchObject({ status: 403, code: 'FORBIDDEN_SCOPE' })
+    expect(wiki.suggestions.size).toBe(0)
+    expect(
+      wiki.requests.filter((entry) => entry.method === 'POST' && entry.path.endsWith('/pages'))
+    ).toHaveLength(0)
+  })
+
+  it('refuses a draft when exact approval coverage for the target is unproven', async () => {
+    const data = directory()
+    const wiki = await startFakeWikijs({
+      siteId,
+      pages: [page()],
+      permissions: ['read:pages', 'pages', 'approvals'],
+      approvalRulesEnabled: true
+    })
+    const dkg = await startFakeDkg()
+    servers.push(wiki, dkg)
+    const configPath = writeConfig(data, wiki.url, dkg.url, {
+      write: { enabled: true, paths: ['/docs'], requireApprovalRules: true }
+    })
+    await syncOutbound(configPath)
+    const client = await startClient(configPath)
+
+    const refused = await call(client, 'wiki_create_draft', {
+      path: '/docs/generated',
+      markdown: '# Generated\n'
+    })
+    expect(refused.payload).toMatchObject({ status: 412, code: 'APPROVAL_RULES_REQUIRED' })
+    expect(
+      wiki.requests.filter((entry) => entry.method === 'POST' && entry.path.endsWith('/pages'))
+    ).toHaveLength(0)
+    expect(wiki.requests.filter((entry) => entry.path.endsWith('/suggestions/self'))).toHaveLength(0)
+  })
+
+  it('uses the named accepted head and refuses private or denied history', async () => {
+    const data = directory()
+    const wiki = await startFakeWikijs({ siteId, pages: [page()] })
+    const dkg = await startFakeDkg()
+    servers.push(wiki, dkg)
+    const configPath = writeConfig(data, wiki.url, dkg.url)
+    await syncOutbound(configPath)
+    const client = await startClient(configPath)
+    const store = storeAt(data)
+    const pageId = pageIdAt(store)
+
+    const denied = appendRow(store, pageId, {
+      revisionId: `sha256:${'1'.repeat(64)}`,
+      content: 'secret needle in a denied prefix',
+      path: '/hr/secret',
+      title: 'Secret',
+      receivedAt: '2026-11-22T00:00:00.000Z'
+    })
+    const removed = appendRow(store, pageId, {
+      revisionId: `sha256:${'2'.repeat(64)}`,
+      content: 'removed needle',
+      receivedAt: '2026-11-22T00:01:00.000Z'
+    })
+    const head = appendRow(store, pageId, {
+      revisionId: `sha256:${'3'.repeat(64)}`,
+      content: 'current handbook text',
+      receivedAt: '2026-11-22T00:02:00.000Z'
+    })
+    setHead(store, pageId, [head.revision_id])
+
+    const needle = await call(client, 'wiki_search', { query: 'needle' })
+    expect(needle.payload.results).toEqual([])
+    const current = await call(client, 'wiki_search', { query: 'current' })
+    expect((current.payload.results as Array<Record<string, unknown>>)[0]).toMatchObject({
+      revisionId: head.revision_id,
+      path: '/docs/handbook'
+    })
+
+    const read = await call(client, 'wiki_read_page', { pageId })
+    expect(read.payload).toMatchObject({ revisionId: head.revision_id, fidelity: 'confirmed' })
+    expect(read.payload.text).toBe('current handbook text')
+
+    const history = await call(client, 'wiki_get_page_history', { pageId })
+    const paths = (history.payload.revisions as Array<Record<string, unknown>>).map(
+      (entry) => entry.path
+    )
+    expect(paths).not.toContain('/hr/secret')
+    expect(history.text).not.toContain('Secret')
+
+    const related = await call(client, 'wiki_get_related_knowledge', { pageId })
+    expect(related.text).not.toContain('/hr/secret')
+    expect((related.payload.citations as Array<Record<string, unknown>>).map((entry) => entry.path))
+      .not.toContain('/hr/secret')
+
+    // An older accepted sibling never overrides the named head.
+    expect(denied.revision_id).toBeTruthy()
+    expect(removed.revision_id).toBeTruthy()
+
+    store.recordProposalSubmission({
+      submission_id: '99999999-9999-4999-8999-999999999999',
+      context_graph_id: 'docs',
+      global_page_id: pageId,
+      revision_id: head.revision_id,
+      wiki_page_id: wikiPageId,
+      status: 'pending',
+      rationale: 'private proposal',
+      resulting_revision_id: null,
+      content_hash: head.content_hash,
+      created_at: '2026-11-22T00:03:00.000Z',
+      updated_at: '2026-11-22T00:03:00.000Z'
+    })
+    setHead(store, pageId, [head.revision_id], 1)
+    for (const [name, args] of [
+      ['wiki_read_page', { pageId }],
+      ['wiki_get_page_history', { pageId }],
+      ['wiki_get_related_knowledge', { pageId }],
+      ['wiki_list_pages', {}],
+      ['wiki_search', { query: 'current' }]
+    ] as Array<[string, Record<string, unknown>]>) {
+      const privateResult = await call(client, name, args)
+      if (name === 'wiki_search') {
+        expect(privateResult.payload.results).toEqual([])
+      } else if (name === 'wiki_list_pages') {
+        expect(
+          (privateResult.payload.pages as Array<Record<string, unknown>>).some(
+            (entry) => entry.pageId === pageId
+          )
+        ).toBe(false)
+      } else {
+        expect(privateResult.payload, name).toMatchObject({
+          status: 403,
+          code: 'NOT_ALLOWLISTED'
+        })
+      }
+    }
+    const proposals = await call(client, 'wiki_get_pending_proposals', { pageId })
+    expect(proposals.payload.proposals).toEqual([])
+
+    const proposalRow = appendRow(store, pageId, {
+      revisionId: `sha256:${'4'.repeat(64)}`,
+      content: 'proposed allowed secret',
+      acceptance: 'proposed',
+      receivedAt: '2026-11-22T00:04:00.000Z'
+    })
+    setHead(store, pageId, [head.revision_id])
+    const withProposed = await call(client, 'wiki_search', {
+      query: 'proposed',
+      includeProposed: true
+    })
+    expect((withProposed.payload.results as Array<Record<string, unknown>>)[0]).toMatchObject({
+      revisionId: proposalRow.revision_id,
+      acceptance: 'proposed'
+    })
+
+    const tombstone = appendRow(store, pageId, {
+      revisionId: `sha256:${'5'.repeat(64)}`,
+      content: '',
+      deleted: 1,
+      parentsJson: JSON.stringify([head.revision_id]),
+      receivedAt: '2026-11-22T00:05:00.000Z'
+    })
+    setHead(store, pageId, [tombstone.revision_id])
+    const afterDelete = await call(client, 'wiki_search', { query: 'current' })
+    expect(afterDelete.payload.results).toEqual([])
+    const readDeleted = await call(client, 'wiki_read_page', { pageId })
+    expect(readDeleted.payload).toMatchObject({ deleted: true, text: '' })
+  })
+
+  it('reports a foreign live inbound revision as confirmed, never restored', async () => {
+    const data = directory()
+    const wiki = await startFakeWikijs({ siteId, pages: [page()] })
+    const dkg = await startFakeDkg()
+    servers.push(wiki, dkg)
+    const configPath = writeConfig(data, wiki.url, dkg.url)
+    await syncOutbound(configPath)
+    const client = await startClient(configPath)
+    const store = storeAt(data)
+    const pageId = pageIdAt(store)
+
+    const foreign = appendRow(store, pageId, {
+      revisionId: `sha256:${'6'.repeat(64)}`,
+      content: 'foreign live content',
+      originWorkspaceId: 'urn:uuid:66666666-6666-4666-8666-666666666666',
+      receivedAt: '2026-11-22T00:06:00.000Z'
+    })
+    setHead(store, pageId, [foreign.revision_id])
+    const read = await call(client, 'wiki_read_page', { pageId })
+    expect(read.payload).toMatchObject({ fidelity: 'confirmed' })
+    expect(read.text).not.toContain('restored')
+  })
+
+  it('serializes concurrent proposals for one Wiki target', async () => {
+    const data = directory()
+    const wiki = await startFakeWikijs({
+      siteId,
+      pages: [page()],
+      permissions: ['read:pages', 'pages', 'approvals']
+    })
+    const dkg = await startFakeDkg()
+    servers.push(wiki, dkg)
+    const configPath = writeConfig(data, wiki.url, dkg.url)
+    await syncOutbound(configPath)
+    const client = await startClient(configPath)
+    const store = storeAt(data)
+    const pageId = pageIdAt(store)
+
+    const [first, second] = await Promise.all([
+      call(client, 'wiki_propose_edit', {
+        pageId,
+        markdown: '# first concurrent\n',
+        rationale: 'first',
+        baseRevisionId: `sha256:${'a'.repeat(64)}`
+      }),
+      call(client, 'wiki_propose_edit', {
+        pageId,
+        markdown: '# second concurrent\n',
+        rationale: 'second',
+        baseRevisionId: `sha256:${'b'.repeat(64)}`
+      })
+    ])
+    const accepted = [first, second].filter((entry) => entry.payload.status === 'proposed')
+    expect(accepted).toHaveLength(1)
+    expect(wiki.suggestions.size).toBe(1)
+    expect(
+      wiki.requests.filter(
+        (entry) => entry.method === 'PUT' && entry.path.endsWith('/suggestions/self')
+      )
+    ).toHaveLength(1)
+    expect(
+      store.listProposalSubmissions('docs').filter((row) => row.status === 'pending')
+    ).toHaveLength(1)
+  })
+
+  it('serializes inbound routing against an MCP proposal for the same target', async () => {
+    const data = directory()
+    const wiki = await startFakeWikijs({
+      siteId,
+      pages: [page()],
+      permissions: ['read:pages', 'pages', 'approvals']
+    })
+    const dkg = await startFakeDkg({ participants: { docs: [foreignAuthor] } })
+    servers.push(wiki, dkg)
+    const configPath = writeConfig(data, wiki.url, dkg.url)
+    await syncOutbound(configPath)
+    const client = await startClient(configPath)
+    const store = storeAt(data)
+    const pageId = pageIdAt(store)
+    const config = loadConfig({ configPath })
+    const seeded = seedRevision(dkg, {
+      pageId,
+      content: '# inbound concurrent\n',
+      path: '/docs/handbook'
+    })
+    const inbound = {
+      config,
+      workspace: config.workspaces[0]!,
+      policies: config.workspaces.map((workspace) => ({
+        workspaceId: workspace.workspaceId,
+        contextGraphId: workspace.contextGraphId,
+        namespaces: workspace.namespaces,
+        excludePaths: workspace.excludePaths,
+        privateDeny: config.private.deny
+      })),
+      wiki: new WikiJsClient({
+        baseUrl: wiki.url,
+        siteId,
+        token: token
+      }),
+      dkg: new DkgClient({ baseUrl: dkg.url, token: dkgToken }),
+      store
+    }
+
+    const [mcp, routed] = await Promise.all([
+      call(client, 'wiki_propose_edit', {
+        pageId,
+        markdown: '# mcp concurrent\n',
+        rationale: 'mcp',
+        baseRevisionId: `sha256:${'c'.repeat(64)}`
+      }),
+      routeInboundProposal(inbound, {
+        envelope: seeded.revision,
+        chunkHashes: seeded.chunks.map((chunk) => chunk.sha256),
+        kaName: seeded.names[0]!
+      })
+    ])
+    expect([mcp.payload.status, routed.action].filter((entry) => entry === 'proposed').length).toBeLessThanOrEqual(1)
+    expect(wiki.suggestions.size).toBe(1)
+    expect(
+      store.listProposalSubmissions('docs').filter((row) => row.status === 'pending')
+    ).toHaveLength(1)
+  })
+
+  it('rejects a note KA collision instead of treating 409 as success', async () => {
+    const data = directory()
+    const wiki = await startFakeWikijs({ siteId, pages: [page()] })
+    const dkg = await startFakeDkg()
+    servers.push(wiki, dkg)
+    const configPath = writeConfig(data, wiki.url, dkg.url)
+    await syncOutbound(configPath)
+    const client = await startClient(configPath)
+    const pageId = pageIdAt(storeAt(data))
+    const note = 'Collision observation'
+    const url = 'https://example.test/source'
+    const sha = `sha256:${'a'.repeat(64)}`
+    const pageKey = (await import('../../src/adapters/dkg/quads.js')).pageKeyFor(pageId)
+    const { noteKaName, noteShortFor } = await import('../../src/adapters/dkg/quads.js')
+    const kaName = noteKaName(pageKey, noteShortFor(note, url, sha, pageId))
+    dkg.state.kas.set(kaName, {
+      name: kaName,
+      contextGraphId: 'docs',
+      state: 'swm-shared',
+      quads: [
+        {
+          subject: `https://wikijs-dkg.opendkg.org/ns#note/${pageKey}/different`,
+          predicate: 'http://www.w3.org/1999/02/22-rdf-syntax-ns#type',
+          object: 'https://wikijs-dkg.opendkg.org/ns#Note'
+        },
+        {
+          subject: `https://wikijs-dkg.opendkg.org/ns#note/${pageKey}/different`,
+          predicate: 'https://wikijs-dkg.opendkg.org/ns#pageId',
+          object: { value: pageId }
+        },
+        {
+          subject: `https://wikijs-dkg.opendkg.org/ns#note/${pageKey}/different`,
+          predicate: 'https://wikijs-dkg.opendkg.org/ns#note',
+          object: { value: 'A different note' }
+        }
+      ]
+    })
+
+    const collided = await call(client, 'wiki_add_source', { pageId, note, url, sha256: sha })
+    expect(collided.payload).toMatchObject({ status: 409, code: 'NOTE_CONFLICT' })
+  })
+
+  it('verifies an identical note on 409 and rejects an unshared one', async () => {
+    const data = directory()
+    const wiki = await startFakeWikijs({ siteId, pages: [page()] })
+    const dkg = await startFakeDkg()
+    servers.push(wiki, dkg)
+    const configPath = writeConfig(data, wiki.url, dkg.url)
+    await syncOutbound(configPath)
+    const client = await startClient(configPath)
+    const pageId = pageIdAt(storeAt(data))
+
+    const first = await call(client, 'wiki_add_source', {
+      pageId,
+      note: 'Idempotent observation',
+      url: 'https://example.test/idempotent'
+    })
+    expect(first.payload).toMatchObject({ status: 'stored' })
+    const retried = await call(client, 'wiki_add_source', {
+      pageId,
+      note: 'Idempotent observation',
+      url: 'https://example.test/idempotent'
+    })
+    expect(retried.payload).toMatchObject({ status: 'stored', kaName: first.payload.kaName })
+
+    const note = 'Unshared observation'
+    const pageKey = (await import('../../src/adapters/dkg/quads.js')).pageKeyFor(pageId)
+    const { noteKaName, noteShortFor } = await import('../../src/adapters/dkg/quads.js')
+    const noteSha = `sha256:${sha256Hex(note)}`
+    const unsharedName = noteKaName(pageKey, noteShortFor(note, undefined, noteSha, pageId))
+    dkg.state.kas.set(unsharedName, {
+      name: unsharedName,
+      contextGraphId: 'docs',
+      state: 'created',
+      quads: []
+    })
+    const unshared = await call(client, 'wiki_add_source', { pageId, note })
+    expect(unshared.payload).toMatchObject({ status: 409, code: 'NOTE_CONFLICT' })
+  })
+
+  it('sanitizes open, corrupt, audit and cleanup failures', async () => {
+    // openStore failure: the configured data directory is a file.
+    const brokenData = directory()
+    const brokenWiki = await startFakeWikijs({ siteId, pages: [page()] })
+    const brokenDkg = await startFakeDkg()
+    servers.push(brokenWiki, brokenDkg)
+    const brokenConfig = writeConfig(brokenData, brokenWiki.url, brokenDkg.url)
+    writeFileSync(join(brokenData, 'store'), 'not a directory')
+    const brokenClient = await startClient(brokenConfig)
+    const openFailure = await call(brokenClient, 'wiki_search', { query: 'anything' })
+    expect(openFailure.payload).toMatchObject({ status: 500, code: 'INTERNAL_ERROR' })
+    expect(openFailure.text).not.toContain(brokenData)
+    expect(openFailure.text).not.toMatch(/ENOTDIR|EEXIST|sqlite|SELECT/i)
+
+    const data = directory()
+    const wiki = await startFakeWikijs({
+      siteId,
+      pages: [page()],
+      permissions: ['read:pages', 'pages', 'approvals']
+    })
+    const dkg = await startFakeDkg()
+    servers.push(wiki, dkg)
+    const configPath = writeConfig(data, wiki.url, dkg.url)
+    await syncOutbound(configPath)
+    const client = await startClient(configPath)
+    const store = storeAt(data)
+    const pageId = pageIdAt(store)
+    const original = store.latestAcceptedRevision(pageId)!
+
+    // Corrupt compressed body: inflateSync throws inside the boundary.
+    store.db
+      .prepare(
+        `INSERT INTO revisions
+           (revision_id, global_page_id, parents_json, author_identity, origin_workspace_id,
+            schema_version, path, locale, title, operation, deleted, content_hash, body,
+            chunk_hashes_json, ka_name, acceptance, received_at, applied_at)
+         VALUES (?, ?, '[]', ?, ?, 2, '/docs/handbook', 'en', 'Corrupt', 'update', 0, ?, ?, '[]',
+                 NULL, 'accepted', ?, NULL)`
+      )
+      .run(
+        `sha256:${'7'.repeat(64)}`,
+        pageId,
+        foreignAuthor,
+        workspaceId,
+        computeContentHash('x'),
+        Buffer.from('not-zlib'),
+        '2026-11-22T00:07:00.000Z'
+      )
+    setHead(store, pageId, [`sha256:${'7'.repeat(64)}`])
+    const corruptZlib = await call(client, 'wiki_read_page', { pageId })
+    expect(corruptZlib.payload).toMatchObject({ status: 500, code: 'INTERNAL_ERROR' })
+    expect(corruptZlib.text).toMatch(/UNTRUSTED|untrusted/i)
+    expect(corruptZlib.text).not.toMatch(/incorrect header|zlib|Z_DATA_ERROR/i)
+
+    // Corrupt JSON: history parsing throws inside the boundary.
+    appendRow(store, pageId, {
+      revisionId: `sha256:${'8'.repeat(64)}`,
+      content: 'json corrupt',
+      parentsJson: 'not json',
+      receivedAt: '2026-11-22T00:08:00.000Z'
+    })
+    setHead(store, pageId, [`sha256:${'8'.repeat(64)}`])
+    const corruptJson = await call(client, 'wiki_get_page_history', { pageId })
+    expect(corruptJson.payload).toMatchObject({ status: 500, code: 'INTERNAL_ERROR' })
+    expect(corruptJson.text).not.toContain('not json')
+
+    // Audit failure: the mutation reaches the wiki, but the envelope stays sanitized.
+    setHead(store, pageId, [original.revision_id])
+    store.db.exec('ALTER TABLE audit_log RENAME TO audit_log_old')
+    const auditFailure = await call(client, 'wiki_propose_edit', {
+      pageId,
+      markdown: '# audit\n',
+      rationale: 'audit failure',
+      baseRevisionId: original.revision_id
+    })
+    expect(auditFailure.payload).toMatchObject({ status: 500, code: 'INTERNAL_ERROR' })
+    expect(auditFailure.text).not.toMatch(/audit_log|INSERT INTO|sqlite/i)
+
+    // Cleanup failure: store.close throws and the tool still returns a stable code.
+    const closeSpy = vi
+      .spyOn(Database.prototype, 'close')
+      .mockImplementationOnce(() => {
+        throw new Error('cleanup-sentinel')
+      })
+    try {
+      const cleanupFailure = await call(client, 'wiki_read_page', { pageId })
+      expect(cleanupFailure.payload).toMatchObject({ status: 500, code: 'INTERNAL_ERROR' })
+      expect(cleanupFailure.text).not.toContain('cleanup-sentinel')
+    } finally {
+      closeSpy.mockRestore()
+    }
   })
 })

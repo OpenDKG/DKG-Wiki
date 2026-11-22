@@ -3,6 +3,7 @@ import type { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js'
 import type { Config, WorkspaceConfig } from '../config/index.js'
 import { DkgClient } from '../adapters/dkg/client.js'
 import { WikiJsClient, WikiJsError } from '../adapters/wikijs/client.js'
+import { WikiScopeError, assertBridgeTokenScope } from '../adapters/wikijs/scope.js'
 import { chunkMarkdown, sha256Hex } from '../canonical/chunker.js'
 import { computeContentHash } from '../domain/revisions/envelope.js'
 import {
@@ -10,12 +11,14 @@ import {
   normalizePath,
   type WorkspacePolicy
 } from '../domain/workspaces/policy.js'
-import { openStore, type PageStateRow, type RevisionRow, type Store } from '../storage/store.js'
+import { openStore, type PageStateRow, type ProposalSubmissionRow, type RevisionRow, type Store } from '../storage/store.js'
 import { workspaceStoreFilename } from '../cli/paths.js'
 import { queueRecoveryRequest } from '../sync/chat.js'
 import { addSourceNote, getRelatedKnowledge } from '../sync/notes.js'
-import { PROPOSAL_COOLDOWN_MS } from '../sync/proposals.js'
+import { PROPOSAL_COOLDOWN_MS, submitSuggestionSafely } from '../sync/proposals.js'
 import { renderMarkdown } from '../sync/inbound.js'
+import { wikiLockKey } from '../sync/locks.js'
+import { logger } from '../logger.js'
 
 interface BridgeHandle {
   workspace: WorkspaceConfig
@@ -23,6 +26,77 @@ interface BridgeHandle {
   wiki: WikiJsClient
   dkg: DkgClient
   policies: readonly WorkspacePolicy[]
+}
+
+/** A refusal that must be returned as an envelope, never as a raw error. */
+class ToolRefusal extends Error {
+  readonly status: number
+  readonly code: string
+
+  constructor(status: number, code: string) {
+    super(code)
+    this.name = 'ToolRefusal'
+    this.status = status
+    this.code = code
+  }
+}
+
+type ToolResult = ReturnType<typeof result>
+
+function normalizeAgentIdentity(value: string): string {
+  const lower = value.trim().toLowerCase()
+  return lower.startsWith('did:dkg:agent:') ? lower.slice('did:dkg:agent:'.length) : lower
+}
+
+/** Current DKG membership is authority; cached config and SQLite are not. */
+async function assertWorkspaceMembership(
+  dkg: DkgClient,
+  workspace: WorkspaceConfig
+): Promise<void> {
+  let identity: Awaited<ReturnType<DkgClient['getAgentIdentity']>>
+  let participants: Awaited<ReturnType<DkgClient['listParticipants']>>
+  try {
+    identity = await dkg.getAgentIdentity()
+    participants = await dkg.listParticipants(workspace.contextGraphId)
+  } catch {
+    throw new ToolRefusal(503, 'MEMBERSHIP_UNAVAILABLE')
+  }
+  const self = normalizeAgentIdentity(
+    identity.agentDid ?? `did:dkg:agent:${identity.agentAddress}`
+  )
+  const members = new Set(participants.allowedAgents.map(normalizeAgentIdentity))
+  if (!members.has(self)) throw new ToolRefusal(403, 'NOT_A_MEMBER')
+}
+
+function scopeFailure(error: unknown): Record<string, unknown> {
+  if (error instanceof WikiScopeError) {
+    if (error.code === 'TOKEN_SCOPE') return refusal(403, 'TOKEN_SCOPE')
+    if (error.code === 'FORBIDDEN_SCOPE') return refusal(403, 'FORBIDDEN_SCOPE')
+  }
+  return refusal(503, 'TOKEN_SCOPE_UNAVAILABLE')
+}
+
+/**
+ * Every tool callback runs here: initialization, openStore, the handler and its
+ * cleanup are all inside one boundary that never echoes a raw error.
+ */
+export function guardedTool<Args extends unknown[]>(
+  name: string,
+  run: (...args: Args) => Promise<ToolResult>
+): (...args: Args) => Promise<ToolResult> {
+  return async (...args: Args): Promise<ToolResult> => {
+    try {
+      return await run(...args)
+    } catch (error) {
+      if (error instanceof ToolRefusal) return fail(error.status, error.code)
+      if (error instanceof WikiScopeError) {
+        const envelope = scopeFailure(error)
+        return result(envelope, true)
+      }
+      logger.error({ tool: name, code: 'INTERNAL_ERROR' }, 'mcp tool failed')
+      return fail(500, 'INTERNAL_ERROR')
+    }
+  }
 }
 
 function policiesOf(config: Config): WorkspacePolicy[] {
@@ -72,6 +146,7 @@ async function withWorkspace<T>(
   if (!workspace) return undefined
   const handle = handleFor(config, workspace, policiesOf(config))
   try {
+    await assertWorkspaceMembership(handle.dkg, workspace)
     return await run(handle)
   } finally {
     handle.store.close()
@@ -110,6 +185,7 @@ async function withPageWorkspace<T>(
       })
     }
     try {
+      await assertWorkspaceMembership(handle.dkg, workspace)
       return await run(handle, state)
     } finally {
       store.close()
@@ -119,11 +195,54 @@ async function withPageWorkspace<T>(
 }
 
 function allowedState(handle: BridgeHandle, state: PageStateRow): boolean {
+  if (state.is_private_flag !== 0) return false
   const decision = matchPagePath(state.path, handle.policies)
   return (
     decision.allowed &&
     decision.workspace.contextGraphId === handle.workspace.contextGraphId
   )
+}
+
+function revisionAllowed(handle: BridgeHandle, path: string): boolean {
+  const decision = matchPagePath(path, handle.policies)
+  return (
+    decision.allowed &&
+    decision.workspace.contextGraphId === handle.workspace.contextGraphId
+  )
+}
+
+function acceptedHeadIds(state: PageStateRow): string[] {
+  try {
+    const parsed = JSON.parse(state.accepted_head_ids_json) as unknown
+    return Array.isArray(parsed)
+      ? parsed.filter((entry): entry is string => typeof entry === 'string')
+      : []
+  } catch {
+    return []
+  }
+}
+
+/** The state's named head, never a newer timestamp sibling. */
+function currentHead(handle: BridgeHandle, state: PageStateRow): RevisionRow | undefined {
+  return handle.store.currentAcceptedRevisions(state.global_page_id, acceptedHeadIds(state))[0]
+}
+
+/** A capture is this proposal's result only when its text and base both match. */
+function matchingCapture(
+  handle: BridgeHandle,
+  row: ProposalSubmissionRow
+): RevisionRow | undefined {
+  if (row.content_hash === null) return undefined
+  return handle.store.listRevisionsByPage(row.global_page_id).find((revision) => {
+    if (revision.acceptance !== 'accepted') return false
+    if (revision.content_hash !== row.content_hash) return false
+    try {
+      const parents = JSON.parse(revision.parents_json) as unknown
+      return Array.isArray(parents) && parents.includes(row.revision_id)
+    } catch {
+      return false
+    }
+  })
 }
 
 function envelope(kind: string, data: Record<string, unknown>): Record<string, unknown> {
@@ -157,12 +276,12 @@ interface VerifiedPage {
 
 /** Verify the stored body; fall back to hash-matching chunk prefixes only on a mismatch. */
 function verifyPage(
-  handle: BridgeHandle,
   row: RevisionRow,
   chunkBudgetBytes: number
 ): VerifiedPage {
-  const fidelity =
-    row.origin_workspace_id === handle.workspace.workspaceId ? 'confirmed' : 'restored'
+  // Integrity only. `restored` requires explicit recovery evidence (P5, not
+  // implemented); a foreign origin alone is not rehydration.
+  const fidelity: VerifiedPage['fidelity'] = 'confirmed'
   let expected: string[] = []
   try {
     const parsed = JSON.parse(row.chunk_hashes_json) as unknown
@@ -247,8 +366,6 @@ function unsafeDraftPath(raw: string): boolean {
 }
 
 export function registerBridgeTools(server: McpServer, config: Config): void {
-  const policies = policiesOf(config)
-
   server.registerTool(
     'wiki_list_workspaces',
     {
@@ -256,8 +373,17 @@ export function registerBridgeTools(server: McpServer, config: Config): void {
         'List configured wiki/graph workspaces and their mode. Read-only; returns identifiers and policy names only, never credentials or upstream URLs.',
       inputSchema: {}
     },
-    () =>
-      result(
+    guardedTool('wiki_list_workspaces', async () => {
+      for (const workspace of config.workspaces) {
+        await assertWorkspaceMembership(
+          new DkgClient({
+            baseUrl: workspace.dkg.baseUrl,
+            token: workspace.dkg.token
+          }),
+          workspace
+        )
+      }
+      return result(
         envelope('workspaces', {
           workspaces: config.workspaces.map((workspace) => ({
             workspaceId: workspace.workspaceId,
@@ -268,6 +394,7 @@ export function registerBridgeTools(server: McpServer, config: Config): void {
           }))
         })
       )
+    })
   )
 
   server.registerTool(
@@ -279,14 +406,15 @@ export function registerBridgeTools(server: McpServer, config: Config): void {
         workspaceId: z.string().optional().describe('Workspace id; defaults to the first')
       }
     },
-    async ({ workspaceId }) => {
+    guardedTool('wiki_list_pages', async ({ workspaceId }: { workspaceId?: string | undefined }) => {
       const output = await withWorkspace(config, workspaceId, async (handle) => {
         const states = handle.store.listAllowlistedPageStates(
           handle.workspace.contextGraphId,
           handle.policies
         )
         return states.map((state) => {
-          const latest = handle.store.latestAcceptedRevision(state.global_page_id)
+          const head = currentHead(handle, state)
+          const latest = head && revisionAllowed(handle, head.path) ? head : undefined
           return {
             pageId: state.global_page_id,
             path: state.path,
@@ -301,7 +429,7 @@ export function registerBridgeTools(server: McpServer, config: Config): void {
       })
       if (output === undefined) return fail(404, 'UNKNOWN_WORKSPACE')
       return result(envelope('pages', { pages: output }))
-    }
+    })
   )
 
   server.registerTool(
@@ -311,17 +439,31 @@ export function registerBridgeTools(server: McpServer, config: Config): void {
         'Content-free sync status: cursors, outbox counts, conflicts, local-shared and peer-delivered counts, open proposals and recovery requests. No page bodies, tokens or URLs.',
       inputSchema: {}
     },
-    () => {
-      const workspaces = config.workspaces.map((workspace) => {
-        const handle = handleFor(config, workspace, policies)
-        try {
+    guardedTool('wiki_get_sync_status', async () => {
+      const workspaces: Array<Record<string, unknown>> = []
+      for (const workspace of config.workspaces) {
+        await assertWorkspaceMembership(
+          new DkgClient({
+            baseUrl: workspace.dkg.baseUrl,
+            token: workspace.dkg.token
+          }),
+          workspace
+        )
+        const summary = await withWorkspace(config, workspace.workspaceId, async (handle) => {
           const delivery = handle.store.getWorkspaceDeliverySummary(
             workspace.contextGraphId,
             config.recovery.peers.length > 0
           )
           const proposals = handle.store
             .listProposalSubmissions(workspace.contextGraphId)
-            .filter((row) => row.status === 'pending')
+            .filter((row) => {
+              if (row.status !== 'pending') return false
+              const state = handle.store.getPageState(
+                workspace.contextGraphId,
+                row.global_page_id
+              )
+              return state !== undefined && allowedState(handle, state)
+            })
           const conflicts = handle.store
             .listPageStates()
             .filter(
@@ -345,12 +487,11 @@ export function registerBridgeTools(server: McpServer, config: Config): void {
             lastInboundCursor:
               handle.store.getCursor(`inbound:${workspace.contextGraphId}`) ?? null
           }
-        } finally {
-          handle.store.close()
-        }
-      })
+        })
+        if (summary !== undefined) workspaces.push(summary)
+      }
       return result(envelope('status', { workspaces }))
-    }
+    })
   )
 
   server.registerTool(
@@ -365,31 +506,44 @@ export function registerBridgeTools(server: McpServer, config: Config): void {
         limit: z.number().int().min(1).max(50).optional()
       }
     },
-    async ({ query, workspaceId, includeProposed, limit }) => {
-      const output = await withWorkspace(config, workspaceId, async (handle) => {
-        const rows = handle.store.searchVerifiedRevisions(
-          handle.workspace.contextGraphId,
-          query,
-          {
-            policies: handle.policies,
-            ...(includeProposed === undefined ? {} : { includeProposed }),
-            ...(limit === undefined ? {} : { limit })
-          }
-        )
-        return rows.map((row) => ({
-          untrusted: true,
-          pageId: row.global_page_id,
-          path: row.path,
-          locale: row.locale,
-          revisionId: row.revision_id,
-          contentHash: row.content_hash,
-          acceptance: row.acceptance,
-          snippet: snippetOf(row)
-        }))
-      })
-      if (output === undefined) return fail(404, 'UNKNOWN_WORKSPACE')
-      return result(envelope('search', { results: output }))
-    }
+    guardedTool(
+      'wiki_search',
+      async ({
+        query,
+        workspaceId,
+        includeProposed,
+        limit
+      }: {
+        query: string
+        workspaceId?: string | undefined
+        includeProposed?: boolean | undefined
+        limit?: number | undefined
+      }) => {
+        const output = await withWorkspace(config, workspaceId, async (handle) => {
+          const rows = handle.store.searchVerifiedRevisions(
+            handle.workspace.contextGraphId,
+            query,
+            {
+              policies: handle.policies,
+              ...(includeProposed === undefined ? {} : { includeProposed }),
+              ...(limit === undefined ? {} : { limit })
+            }
+          )
+          return rows.map((row) => ({
+            untrusted: true,
+            pageId: row.global_page_id,
+            path: row.path,
+            locale: row.locale,
+            revisionId: row.revision_id,
+            contentHash: row.content_hash,
+            acceptance: row.acceptance,
+            snippet: snippetOf(row)
+          }))
+        })
+        if (output === undefined) return fail(404, 'UNKNOWN_WORKSPACE')
+        return result(envelope('search', { results: output }))
+      }
+    )
   )
 
   server.registerTool(
@@ -401,12 +555,13 @@ export function registerBridgeTools(server: McpServer, config: Config): void {
         pageId: z.string().min(1)
       }
     },
-    async ({ pageId }) => {
+    guardedTool('wiki_read_page', async ({ pageId }: { pageId: string }) => {
       const output = await withPageWorkspace(config, pageId, async (handle, state) => {
         if (!allowedState(handle, state)) return refusePage()
-        const row = handle.store.latestAcceptedRevision(pageId)
+        const row = currentHead(handle, state)
         if (!row) return { status: 404, code: 'NO_REVISION' }
-        const verified = verifyPage(handle, row, config.chunkBudgetBytes)
+        if (!revisionAllowed(handle, row.path)) return refusePage()
+        const verified = verifyPage(row, config.chunkBudgetBytes)
         return envelope('page', {
           pageId,
           path: row.path,
@@ -423,7 +578,7 @@ export function registerBridgeTools(server: McpServer, config: Config): void {
       if (output === undefined) return fail(404, 'UNKNOWN_PAGE')
       if ('status' in output) return fail(output.status as number, output.code as string)
       return result(output)
-    }
+    })
   )
 
   server.registerTool(
@@ -435,20 +590,23 @@ export function registerBridgeTools(server: McpServer, config: Config): void {
         pageId: z.string().min(1)
       }
     },
-    async ({ pageId }) => {
+    guardedTool('wiki_get_page_history', async ({ pageId }: { pageId: string }) => {
       const output = await withPageWorkspace(config, pageId, async (handle, state) => {
         if (!allowedState(handle, state)) return refusePage()
-        const revisions = handle.store.listRevisionsByPage(pageId).map((row) => ({
-          revisionId: row.revision_id,
-          parentRevisionIds: JSON.parse(row.parents_json) as string[],
-          operation: row.operation,
-          acceptance: row.acceptance,
-          path: row.path,
-          title: row.title,
-          contentHash: row.content_hash,
-          receivedAt: row.received_at,
-          appliedAt: row.applied_at
-        }))
+        const revisions = handle.store
+          .listRevisionsByPage(pageId)
+          .filter((row) => revisionAllowed(handle, row.path))
+          .map((row) => ({
+            revisionId: row.revision_id,
+            parentRevisionIds: JSON.parse(row.parents_json) as string[],
+            operation: row.operation,
+            acceptance: row.acceptance,
+            path: row.path,
+            title: row.title,
+            contentHash: row.content_hash,
+            receivedAt: row.received_at,
+            appliedAt: row.applied_at
+          }))
         const proposals = handle.store
           .listProposalSubmissions(handle.workspace.contextGraphId)
           .filter((row) => row.global_page_id === pageId)
@@ -463,7 +621,7 @@ export function registerBridgeTools(server: McpServer, config: Config): void {
       if (output === undefined) return fail(404, 'UNKNOWN_PAGE')
       if ('status' in output) return fail(output.status as number, output.code as string)
       return result(output)
-    }
+    })
   )
 
   server.registerTool(
@@ -475,7 +633,7 @@ export function registerBridgeTools(server: McpServer, config: Config): void {
         pageId: z.string().min(1)
       }
     },
-    async ({ pageId }) => {
+    guardedTool('wiki_get_related_knowledge', async ({ pageId }: { pageId: string }) => {
       const output = await withPageWorkspace(config, pageId, async (handle, state) => {
         if (!allowedState(handle, state)) return refusePage()
         return getRelatedKnowledge(
@@ -502,7 +660,7 @@ export function registerBridgeTools(server: McpServer, config: Config): void {
           links: output.links
         })
       )
-    }
+    })
   )
 
   server.registerTool(
@@ -518,96 +676,119 @@ export function registerBridgeTools(server: McpServer, config: Config): void {
         workspaceId: z.string().optional()
       }
     },
-    async ({ pageId, markdown, rationale, baseRevisionId, workspaceId }) => {
-      const output = await withPageWorkspace(config, pageId, async (handle, state) => {
-        if (workspaceId !== undefined && workspaceId !== handle.workspace.workspaceId) {
-          return refusal(404, 'UNKNOWN_PAGE')
-        }
-        if (!allowedState(handle, state)) return refusePage()
-        if (!config.proposals.enabled) {
-          return refusal(403, 'PROPOSALS_DISABLED')
-        }
-        if (Buffer.byteLength(markdown, 'utf8') > config.proposals.maxBytes) {
-          return refusal(413, 'PROPOSAL_TOO_LARGE')
-        }
-        if (!state.wiki_page_id) return refusal(409, 'NO_TARGET_PAGE')
-        const cutoffIso = new Date(Date.now() - PROPOSAL_COOLDOWN_MS).toISOString()
-        if (handle.store.hasRecentProposalSubmission(state.wiki_page_id, cutoffIso)) {
-          return refusal(429, 'RATE_LIMITED')
-        }
-        // A pending suggestion already occupies the page upstream, whatever base
-        // the caller now claims; a rejected one frees the page again.
-        const pending = handle.store
-          .listProposalSubmissions(handle.workspace.contextGraphId)
-          .some((row) => row.global_page_id === pageId && row.status === 'pending')
-        if (pending) return refusal(409, 'DUPLICATE_PROPOSAL')
-        const base =
-          baseRevisionId ??
-          handle.store.latestAcceptedRevision(pageId)?.revision_id ??
-          `sha256:${sha256Hex(markdown)}`
-        const existing = handle.store.getProposalSubmission(
-          handle.workspace.contextGraphId,
-          pageId,
-          base
-        )
-        if (existing && existing.status !== 'rejected') {
-          return refusal(409, 'DUPLICATE_PROPOSAL')
-        }
-        let submission
-        try {
-          submission = await handle.wiki.createSuggestion(state.wiki_page_id, {
-            content: markdown
+    guardedTool(
+      'wiki_propose_edit',
+      async ({
+        pageId,
+        markdown,
+        rationale,
+        baseRevisionId,
+        workspaceId
+      }: {
+        pageId: string
+        markdown: string
+        rationale: string
+        baseRevisionId?: string | undefined
+        workspaceId?: string | undefined
+      }) => {
+        const output = await withPageWorkspace(config, pageId, async (handle, state) => {
+          if (workspaceId !== undefined && workspaceId !== handle.workspace.workspaceId) {
+            return refusal(404, 'UNKNOWN_PAGE')
+          }
+          if (!allowedState(handle, state)) return refusePage()
+          if (!config.proposals.enabled) {
+            return refusal(403, 'PROPOSALS_DISABLED')
+          }
+          if (Buffer.byteLength(markdown, 'utf8') > config.proposals.maxBytes) {
+            return refusal(413, 'PROPOSAL_TOO_LARGE')
+          }
+          if (!state.wiki_page_id) return refusal(409, 'NO_TARGET_PAGE')
+          const cutoff = new Date(Date.now() - PROPOSAL_COOLDOWN_MS).toISOString()
+          if (handle.store.hasRecentProposalSubmission(state.wiki_page_id, cutoff)) {
+            return refusal(429, 'RATE_LIMITED')
+          }
+          const base =
+            baseRevisionId ??
+            currentHead(handle, state)?.revision_id ??
+            `sha256:${sha256Hex(markdown)}`
+          const existing = handle.store.getProposalSubmission(
+            handle.workspace.contextGraphId,
+            pageId,
+            base
+          )
+          if (existing && existing.status !== 'rejected') {
+            return refusal(409, 'DUPLICATE_PROPOSAL')
+          }
+          try {
+            await assertBridgeTokenScope(handle.wiki, { requireWrite: true })
+          } catch (error) {
+            return scopeFailure(error)
+          }
+
+          const result = await submitSuggestionSafely({
+            wiki: handle.wiki,
+            store: handle.store,
+            contextGraphId: handle.workspace.contextGraphId,
+            wikiPageId: state.wiki_page_id,
+            lockKey: wikiLockKey(handle.workspace.wikijs.siteId, state.wiki_page_id),
+            content: markdown,
+            cooldownMs: PROPOSAL_COOLDOWN_MS,
+            now: () => new Date(),
+            persist: (submissionId, contentHash) => {
+              const timestamp = new Date().toISOString()
+              const record = {
+                submission_id: submissionId,
+                context_graph_id: handle.workspace.contextGraphId,
+                global_page_id: pageId,
+                revision_id: base,
+                wiki_page_id: state.wiki_page_id!,
+                status: 'pending',
+                rationale,
+                resulting_revision_id: null,
+                content_hash: contentHash,
+                created_at: timestamp,
+                updated_at: timestamp
+              }
+              return existing
+                ? handle.store.reopenRejectedProposal(record)
+                : handle.store.recordProposalSubmission(record)
+            }
           })
-        } catch (error) {
-          // Upstream messages are not copied into the envelope; only the class.
-          if (error instanceof WikiJsError && error.status === 423) {
-            return refusal(423, 'BLOCKED_LOCKED')
+          if (!result.ok) {
+            if (result.code === 'RATE_LIMITED') return refusal(429, 'RATE_LIMITED')
+            if (result.code === 'BLOCKED_LOCKED') return refusal(423, 'BLOCKED_LOCKED')
+            if (result.code === 'TOKEN_SCOPE') return refusal(403, 'TOKEN_SCOPE')
+            if (result.code === 'UNMATCHED_PROPOSAL') return refusal(409, 'NO_TARGET_PAGE')
+            if (result.code === 'PROPOSAL_FAILED') {
+              return refusal(502, 'UPSTREAM_PROPOSAL_FAILED')
+            }
+            return refusal(409, 'DUPLICATE_PROPOSAL')
           }
-          if (error instanceof WikiJsError && error.status === 403) {
-            return refusal(403, 'TOKEN_SCOPE')
-          }
-          return refusal(502, 'UPSTREAM_PROPOSAL_FAILED')
-        }
-        const timestamp = new Date().toISOString()
-        const record = {
-          submission_id: submission.submission.id,
-          context_graph_id: handle.workspace.contextGraphId,
-          global_page_id: pageId,
-          revision_id: base,
-          wiki_page_id: state.wiki_page_id,
-          status: 'pending',
-          rationale,
-          resulting_revision_id: null,
-          created_at: timestamp,
-          updated_at: timestamp
-        }
-        const fresh = existing
-          ? handle.store.reopenRejectedProposal(record)
-          : handle.store.recordProposalSubmission(record)
-        if (!fresh) return refusal(409, 'DUPLICATE_PROPOSAL')
-        handle.store.writeAudit({
-          ts: timestamp,
-          principal: 'agent',
-          action: 'propose_edit',
-          context_graph_id: handle.workspace.contextGraphId,
-          global_page_id: pageId,
-          revision_id: base,
-          submission_id: submission.submission.id,
-          ka_name: null,
-          idempotency_key: null,
-          outcome: 'submitted',
-          error_code: null
+          handle.store.writeAudit({
+            ts: new Date().toISOString(),
+            principal: 'agent',
+            action: 'propose_edit',
+            context_graph_id: handle.workspace.contextGraphId,
+            global_page_id: pageId,
+            revision_id: base,
+            submission_id: result.submissionId,
+            ka_name: null,
+            idempotency_key: null,
+            outcome: 'submitted',
+            error_code: null
+          })
+          return envelope('proposal', {
+            status: 'proposed',
+            submissionId: result.submissionId,
+            pageId,
+            reconciled: result.reconciled
+          })
         })
-        return envelope('proposal', {
-          status: 'proposed',
-          submissionId: submission.submission.id,
-          pageId
-        })
-      })
-      if (output === undefined) return fail(404, 'UNKNOWN_PAGE')
-      if (output.kind === 'error') return result(output, true)
-      return result(output)
-    }
+        if (output === undefined) return fail(404, 'UNKNOWN_PAGE')
+        if (output.kind === 'error') return result(output, true)
+        return result(output)
+      }
+    )
   )
 
   server.registerTool(
@@ -620,67 +801,74 @@ export function registerBridgeTools(server: McpServer, config: Config): void {
         workspaceId: z.string().optional()
       }
     },
-    async ({ pageId, workspaceId }) => {
-      const workspaces =
-        workspaceId === undefined
-          ? config.workspaces
-          : config.workspaces.filter((entry) => entry.workspaceId === workspaceId)
-      if (workspaces.length === 0) return fail(404, 'UNKNOWN_WORKSPACE')
-      const proposals: Array<Record<string, unknown>> = []
-      for (const workspace of workspaces) {
-        const handle = handleFor(config, workspace, policies)
-        try {
-          for (const row of handle.store.listProposalSubmissions(workspace.contextGraphId)) {
-            if (pageId !== undefined && row.global_page_id !== pageId) continue
-            let resultingRevisionId = row.resulting_revision_id
-            if (row.status === 'approved' && resultingRevisionId === null) {
-              const captured = handle.store
-                .listRevisionsByPage(row.global_page_id)
-                .filter(
-                  (revision) =>
-                    revision.acceptance === 'accepted' &&
-                    revision.received_at >= row.created_at
-                )
-                .at(-1)
-              if (captured) {
-                resultingRevisionId = captured.revision_id
-                handle.store.linkProposalCapture(
-                  workspace.contextGraphId,
-                  row.global_page_id,
-                  row.revision_id,
-                  'approved',
-                  captured.revision_id
-                )
-              }
-            }
-            let upstream: Record<string, unknown> | undefined
-            if (row.status === 'pending' && row.submission_id !== null) {
-              try {
-                const detail = await handle.wiki.getSubmission(row.submission_id)
-                upstream = {
-                  isStale: detail.isStale ?? false,
-                  updatedAt: detail.updatedAt ?? null
+    guardedTool(
+      'wiki_get_pending_proposals',
+      async ({ pageId, workspaceId }: { pageId?: string | undefined; workspaceId?: string | undefined }) => {
+        const workspaces =
+          workspaceId === undefined
+            ? config.workspaces
+            : config.workspaces.filter((entry) => entry.workspaceId === workspaceId)
+        if (workspaces.length === 0) return fail(404, 'UNKNOWN_WORKSPACE')
+        const proposals: Array<Record<string, unknown>> = []
+        for (const workspace of workspaces) {
+          const rows = await withWorkspace(config, workspace.workspaceId, async (handle) => {
+            const found: Array<Record<string, unknown>> = []
+            for (const row of handle.store.listProposalSubmissions(workspace.contextGraphId)) {
+              if (pageId !== undefined && row.global_page_id !== pageId) continue
+              const state = handle.store.getPageState(
+                workspace.contextGraphId,
+                row.global_page_id
+              )
+              if (!state || !allowedState(handle, state)) continue
+              let status = row.status
+              let resultingRevisionId = row.resulting_revision_id
+              if (
+                resultingRevisionId === null &&
+                (row.status === 'approved' || row.status === 'approval-claimed')
+              ) {
+                const captured = matchingCapture(handle, row)
+                if (captured) {
+                  resultingRevisionId = captured.revision_id
+                  status = 'approved'
+                  handle.store.linkProposalCapture(
+                    workspace.contextGraphId,
+                    row.global_page_id,
+                    row.revision_id,
+                    'approved',
+                    captured.revision_id
+                  )
                 }
-              } catch {
-                upstream = undefined
               }
+              let upstream: Record<string, unknown> | undefined
+              if (row.status === 'pending' && row.submission_id !== null) {
+                try {
+                  const detail = await handle.wiki.getSubmission(row.submission_id)
+                  upstream = {
+                    isStale: detail.isStale ?? false,
+                    updatedAt: detail.updatedAt ?? null
+                  }
+                } catch {
+                  upstream = undefined
+                }
+              }
+              found.push({
+                submissionId: row.submission_id,
+                pageId: row.global_page_id,
+                status,
+                approvalVerified: status === 'approved' && resultingRevisionId !== null,
+                createdAt: row.created_at,
+                updatedAt: row.updated_at,
+                resultingRevisionId,
+                ...(upstream === undefined ? {} : { upstream })
+              })
             }
-            proposals.push({
-              submissionId: row.submission_id,
-              pageId: row.global_page_id,
-              status: row.status,
-              createdAt: row.created_at,
-              updatedAt: row.updated_at,
-              resultingRevisionId,
-              ...(upstream === undefined ? {} : { upstream })
-            })
-          }
-        } finally {
-          handle.store.close()
+            return found
+          })
+          if (rows !== undefined) proposals.push(...rows)
         }
+        return result(envelope('proposals', { proposals }))
       }
-      return result(envelope('proposals', { proposals }))
-    }
+    )
   )
 
   server.registerTool(
@@ -696,73 +884,90 @@ export function registerBridgeTools(server: McpServer, config: Config): void {
         workspaceId: z.string().optional()
       }
     },
-    async ({ path, markdown, title, locale, workspaceId }) => {
-      if (!config.write.enabled) return fail(403, 'WRITE_DISABLED')
-      const raw = path.replace(/\\/g, '/')
-      if (unsafeDraftPath(raw)) {
-        return fail(403, 'PATH_TRAVERSAL', { path: canonicalPath(raw) })
-      }
-      const normalized = normalizePath(raw)
-      const prefixes = config.write.paths.map(normalizePath)
-      if (!draftPrefixAllows(normalized, prefixes)) {
-        return fail(403, 'OUTSIDE_WRITE_PREFIX', { path: normalized })
-      }
-      const output = await withWorkspace(config, workspaceId, async (handle) => {
-        if (config.write.requireApprovalRules) {
-          const probe = handle.store
-            .listAllowlistedPageStates(handle.workspace.contextGraphId, handle.policies)
-            .find((state) => state.wiki_page_id !== null)
-          if (!probe?.wiki_page_id) return refusal(412, 'APPROVAL_RULES_REQUIRED')
+    guardedTool(
+      'wiki_create_draft',
+      async ({
+        path,
+        markdown,
+        title,
+        locale,
+        workspaceId
+      }: {
+        path: string
+        markdown: string
+        title?: string | undefined
+        locale?: string | undefined
+        workspaceId?: string | undefined
+      }) => {
+        if (!config.write.enabled) return fail(403, 'WRITE_DISABLED')
+        const raw = path.replace(/\\/g, '/')
+        if (unsafeDraftPath(raw)) {
+          return fail(403, 'PATH_TRAVERSAL', { path: canonicalPath(raw) })
+        }
+        const normalized = normalizePath(raw)
+        const prefixes = config.write.paths.map(normalizePath)
+        if (!draftPrefixAllows(normalized, prefixes)) {
+          return fail(403, 'OUTSIDE_WRITE_PREFIX', { path: normalized })
+        }
+        const output = await withWorkspace(config, workspaceId, async (handle) => {
+          if (config.write.requireApprovalRules) {
+            // The supported least-privileged API cannot prove that a scoped
+            // approval rule covers this exact path and locale. A canSubmit probe
+            // on another page would be a false proof, so refuse before create.
+            return refusal(412, 'APPROVAL_RULES_REQUIRED', {
+              reason: 'exact target approval coverage cannot be proven',
+              alternative: 'use the native Wiki.js MCP create tool under the human account'
+            })
+          }
           try {
-            const own = await handle.wiki.getOwnSuggestion(probe.wiki_page_id)
-            if (!own.canSubmit) return refusal(412, 'APPROVAL_RULES_REQUIRED')
-          } catch {
-            return refusal(412, 'APPROVAL_RULES_REQUIRED')
+            await assertBridgeTokenScope(handle.wiki, { requireWrite: true })
+          } catch (error) {
+            return scopeFailure(error)
           }
-        }
-        let created
-        try {
-          created = await handle.wiki.createPage({
-            path: normalized,
-            locale: locale ?? 'en',
-            title: title ?? normalized.split('/').at(-1) ?? normalized,
-            content: markdown,
-            editor: 'markdown',
-            publishState: 'draft',
-            render: renderMarkdown(markdown)
+          let created
+          try {
+            created = await handle.wiki.createPage({
+              path: normalized,
+              locale: locale ?? 'en',
+              title: title ?? normalized.split('/').at(-1) ?? normalized,
+              content: markdown,
+              editor: 'markdown',
+              publishState: 'draft',
+              render: renderMarkdown(markdown)
+            })
+          } catch (error) {
+            if (error instanceof WikiJsError && error.status === 409) {
+              return refusal(409, 'PATH_CONFLICT', { path: normalized })
+            }
+            if (error instanceof WikiJsError && error.status === 403) {
+              return refusal(403, 'TOKEN_SCOPE', { path: normalized })
+            }
+            return refusal(502, 'UPSTREAM_DRAFT_FAILED', { path: normalized })
+          }
+          handle.store.writeAudit({
+            ts: new Date().toISOString(),
+            principal: 'agent',
+            action: 'create_draft',
+            context_graph_id: handle.workspace.contextGraphId,
+            global_page_id: null,
+            revision_id: null,
+            submission_id: null,
+            ka_name: null,
+            idempotency_key: null,
+            outcome: 'created',
+            error_code: null
           })
-        } catch (error) {
-          if (error instanceof WikiJsError && error.status === 409) {
-            return refusal(409, 'PATH_CONFLICT', { path: normalized })
-          }
-          if (error instanceof WikiJsError && error.status === 403) {
-            return refusal(403, 'TOKEN_SCOPE', { path: normalized })
-          }
-          return refusal(502, 'UPSTREAM_DRAFT_FAILED', { path: normalized })
-        }
-        handle.store.writeAudit({
-          ts: new Date().toISOString(),
-          principal: 'agent',
-          action: 'create_draft',
-          context_graph_id: handle.workspace.contextGraphId,
-          global_page_id: null,
-          revision_id: null,
-          submission_id: null,
-          ka_name: null,
-          idempotency_key: null,
-          outcome: 'created',
-          error_code: null
+          return envelope('draft', {
+            status: 'draft',
+            path: normalized,
+            pageId: created.page?.id ?? null
+          })
         })
-        return envelope('draft', {
-          status: 'draft',
-          path: normalized,
-          pageId: created.page?.id ?? null
-        })
-      })
-      if (output === undefined) return fail(404, 'UNKNOWN_WORKSPACE')
-      if (output.kind === 'error') return result(output, true)
-      return result(output)
-    }
+        if (output === undefined) return fail(404, 'UNKNOWN_WORKSPACE')
+        if (output.kind === 'error') return result(output, true)
+        return result(output)
+      }
+    )
   )
 
   server.registerTool(
@@ -777,38 +982,52 @@ export function registerBridgeTools(server: McpServer, config: Config): void {
         sha256: z.string().optional()
       }
     },
-    async ({ pageId, note, url, sha256 }) => {
-      const output = await withPageWorkspace(config, pageId, async (handle) => {
-        try {
-          const written = await addSourceNote(
-            {
-              config,
-              workspace: handle.workspace,
-              policies: handle.policies,
-              store: handle.store,
-              dkg: handle.dkg
-            },
-            {
-              pageId,
-              note,
-              ...(url === undefined ? {} : { url }),
-              ...(sha256 === undefined ? {} : { sha256 })
+    guardedTool(
+      'wiki_add_source',
+      async ({
+        pageId,
+        note,
+        url,
+        sha256
+      }: {
+        pageId: string
+        note: string
+        url?: string | undefined
+        sha256?: string | undefined
+      }) => {
+        const output = await withPageWorkspace(config, pageId, async (handle) => {
+          try {
+            const written = await addSourceNote(
+              {
+                config,
+                workspace: handle.workspace,
+                policies: handle.policies,
+                store: handle.store,
+                dkg: handle.dkg
+              },
+              {
+                pageId,
+                note,
+                ...(url === undefined ? {} : { url }),
+                ...(sha256 === undefined ? {} : { sha256 })
+              }
+            )
+            if (!written.ok) {
+              if (written.code === 'NOTE_TOO_LARGE') return refusal(413, written.code)
+              if (written.code === 'INVALID_SHA256') return refusal(400, written.code)
+              if (written.code === 'NOTE_CONFLICT') return refusal(409, written.code)
+              return refusal(403, written.code)
             }
-          )
-          if (!written.ok) {
-            if (written.code === 'NOTE_TOO_LARGE') return refusal(413, written.code)
-            if (written.code === 'INVALID_SHA256') return refusal(400, written.code)
-            return refusal(403, written.code)
+            return envelope('note', { status: 'stored', kaName: written.kaName })
+          } catch {
+            return refusal(503, 'DKG_UNAVAILABLE')
           }
-          return envelope('note', { status: 'stored', kaName: written.kaName })
-        } catch {
-          return refusal(503, 'DKG_UNAVAILABLE')
-        }
-      })
-      if (output === undefined) return fail(404, 'UNKNOWN_PAGE')
-      if (output.kind === 'error') return result(output, true)
-      return result(output)
-    }
+        })
+        if (output === undefined) return fail(404, 'UNKNOWN_PAGE')
+        if (output.kind === 'error') return result(output, true)
+        return result(output)
+      }
+    )
   )
 
   server.registerTool(
@@ -821,8 +1040,10 @@ export function registerBridgeTools(server: McpServer, config: Config): void {
         workspaceId: z.string().optional()
       }
     },
-    async ({ pageIds, workspaceId }) => {
-      const output = await withWorkspace(config, workspaceId, async (handle) => {
+    guardedTool(
+      'wiki_request_recovery',
+      async ({ pageIds, workspaceId }: { pageIds: string[]; workspaceId?: string | undefined }) => {
+        const output = await withWorkspace(config, workspaceId, async (handle) => {
         const states: PageStateRow[] = []
         for (const pageId of pageIds) {
           const state = handle.store.getPageState(handle.workspace.contextGraphId, pageId)
@@ -853,7 +1074,7 @@ export function registerBridgeTools(server: McpServer, config: Config): void {
               .listRevisionsByPage(state.global_page_id)
               .map((row) => row.revision_id)
           )
-          for (const id of JSON.parse(state.accepted_head_ids_json) as string[]) {
+          for (const id of acceptedHeadIds(state)) {
             ids.add(id)
           }
           if (ids.size > 0) want.set(state.global_page_id, ids)
@@ -894,10 +1115,11 @@ export function registerBridgeTools(server: McpServer, config: Config): void {
           queued: enqueued ? queued : []
         })
       })
-      if (output === undefined) return fail(404, 'UNKNOWN_WORKSPACE')
-      if (output.kind === 'error') return result(output, true)
-      return result(output)
-    }
+        if (output === undefined) return fail(404, 'UNKNOWN_WORKSPACE')
+        if (output.kind === 'error') return result(output, true)
+        return result(output)
+      }
+    )
   )
 }
 

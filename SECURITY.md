@@ -22,11 +22,16 @@ boundaries, and mitigations. Summary of what this project treats as non-negotiab
 2. **No implicit trust in webhooks or events.** Wiki.js `3.5.0` webhooks are
    unauthenticated apart from a static `Authorization` header; DKG SSE events name a
    graph, not a revision. Both are hints: the page is re-read over authenticated
-   REST and every revision is re-verified by `revisionId` and `contentHash`.
+   REST and every revision is re-verified by `revisionId` and `contentHash`. A
+   submission webhook is a *claim*; approval is never inferred from timing, and a
+   captured revision is linked to a proposal only when the text hash and cited base
+   both match.
 3. **Least-privilege tokens.** `pages:read` for reading, `pages` for inbound apply,
    `pages` + `approvals` for proposals and drafts, on a dedicated service account.
    Administrator tokens and `manage:pages` (which can clear edit locks) are refused
-   by configuration validation.
+   by configuration validation, MCP mutation and MCP startup. MCP reads and writes
+   re-check current DKG membership on every call; a revoked member or an unavailable
+   membership endpoint fails closed.
 4. **Local-only DKG access by default.** Non-loopback `dkg.baseUrl` is rejected
    unless `DKG_ALLOW_REMOTE=1`.
 5. **Integrity is checked, not assumed.** Every revision, envelope and chunk carries
@@ -52,3 +57,10 @@ updated in the same change that adds a dependency. CI enforces the first two.
   directory (`BRIDGE_DATA_DIR`).
 - Agent write-back is policy-gated, not capability-proof; see
   `docs/protocols/AUTHORIZATION_MODEL.md`.
+- MCP direct drafts refuse `412` when `write.requireApprovalRules=true` because the
+  supported least-privileged API cannot prove that a scoped approval rule covers the
+  exact target path and locale. Use the native Wiki.js MCP surface under the human
+  account for that write.
+- The bridge never returns `fidelity: restored` without explicit P5 recovery
+  evidence. P5 is not implemented, so a foreign-origin revision verified by hash is
+  `confirmed` for integrity and is not claimed to be origin-signed.

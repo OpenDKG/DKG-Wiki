@@ -1,11 +1,16 @@
-import { WikiJsError, type WikiPage } from '../adapters/wikijs/client.js'
+import { randomUUID } from 'node:crypto'
+import { WikiJsError, type WikiJsClient, type WikiPage } from '../adapters/wikijs/client.js'
 import { computeContentHash } from '../domain/revisions/envelope.js'
 import { isFederatedApplyAllowed, matchPagePath, normalizePath } from '../domain/workspaces/policy.js'
-import type { ProposalSubmissionRow } from '../storage/store.js'
+import type { ProposalSubmissionRow, Store } from '../storage/store.js'
 import type { InboundContext, VerifiedRevision } from './inbound.js'
+import { wikiLockKey, withOrderedLocks } from './locks.js'
 
 /** Same-page proposals are spaced out so a scan loop cannot flood Wiki.js. */
 export const PROPOSAL_COOLDOWN_MS = 60_000
+
+/** A crashed writer's durable claim is reclaimable after this window. */
+export const PROPOSAL_CLAIM_TTL_MS = 120_000
 
 export type ProposalCode =
   | 'PROPOSAL_PLANNED'
@@ -59,6 +64,129 @@ function canApplyInbound(context: InboundContext): boolean {
     context.mode ?? context.config.mode,
     context.inboundMode ?? context.config.inbound.mode
   )
+}
+
+export interface SecureSuggestionInput {
+  wiki: WikiJsClient
+  store: Store
+  contextGraphId: string
+  wikiPageId: string
+  /** Shared with the apply path, so a suggestion and a page write never overlap. */
+  lockKey: string
+  content: string
+  cooldownMs: number
+  now: () => Date
+  /** Persist the submission row; false means another row already owns it. */
+  persist: (submissionId: string, contentHash: string) => boolean
+}
+
+export type SecureSuggestionResult =
+  | { ok: true; submissionId: string; reconciled: boolean; contentHash: string }
+  | { ok: false; code: ProposalCode; detail?: string }
+
+/**
+ * One serialized check + preflight + PUT + persist for a Wiki.js target. The
+ * in-process ordered lock covers both callers in this process; the SQLite claim
+ * covers a second bridge process. No SQLite transaction is held across the await.
+ */
+export async function submitSuggestionSafely(
+  input: SecureSuggestionInput
+): Promise<SecureSuggestionResult> {
+  const contentHash = computeContentHash(input.content)
+  return withOrderedLocks([input.lockKey], async () => {
+    const now = input.now()
+    const sealed = (): boolean =>
+      input.cooldownMs > 0 &&
+      input.store.hasRecentProposalSubmission(
+        input.wikiPageId,
+        new Date(now.getTime() - input.cooldownMs).toISOString()
+      )
+    if (sealed()) return { ok: false, code: 'RATE_LIMITED' }
+    if (input.store.hasPendingProposalForWikiPage(input.wikiPageId)) {
+      return { ok: false, code: 'DUPLICATE_SUBMISSION' }
+    }
+
+    const owner = randomUUID()
+    const claimed = input.store.claimProposalTarget({
+      wikiPageId: input.wikiPageId,
+      contextGraphId: input.contextGraphId,
+      owner,
+      now: now.toISOString(),
+      staleBefore: new Date(now.getTime() - PROPOSAL_CLAIM_TTL_MS).toISOString()
+    })
+    if (!claimed) return { ok: false, code: 'DUPLICATE_SUBMISSION' }
+
+    try {
+      // Re-read after taking the claim: another process may have finished between
+      // the first check and this reservation.
+      if (sealed()) return { ok: false, code: 'RATE_LIMITED' }
+      if (input.store.hasPendingProposalForWikiPage(input.wikiPageId)) {
+        return { ok: false, code: 'DUPLICATE_SUBMISSION' }
+      }
+
+      let own
+      try {
+        own = await input.wiki.getOwnSuggestion(input.wikiPageId, { withContent: true })
+      } catch (error) {
+        if (error instanceof WikiJsError && error.status === 404) {
+          return { ok: false, code: 'UNMATCHED_PROPOSAL' }
+        }
+        if (error instanceof WikiJsError && error.status === 403) {
+          return { ok: false, code: 'TOKEN_SCOPE' }
+        }
+        if (error instanceof WikiJsError && error.status === 423) {
+          return { ok: false, code: 'BLOCKED_LOCKED' }
+        }
+        return { ok: false, code: 'PROPOSAL_FAILED' }
+      }
+
+      if (own.submission) {
+        // A lost response may have left an upstream suggestion with no local row.
+        if (own.content === input.content) {
+          if (!input.persist(own.submission.id, contentHash)) {
+            return { ok: false, code: 'DUPLICATE_SUBMISSION' }
+          }
+          return {
+            ok: true,
+            submissionId: own.submission.id,
+            reconciled: true,
+            contentHash
+          }
+        }
+        // Never overwrite the caller's existing suggestion with different text.
+        return { ok: false, code: 'DUPLICATE_SUBMISSION' }
+      }
+      if (!own.canSubmit) {
+        return { ok: false, code: 'TOKEN_SCOPE', detail: 'suggestion not permitted for target' }
+      }
+
+      let submission
+      try {
+        submission = await input.wiki.createSuggestion(input.wikiPageId, {
+          content: input.content
+        })
+      } catch (error) {
+        if (error instanceof WikiJsError && error.status === 423) {
+          return { ok: false, code: 'BLOCKED_LOCKED' }
+        }
+        if (error instanceof WikiJsError && error.status === 403) {
+          return { ok: false, code: 'TOKEN_SCOPE' }
+        }
+        return { ok: false, code: 'PROPOSAL_FAILED' }
+      }
+      if (!input.persist(submission.submission.id, contentHash)) {
+        return { ok: false, code: 'DUPLICATE_SUBMISSION' }
+      }
+      return {
+        ok: true,
+        submissionId: submission.submission.id,
+        reconciled: false,
+        contentHash
+      }
+    } finally {
+      input.store.releaseProposalTarget(input.wikiPageId, owner)
+    }
+  })
 }
 
 /**
@@ -120,15 +248,11 @@ export async function routeInboundProposal(
     return outcome(revision, 'skipped', 'NOOP_CONTENT_EQUAL')
   }
 
-  if (recentSubmission(context, target.id, options.cooldownMs ?? PROPOSAL_COOLDOWN_MS)) {
-    return outcome(revision, 'skipped', 'RATE_LIMITED')
-  }
-
   if (options.dryRun === true) {
     return outcome(revision, 'planned', 'PROPOSAL_PLANNED', { detail: target.id })
   }
 
-  return submitSuggestion(context, revision, target)
+  return submitSuggestion(context, revision, target, options)
 }
 
 async function resolveTargetPage(
@@ -187,71 +311,61 @@ async function resolveTargetPage(
   return node ? context.wiki.getPageById(node.id, { locale }) : undefined
 }
 
-function recentSubmission(
-  context: InboundContext,
-  wikiPageId: string,
-  cooldownMs: number
-): boolean {
-  if (cooldownMs <= 0) return false
-  const now = (context.now?.() ?? new Date()).getTime()
-  return context.store.hasRecentProposalSubmission(
-    wikiPageId,
-    new Date(now - cooldownMs).toISOString()
-  )
-}
-
 async function submitSuggestion(
   context: InboundContext,
   revision: VerifiedRevision,
-  target: WikiPage
+  target: WikiPage,
+  options: RouteProposalOptions
 ): Promise<ProposalOutcome> {
   const { envelope } = revision
-  const timestamp = (context.now?.() ?? new Date()).toISOString()
-  let submission
-  try {
-    submission = await context.wiki.createSuggestion(target.id, { content: envelope.content })
-  } catch (error) {
-    if (error instanceof WikiJsError && error.status === 423) {
-      return outcome(revision, 'skipped', 'BLOCKED_LOCKED', { detail: error.message })
+  const contextGraphId = context.workspace.contextGraphId
+  const result = await submitSuggestionSafely({
+    wiki: context.wiki,
+    store: context.store,
+    contextGraphId,
+    wikiPageId: target.id,
+    lockKey: wikiLockKey(context.workspace.wikijs.siteId, target.id),
+    content: envelope.content,
+    cooldownMs: options.cooldownMs ?? PROPOSAL_COOLDOWN_MS,
+    now: () => context.now?.() ?? new Date(),
+    persist: (submissionId, contentHash) => {
+      const timestamp = (context.now?.() ?? new Date()).toISOString()
+      const row: ProposalSubmissionRow = {
+        submission_id: submissionId,
+        context_graph_id: contextGraphId,
+        global_page_id: envelope.pageId,
+        revision_id: envelope.revisionId,
+        wiki_page_id: target.id,
+        status: 'pending',
+        rationale: `Inbound revision ${envelope.revisionId.slice(7, 23)} from ${envelope.authorIdentity}`,
+        resulting_revision_id: null,
+        content_hash: contentHash,
+        created_at: timestamp,
+        updated_at: timestamp
+      }
+      if (!context.store.recordProposalSubmission(row)) return false
+      context.store.writeAudit({
+        ts: timestamp,
+        principal: 'bridge',
+        action: 'propose_edit',
+        context_graph_id: contextGraphId,
+        global_page_id: envelope.pageId,
+        revision_id: envelope.revisionId,
+        submission_id: submissionId,
+        ka_name: revision.kaName === '' ? null : revision.kaName,
+        idempotency_key: null,
+        outcome: 'submitted',
+        error_code: null
+      })
+      return true
     }
-    if (error instanceof WikiJsError && error.status === 403) {
-      return outcome(revision, 'skipped', 'TOKEN_SCOPE', { detail: error.message })
-    }
-    return outcome(revision, 'skipped', 'PROPOSAL_FAILED', {
-      detail: (error as Error).message
+  })
+  if (!result.ok) {
+    return outcome(revision, 'skipped', result.code, {
+      ...(result.detail === undefined ? {} : { detail: result.detail })
     })
   }
-
-  const row: ProposalSubmissionRow = {
-    submission_id: submission.submission.id,
-    context_graph_id: context.workspace.contextGraphId,
-    global_page_id: envelope.pageId,
-    revision_id: envelope.revisionId,
-    wiki_page_id: target.id,
-    status: 'pending',
-    rationale: `Inbound revision ${envelope.revisionId.slice(7, 23)} from ${envelope.authorIdentity}`,
-    resulting_revision_id: null,
-    created_at: timestamp,
-    updated_at: timestamp
-  }
-  if (!context.store.recordProposalSubmission(row)) {
-    return outcome(revision, 'skipped', 'DUPLICATE_SUBMISSION')
-  }
-  context.store.writeAudit({
-    ts: timestamp,
-    principal: 'bridge',
-    action: 'propose_edit',
-    context_graph_id: context.workspace.contextGraphId,
-    global_page_id: envelope.pageId,
-    revision_id: envelope.revisionId,
-    submission_id: submission.submission.id,
-    ka_name: revision.kaName === '' ? null : revision.kaName,
-    idempotency_key: null,
-    outcome: 'submitted',
-    error_code: null
-  })
-
   return outcome(revision, 'submitted', 'PROPOSAL_SUBMITTED', {
-    submissionId: submission.submission.id
+    submissionId: result.submissionId
   })
 }

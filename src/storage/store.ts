@@ -101,6 +101,8 @@ export interface ProposalSubmissionRow {
   status: string
   rationale: string | null
   resulting_revision_id: string | null
+  /** Canonical content hash of the proposed text, for approval correlation. */
+  content_hash: string | null
   created_at: string
   updated_at: string
 }
@@ -214,6 +216,14 @@ export interface Store {
   ): RevisionRow[]
   /** Latest accepted revision for a page, or `undefined` when the page has none. */
   latestAcceptedRevision(globalPageId: string): RevisionRow | undefined
+  /**
+   * Accepted rows named by `accepted_head_ids_json`; never a timestamp sibling.
+   * An empty head set falls back to the latest accepted row.
+   */
+  currentAcceptedRevisions(
+    globalPageId: string,
+    acceptedHeadIds: readonly string[]
+  ): RevisionRow[]
   upsertPageState(row: PageStateRow): void
   appendRevision(row: RevisionRow): boolean
   getRevision(revisionId: string): RevisionRow | undefined
@@ -263,6 +273,17 @@ export interface Store {
     resultingRevisionId?: string | null
   ): void
   findProposalBySubmissionId(submissionId: string): ProposalSubmissionRow | undefined
+  /** Any pending proposal already occupies this Wiki.js target, whatever its base. */
+  hasPendingProposalForWikiPage(wikiPageId: string): boolean
+  /** Durable cross-process claim naming one Wiki.js target; true when acquired. */
+  claimProposalTarget(input: {
+    wikiPageId: string
+    contextGraphId: string
+    owner: string
+    now: string
+    staleBefore: string
+  }): boolean
+  releaseProposalTarget(wikiPageId: string, owner: string): void
   /** Cooldown check that uses the `proposal_submission_page` index. */
   hasRecentProposalSubmission(wikiPageId: string, sinceIso: string): boolean
   /** `ka_name` rows from `audit_log`, for bridge-owned notes only. */
@@ -436,6 +457,22 @@ function initialize(db: Database.Database): void {
     })()
     version = 5
   }
+  // v6 correlates an approval with the exact proposed text and reserves a Wiki.js
+  // target durably, so a second process cannot overwrite the caller's suggestion.
+  if (version === 5) {
+    db.transaction(() => {
+      db.exec('ALTER TABLE proposal_submission ADD COLUMN content_hash TEXT')
+      db.exec(`
+        CREATE TABLE IF NOT EXISTS proposal_claim (
+          wiki_page_id TEXT PRIMARY KEY,
+          context_graph_id TEXT NOT NULL,
+          owner TEXT NOT NULL,
+          claimed_at TEXT NOT NULL
+        );`)
+      db.prepare('UPDATE schema_meta SET version = 6').run()
+    })()
+    version = 6
+  }
   if (version !== SCHEMA_VERSION) {
     throw new Error(
       `Unsupported store schema version ${version ?? 'unknown'} (expected ${SCHEMA_VERSION})`
@@ -523,60 +560,85 @@ export function openStore(options: OpenStoreOptions): Store {
         )
         .all(contextGraphId) as PageStateRow[]
       return rows.filter((row) => {
+        if (row.is_private_flag !== 0) return false
         const decision = matchPagePath(row.path, policies)
         return decision.allowed && decision.workspace.contextGraphId === contextGraphId
       })
     },
     searchVerifiedRevisions(contextGraphId, query, options = {}) {
       const limit = Math.min(Math.max(options.limit ?? 20, 1), 50)
-      const acceptance = options.includeProposed
-        ? "r.acceptance IN ('accepted', 'proposed')"
-        : "r.acceptance = 'accepted'"
+      const states = db
+        .prepare('SELECT * FROM page_state WHERE context_graph_id = ? ORDER BY path, locale')
+        .all(contextGraphId) as PageStateRow[]
       const rows = db
         .prepare(
           `SELECT r.* FROM revisions r
            JOIN page_state p ON p.global_page_id = r.global_page_id
              AND p.context_graph_id = ?
-           WHERE ${acceptance}
            ORDER BY r.received_at DESC, r.revision_id DESC`
         )
         .all(contextGraphId) as RevisionRow[]
-      const allowed =
-        options.policies === undefined
-          ? undefined
-          : new Set(
-              (
-                db
-                  .prepare(
-                    'SELECT global_page_id, path FROM page_state WHERE context_graph_id = ?'
-                  )
-                  .all(contextGraphId) as Array<
-                  Pick<PageStateRow, 'global_page_id' | 'path'>
-                >
-              )
-                .filter((state) => {
-                  const decision = matchPagePath(state.path, options.policies!)
-                  return (
-                    decision.allowed && decision.workspace.contextGraphId === contextGraphId
-                  )
-                })
-                .map((state) => state.global_page_id)
-            )
+      const byPage = new Map<string, RevisionRow[]>()
+      for (const row of rows) {
+        const list = byPage.get(row.global_page_id)
+        if (list) list.push(row)
+        else byPage.set(row.global_page_id, [row])
+      }
       const terms = query
         .toLowerCase()
         .split(/\s+/)
         .filter((term) => term.length > 0)
-      const seen = new Set<string>()
-      const matches: RevisionRow[] = []
-      for (const row of rows) {
-        if (allowed !== undefined && !allowed.has(row.global_page_id)) continue
+
+      const pathAllowed = (path: string): boolean => {
+        if (options.policies === undefined) return true
+        const decision = matchPagePath(path, options.policies)
+        return decision.allowed && decision.workspace.contextGraphId === contextGraphId
+      }
+      const matchesTerms = (row: RevisionRow): RevisionRow | undefined => {
+        if (row.deleted === 1) return undefined
+        if (!pathAllowed(row.path)) return undefined
         const body = row.body === null ? undefined : inflateSync(row.body).toString('utf8')
         const haystack = `${row.path}\n${row.title}\n${body ?? ''}`.toLowerCase()
-        if (!terms.every((term) => haystack.includes(term))) continue
-        // Rows arrive newest-first; the first match per page is its latest match.
-        if (seen.has(row.global_page_id)) continue
-        seen.add(row.global_page_id)
-        matches.push(body === undefined ? row : { ...row, body: Buffer.from(body, 'utf8') })
+        if (!terms.every((term) => haystack.includes(term))) return undefined
+        return body === undefined ? row : { ...row, body: Buffer.from(body, 'utf8') }
+      }
+      const headIds = (state: PageStateRow): string[] => {
+        try {
+          const parsed = JSON.parse(state.accepted_head_ids_json) as unknown
+          return Array.isArray(parsed)
+            ? parsed.filter((entry): entry is string => typeof entry === 'string')
+            : []
+        } catch {
+          return []
+        }
+      }
+
+      const matches: RevisionRow[] = []
+      for (const state of states) {
+        if (state.is_private_flag !== 0) continue
+        if (!pathAllowed(state.path)) continue
+        const pageRows = byPage.get(state.global_page_id) ?? []
+        const accepted = pageRows.filter((row) => row.acceptance === 'accepted')
+        const ids = headIds(state)
+        const heads =
+          ids.length > 0
+            ? accepted.filter((row) => ids.includes(row.revision_id))
+            : accepted.slice(0, 1)
+        let hit: RevisionRow | undefined
+        for (const row of heads) {
+          hit = matchesTerms(row)
+          if (hit) break
+        }
+        const headTombstoned = heads.some((row) => row.deleted === 1)
+        if (hit === undefined && !headTombstoned && options.includeProposed === true) {
+          for (const row of pageRows) {
+            if (row.acceptance !== 'proposed') continue
+            hit = matchesTerms(row)
+            if (hit) break
+          }
+        }
+        if (!hit) continue
+        matches.push(hit)
         if (matches.length >= limit) break
       }
       return matches
@@ -589,6 +651,28 @@ export function openStore(options: OpenStoreOptions): Store {
         )
         .get(globalPageId) as RevisionRow | undefined
       return row ? inflateRevision(row) : undefined
+    },
+    currentAcceptedRevisions(globalPageId, acceptedHeadIds) {
+      const ids = acceptedHeadIds.filter((id) => typeof id === 'string' && id !== '')
+      if (ids.length === 0) {
+        const latest = db
+          .prepare(
+            `SELECT * FROM revisions WHERE global_page_id = ? AND acceptance = 'accepted'
+             ORDER BY received_at DESC, revision_id DESC LIMIT 1`
+          )
+          .get(globalPageId) as RevisionRow | undefined
+        return latest ? [inflateRevision(latest)] : []
+      }
+      const placeholders = ids.map(() => '?').join(', ')
+      const rows = db
+        .prepare(
+          `SELECT * FROM revisions
+           WHERE global_page_id = ? AND acceptance = 'accepted'
+             AND revision_id IN (${placeholders})
+           ORDER BY received_at DESC, revision_id DESC`
+        )
+        .all(globalPageId, ...ids) as RevisionRow[]
+      return rows.map(inflateRevision)
     },
     upsertPageState(row) {
       upsertPageStateRow(db, row)
@@ -743,10 +827,10 @@ export function openStore(options: OpenStoreOptions): Store {
         .prepare(
           `INSERT INTO proposal_submission
              (submission_id, context_graph_id, global_page_id, revision_id, wiki_page_id, status,
-              rationale, created_at, updated_at)
+              rationale, resulting_revision_id, content_hash, created_at, updated_at)
            VALUES
              (@submission_id, @context_graph_id, @global_page_id, @revision_id, @wiki_page_id,
-              @status, @rationale, @created_at, @updated_at)
+              @status, @rationale, @resulting_revision_id, @content_hash, @created_at, @updated_at)
            ON CONFLICT(context_graph_id, global_page_id, revision_id) DO NOTHING`
         )
         .run(row)
@@ -758,7 +842,7 @@ export function openStore(options: OpenStoreOptions): Store {
           `UPDATE proposal_submission
            SET submission_id = @submission_id, wiki_page_id = @wiki_page_id, status = @status,
                rationale = @rationale, resulting_revision_id = @resulting_revision_id,
-               created_at = @created_at, updated_at = @updated_at
+               content_hash = @content_hash, created_at = @created_at, updated_at = @updated_at
            WHERE context_graph_id = @context_graph_id AND global_page_id = @global_page_id
              AND revision_id = @revision_id AND status = 'rejected'`
         )
@@ -817,6 +901,36 @@ export function openStore(options: OpenStoreOptions): Store {
       return db
         .prepare('SELECT * FROM proposal_submission WHERE submission_id = ? LIMIT 1')
         .get(submissionId) as ProposalSubmissionRow | undefined
+    },
+    hasPendingProposalForWikiPage(wikiPageId) {
+      return (
+        db
+          .prepare(
+            `SELECT 1 AS hit FROM proposal_submission
+             WHERE wiki_page_id = ? AND status = 'pending' LIMIT 1`
+          )
+          .get(wikiPageId) !== undefined
+      )
+    },
+    claimProposalTarget(input) {
+      const result = db
+        .prepare(
+          `INSERT INTO proposal_claim (wiki_page_id, context_graph_id, owner, claimed_at)
+           VALUES (@wikiPageId, @contextGraphId, @owner, @now)
+           ON CONFLICT(wiki_page_id) DO UPDATE SET
+             context_graph_id = excluded.context_graph_id,
+             owner = excluded.owner,
+             claimed_at = excluded.claimed_at
+           WHERE proposal_claim.claimed_at <= @staleBefore`
+        )
+        .run(input)
+      return result.changes > 0
+    },
+    releaseProposalTarget(wikiPageId, owner) {
+      db.prepare('DELETE FROM proposal_claim WHERE wiki_page_id = ? AND owner = ?').run(
+        wikiPageId,
+        owner
+      )
     },
     hasRecentProposalSubmission(wikiPageId, sinceIso) {
       return (

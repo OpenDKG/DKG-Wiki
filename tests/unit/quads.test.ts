@@ -8,6 +8,7 @@ import {
   buildRevisionQuads,
   headIri,
   headKaName,
+  noteShortFor,
   pageKeyFor,
   quadDigest,
   revisionIri,
@@ -220,5 +221,12 @@ describe('RDF quad builder', () => {
   it('enforces the short-id length range', () => {
     expect(() => revisionShort(`sha256:${'a'.repeat(64)}`, 8)).toThrow(/16\.\.64/)
     expect(() => revisionShort(`sha256:${'a'.repeat(64)}`, 65)).toThrow(/16\.\.64/)
+  })
+
+  it('derives note names from a canonical tuple, not pipe concatenation', () => {
+    const digest = `sha256:${'a'.repeat(64)}`
+    const left = noteShortFor('x|https://a.test/p', 'https://b.test', digest)
+    const right = noteShortFor('x', 'https://a.test/p|https://b.test', digest)
+    expect(left).not.toBe(right)
   })
 })

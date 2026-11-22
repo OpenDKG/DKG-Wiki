@@ -1,7 +1,8 @@
 import { createServer, type Server } from 'node:http'
 import { afterEach, describe, expect, it } from 'vitest'
 import { parseConfig, type WorkspaceConfig } from '../../src/config/index.js'
-import { openStore, type Store } from '../../src/storage/store.js'
+import { computeContentHash } from '../../src/domain/revisions/envelope.js'
+import { openStore, type RevisionRow, type Store } from '../../src/storage/store.js'
 import {
   createWebhookHandler,
   type WebhookHandlerOptions,
@@ -221,6 +222,7 @@ describe('webhook ingest', () => {
       status: 'pending',
       rationale: 'Stale link guard',
       resulting_revision_id: null,
+      content_hash: null,
       created_at: '2026-11-21T10:00:00.000Z',
       updated_at: '2026-11-21T10:00:00.000Z'
     })
@@ -235,11 +237,148 @@ describe('webhook ingest', () => {
     const row = harness.store
       .listProposalSubmissions('docs')
       .find((entry) => entry.submission_id === submissionId)
-    expect(row).toMatchObject({ status: 'approved', resulting_revision_id: null })
+    expect(row).toMatchObject({ status: 'approval-claimed', resulting_revision_id: null })
     expect(
       harness.store.db
         .prepare(`SELECT * FROM audit_log WHERE action = 'proposal_approve' AND submission_id = ?`)
         .get(submissionId)
     ).toMatchObject({ revision_id: base })
+  })
+
+  it('does not link an unrelated concurrent edit to a queued approval', async () => {
+    const wikiPageId = '22222222-2222-4222-8222-222222222222'
+    const globalPageId = 'urn:uuid:77777777-7777-4777-8777-777777777777'
+    const submissionId = 'submission-unrelated'
+    const base = `sha256:${'a'.repeat(64)}`
+    const proposedHash = computeContentHash('# proposed\n')
+    const unrelatedId = `sha256:${'c'.repeat(64)}`
+    const harness = await start({
+      onEvent: () => {
+        const row: RevisionRow = {
+          revision_id: unrelatedId,
+          global_page_id: globalPageId,
+          parents_json: JSON.stringify([base]),
+          author_identity: 'did:dkg:agent:0xabc',
+          origin_workspace_id: 'urn:uuid:33333333-3333-4333-8333-333333333333',
+          schema_version: 2,
+          path: '/docs/handbook',
+          locale: 'en',
+          title: 'Handbook',
+          operation: 'update',
+          deleted: 0,
+          content_hash: computeContentHash('# unrelated human edit\n'),
+          body: Buffer.from('# unrelated human edit\n', 'utf8'),
+          chunk_hashes_json: '[]',
+          ka_name: null,
+          acceptance: 'accepted',
+          received_at: '2026-11-22T10:01:00.000Z',
+          applied_at: null
+        }
+        harness.store.appendRevision(row)
+        const state = harness.store.getPageState('docs', globalPageId)!
+        harness.store.upsertPageState({ ...state, last_exported_rev_id: unrelatedId })
+      }
+    })
+    harness.store.upsertPageState({
+      context_graph_id: 'docs',
+      global_page_id: globalPageId,
+      wiki_site_id: siteId,
+      wiki_page_id: wikiPageId,
+      path: '/docs/handbook',
+      locale: 'en',
+      is_private_flag: 0,
+      accepted_head_ids_json: JSON.stringify([base]),
+      last_applied_rev_id: base,
+      last_exported_rev_id: base,
+      wiki_version_id: null,
+      state: 'synced',
+      last_error: null,
+      updated_at: '2026-11-22T10:00:00.000Z'
+    })
+    harness.store.recordProposalSubmission({
+      submission_id: submissionId,
+      context_graph_id: 'docs',
+      global_page_id: globalPageId,
+      revision_id: base,
+      wiki_page_id: wikiPageId,
+      status: 'pending',
+      rationale: 'Unrelated edit guard',
+      resulting_revision_id: null,
+      content_hash: proposedHash,
+      created_at: '2026-11-22T10:00:00.000Z',
+      updated_at: '2026-11-22T10:00:00.000Z'
+    })
+
+    const response = await post(
+      harness.url,
+      { event: 'submission:approve', data: { siteId, submissionId } },
+      { 'X-Webhook-Delivery': 'approval-unrelated' }
+    )
+    expect(response.status).toBe(202)
+    const row = harness.store
+      .listProposalSubmissions('docs')
+      .find((entry) => entry.submission_id === submissionId)
+    expect(row).toMatchObject({
+      status: 'approval-claimed',
+      resulting_revision_id: null
+    })
+  })
+
+  it('keeps reordered approve/reject hints unverified and never links a revision', async () => {
+    const wikiPageId = '22222222-2222-4222-8222-222222222222'
+    const globalPageId = 'urn:uuid:77777777-7777-4777-8777-777777777777'
+    const submissionId = 'submission-reordered'
+    const base = `sha256:${'a'.repeat(64)}`
+    const harness = await start()
+    harness.store.recordProposalSubmission({
+      submission_id: submissionId,
+      context_graph_id: 'docs',
+      global_page_id: globalPageId,
+      revision_id: base,
+      wiki_page_id: wikiPageId,
+      status: 'pending',
+      rationale: 'Reordered hints',
+      resulting_revision_id: null,
+      content_hash: computeContentHash('# proposed\n'),
+      created_at: '2026-11-22T10:00:00.000Z',
+      updated_at: '2026-11-22T10:00:00.000Z'
+    })
+
+    const approve = await post(
+      harness.url,
+      { event: 'submission:approve', data: { siteId, submissionId } },
+      { 'X-Webhook-Delivery': 'approve-1' }
+    )
+    expect(approve.status).toBe(202)
+    const reject = await post(
+      harness.url,
+      { event: 'submission:reject', data: { siteId, submissionId } },
+      { 'X-Webhook-Delivery': 'reject-1' }
+    )
+    expect(reject.status).toBe(202)
+    const duplicate = await post(
+      harness.url,
+      { event: 'submission:approve', data: { siteId, submissionId } },
+      { 'X-Webhook-Delivery': 'approve-1' }
+    )
+    expect(duplicate.status).toBe(200)
+
+    const row = harness.store
+      .listProposalSubmissions('docs')
+      .find((entry) => entry.submission_id === submissionId)
+    expect(row).toMatchObject({
+      status: 'rejection-claimed',
+      resulting_revision_id: null
+    })
+    expect(
+      (
+        harness.store.db
+          .prepare(
+            `SELECT COUNT(*) AS count FROM audit_log
+             WHERE submission_id = ? AND action IN ('proposal_approve', 'proposal_reject')`
+          )
+          .get(submissionId) as { count: number }
+      ).count
+    ).toBe(2)
   })
 })

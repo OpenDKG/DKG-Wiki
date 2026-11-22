@@ -181,8 +181,7 @@ describe('bridge MCP HTTP transport', () => {
     expect(tools.tools).toHaveLength(12)
   })
 
-  it('refuses a Host header that smuggles loopback userinfo', async () => {
-    const data = directory()
+  it('refuses a Host header that smuggles loopback userinfo', async () => {    const data = directory()
     const wiki = await startFakeWikijs({ siteId, pages: [page()] })
     const dkg = await startFakeDkg()
     servers.push(wiki, dkg)
@@ -208,6 +207,68 @@ describe('bridge MCP HTTP transport', () => {
       request.end('{}')
     })
     expect(status).toBe(403)
+  })
+
+  it('rejects malformed Host authorities and accepts the bare IPv6 loopback', async () => {
+    const data = directory()
+    const wiki = await startFakeWikijs({ siteId, pages: [page()] })
+    const dkg = await startFakeDkg()
+    servers.push(wiki, dkg)
+    const config = loadConfig({ configPath: writeConfig(data, wiki.url, dkg.url) })
+    const server = await startMcpHttp(config, { host: '127.0.0.1', port: 0 })
+    httpServers.push(server)
+
+    const body = JSON.stringify({
+      jsonrpc: '2.0',
+      id: 1,
+      method: 'initialize',
+      params: {
+        protocolVersion: '2025-06-18',
+        capabilities: {},
+        clientInfo: { name: 'host-probe', version: '1.0.0' }
+      }
+    })
+    const postWithHost = (host: string, method = 'POST'): Promise<number> =>
+      new Promise<number>((resolve, reject) => {
+        const request = httpRequest(
+          {
+            host: '127.0.0.1',
+            port: server.port,
+            path: '/',
+            method,
+            headers: { host, 'content-type': 'application/json' }
+          },
+          (response) => {
+            response.resume()
+            resolve(response.statusCode ?? 0)
+          }
+        )
+        request.on('error', reject)
+        request.end(method === 'POST' ? body : undefined)
+      })
+
+    for (const hostile of ['127.0.0.1/evil', '127.0.0.1?evil', '[::1]:1234/evil']) {
+      expect(await postWithHost(hostile), hostile).toBe(403)
+    }
+    // A valid authority reaches the method check; malformed ones never do.
+    expect(await postWithHost('[::1]', 'GET')).toBe(405)
+    expect(await postWithHost('::1', 'GET')).toBe(405)
+  })
+
+  it('refuses MCP startup with a forbidden Wiki token scope', async () => {
+    const data = directory()
+    const wiki = await startFakeWikijs({
+      siteId,
+      pages: [page()],
+      permissions: ['read:pages', 'pages', 'manage:users']
+    })
+    const dkg = await startFakeDkg()
+    servers.push(wiki, dkg)
+    const config = loadConfig({ configPath: writeConfig(data, wiki.url, dkg.url) })
+
+    await expect(startMcpHttp(config, { host: '127.0.0.1', port: 0 })).rejects.toThrow(
+      /MCP startup refused/
+    )
   })
 
   it('traces propose -> human approve -> webhook capture -> approved status and resulting revision', async () => {
@@ -403,6 +464,6 @@ describe('bridge MCP HTTP transport', () => {
       (afterReject.proposals as Array<Record<string, unknown>>).find(
         (entry) => entry.submissionId === secondId
       )
-    ).toMatchObject({ status: 'rejected', resultingRevisionId: null })
+    ).toMatchObject({ status: 'rejection-claimed', resultingRevisionId: null })
   })
 })

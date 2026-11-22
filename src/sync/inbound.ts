@@ -1,9 +1,10 @@
 import { sha256Hex } from '../canonical/chunker.js'
 import type { Config, WorkspaceConfig } from '../config/index.js'
-import { URN_UUID_PATTERN, isForbiddenWikiJsScope } from '../config/index.js'
+import { URN_UUID_PATTERN } from '../config/index.js'
 import type { DkgClient, DkgQuad } from '../adapters/dkg/client.js'
 import { mergeRevisionKas, parseQuadPayload, parseRevisionQuads, type ParsedRevisionKa, type ReassembledRevision } from '../adapters/dkg/quads.js'
 import { WikiJsClient, WikiJsError, type WikiPage } from '../adapters/wikijs/client.js'
+import { WikiScopeError, assertBridgeTokenScope } from '../adapters/wikijs/scope.js'
 import {
   classifyIncomingRevision,
   activeTipIds,
@@ -438,19 +439,11 @@ async function assertApplyScope(wiki: WikiJsClient): Promise<void> {
   const cached = scopeChecks.get(wiki)
   if (cached) return cached
   const check = (async () => {
-    // A transient bootstrap failure must not be cached as a permanent verdict.
-    const bootstrap = await wiki.getBootstrap()
-    const permissions = bootstrap.user?.permissions ?? []
-    const forbidden = permissions.filter(isForbiddenWikiJsScope)
-    if (forbidden.length > 0) {
-      throw new InboundError('TOKEN_SCOPE', `token holds forbidden permission(s): ${forbidden.join(', ')}`)
-    }
-    const canWrite =
-      permissions.includes('pages') ||
-      permissions.includes('write:pages') ||
-      permissions.includes('pages:write')
-    if (!canWrite) {
-      throw new InboundError('TOKEN_SCOPE', 'inbound apply needs the `pages` scope, not `pages:read` alone')
+    try {
+      await assertBridgeTokenScope(wiki, { requireWrite: true })
+    } catch (error) {
+      const code = error instanceof WikiScopeError ? error.code : 'TOKEN_SCOPE_UNAVAILABLE'
+      throw new InboundError('TOKEN_SCOPE', `token scope check failed: ${code}`)
     }
   })()
   scopeChecks.set(wiki, check)

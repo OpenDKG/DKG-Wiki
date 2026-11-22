@@ -136,15 +136,35 @@ export function createWebhookHandler(
         const proposal = store.findProposalBySubmissionId(submissionId!)
         if (!proposal || proposal.context_graph_id !== workspace.contextGraphId) continue
         const approved = event === 'submission:approve'
-        const status = approved ? 'approved' : 'rejected'
-        store.linkProposalCapture(
-          proposal.context_graph_id,
-          proposal.global_page_id,
-          proposal.revision_id,
-          status
-        )
-        let resultingRevisionId: string | null = null
-        if (approved) {
+        const alreadyApproved = proposal.status === 'approved'
+        if (!approved && alreadyApproved) {
+          // A later reject hint cannot undo a capture already verified locally.
+          store.writeAudit({
+            ts: receivedAt,
+            principal: 'bridge',
+            action: 'proposal_reject',
+            context_graph_id: proposal.context_graph_id,
+            global_page_id: proposal.global_page_id,
+            revision_id: proposal.resulting_revision_id ?? proposal.revision_id,
+            submission_id: submissionId!,
+            ka_name: null,
+            idempotency_key: null,
+            outcome: 'ignored-after-approval',
+            error_code: null
+          })
+          continue
+        }
+        const claimedStatus = approved ? 'approval-claimed' : 'rejection-claimed'
+        if (!alreadyApproved) {
+          store.linkProposalCapture(
+            proposal.context_graph_id,
+            proposal.global_page_id,
+            proposal.revision_id,
+            claimedStatus
+          )
+        }
+        let resultingRevisionId: string | null = proposal.resulting_revision_id
+        if (approved && !alreadyApproved) {
           const payload: WebhookPayload = {
             event,
             siteId,
@@ -175,14 +195,19 @@ export function createWebhookHandler(
               proposal.wiki_page_id
             )?.last_exported_rev_id ?? null
           if (postRevId !== null && postRevId !== previousRevId) {
-            resultingRevisionId = postRevId
-            store.linkProposalCapture(
-              proposal.context_graph_id,
-              proposal.global_page_id,
-              proposal.revision_id,
-              status,
-              resultingRevisionId
-            )
+            // Link only a revision that carries the proposed text and cites this
+            // proposal's base; an unrelated concurrent human edit cannot match.
+            const captured = store.getRevision(postRevId)
+            if (captured && captureMatchesProposal(captured, proposal)) {
+              resultingRevisionId = postRevId
+              store.linkProposalCapture(
+                proposal.context_graph_id,
+                proposal.global_page_id,
+                proposal.revision_id,
+                'approved',
+                resultingRevisionId
+              )
+            }
           }
         }
         store.writeAudit({
@@ -195,7 +220,7 @@ export function createWebhookHandler(
           submission_id: submissionId!,
           ka_name: null,
           idempotency_key: null,
-          outcome: status,
+          outcome: resultingRevisionId !== null ? 'approved' : claimedStatus,
           error_code: null
         })
         continue
@@ -280,5 +305,21 @@ function parseJson(text: string): unknown {
     return JSON.parse(text)
   } catch {
     return undefined
+  }
+}
+
+function captureMatchesProposal(
+  captured: { acceptance: string; content_hash: string; parents_json: string },
+  proposal: { revision_id: string; content_hash: string | null }
+): boolean {
+  if (captured.acceptance !== 'accepted') return false
+  if (proposal.content_hash === null || proposal.content_hash !== captured.content_hash) {
+    return false
+  }
+  try {
+    const parents = JSON.parse(captured.parents_json) as unknown
+    return Array.isArray(parents) && parents.includes(proposal.revision_id)
+  } catch {
+    return false
   }
 }

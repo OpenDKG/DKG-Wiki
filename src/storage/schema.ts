@@ -1,4 +1,4 @@
-export const SCHEMA_VERSION = 5
+export const SCHEMA_VERSION = 6
 
 /** Only `proposed -> accepted|superseded` may update a revision in place. */
 export const REVISIONS_APPEND_ONLY_TRIGGER_SQL = `
@@ -150,11 +150,19 @@ CREATE TABLE proposal_submission (
   status TEXT NOT NULL,
   rationale TEXT,
   resulting_revision_id TEXT,
+  content_hash TEXT,
   created_at TEXT NOT NULL,
   updated_at TEXT NOT NULL,
   PRIMARY KEY (context_graph_id, global_page_id, revision_id)
 );
 CREATE INDEX proposal_submission_page ON proposal_submission(wiki_page_id, created_at);
+
+CREATE TABLE proposal_claim (
+  wiki_page_id TEXT PRIMARY KEY,
+  context_graph_id TEXT NOT NULL,
+  owner TEXT NOT NULL,
+  claimed_at TEXT NOT NULL
+);
 
 CREATE TABLE audit_log (
   id INTEGER PRIMARY KEY AUTOINCREMENT,

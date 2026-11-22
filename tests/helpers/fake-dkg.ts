@@ -60,6 +60,8 @@ export interface FakeDkgState {
     text: string
   }>
   agents: Array<Record<string, unknown>>
+  /** When true, the participants route answers 503 to simulate an outage. */
+  participantsUnavailable: boolean
   /** SSE frames waiting for a subscriber (or already flushed to one). */
   sseEvents: Array<{ event: string; data: unknown }>
   sseConnections: number
@@ -155,6 +157,7 @@ export async function startFakeDkg(options: FakeDkgOptions = {}): Promise<FakeDk
     chat: [],
     messages: [],
     agents: [],
+    participantsUnavailable: false,
     sseEvents: [],
     sseConnections: 0,
     emit(event, data) {
@@ -200,6 +203,10 @@ export async function startFakeDkg(options: FakeDkgOptions = {}): Promise<FakeDk
     }
     const participantsMatch = url.pathname.match(/^\/api\/context-graph\/([^/]+)\/participants$/)
     if (participantsMatch) {
+      if (state.participantsUnavailable) {
+        send(response, 503, { error: 'participants unavailable', code: 'UNAVAILABLE' })
+        return
+      }
       const id = decodeURIComponent(participantsMatch[1]!)
       send(response, 200, { contextGraphId: id, allowedAgents: participants[id] ?? [] })
       return

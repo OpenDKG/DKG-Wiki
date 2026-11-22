@@ -4,6 +4,8 @@ import { StdioServerTransport } from '@modelcontextprotocol/sdk/server/stdio.js'
 import { StreamableHTTPServerTransport } from '@modelcontextprotocol/sdk/server/streamableHttp.js'
 import type { Config } from '../config/index.js'
 import { VERSION } from '../index.js'
+import { WikiJsClient } from '../adapters/wikijs/client.js'
+import { WikiScopeError, assertBridgeTokenScope } from '../adapters/wikijs/scope.js'
 import { registerBridgeTools } from './tools.js'
 
 /** Only these bind addresses are accepted; a proxy or LAN bind is a config error. */
@@ -34,32 +36,45 @@ function hasProxyHeaders(headers: IncomingMessage['headers']): boolean {
 }
 
 /**
- * `localhost` and the two bind addresses are the only acceptable names. The host
- * is parsed, not split, so userinfo (`127.0.0.1:80@evil.com`) cannot pass.
+ * Exact Host authority: only the three loopback names, with an optional valid
+ * port. Slash, backslash, query, fragment, userinfo, control characters,
+ * whitespace and malformed ports are all rejected before any URL parsing.
  */
 function isLoopbackHostName(host: string): boolean {
-  const trimmed = host.trim().toLowerCase()
-  if (trimmed === '' || trimmed.includes('@')) return false
-  if (trimmed === '::1') return true
+  if (host === '' || host !== host.trim()) return false
+  if (/[\u0000-\u0020\u007f\\/?#@%,]/.test(host)) return false
+  if (host === '::1') return true
+
   let hostname: string
-  try {
-    const parsed = new URL(`http://${trimmed}`)
-    if (parsed.username !== '' || parsed.password !== '') return false
-    hostname = parsed.hostname
-  } catch {
-    return false
+  let port: string | undefined
+  if (host.startsWith('[')) {
+    const match = /^\[([0-9a-fA-F:.]+)\](?::(\d{1,5}))?$/.exec(host)
+    if (!match) return false
+    hostname = match[1]!
+    port = match[2]
+  } else {
+    const match = /^([A-Za-z0-9.-]+)(?::(\d{1,5}))?$/.exec(host)
+    if (!match) return false
+    hostname = match[1]!
+    port = match[2]
   }
-  const bare =
-    hostname.startsWith('[') && hostname.endsWith(']')
-      ? hostname.slice(1, -1)
-      : hostname
-  return bare === 'localhost' || bare === '127.0.0.1' || bare === '::1'
+  if (port !== undefined) {
+    const value = Number(port)
+    if (!Number.isInteger(value) || value < 1 || value > 65535) return false
+  }
+  const lower = hostname.toLowerCase()
+  return lower === 'localhost' || lower === '127.0.0.1' || lower === '::1'
 }
 
 function isLoopbackOrigin(origin: string): boolean {
   try {
     const parsed = new URL(origin)
-    return isLoopbackHostName(parsed.hostname)
+    if (parsed.username !== '' || parsed.password !== '') return false
+    if (parsed.pathname !== '/' || parsed.search !== '' || parsed.hash !== '') return false
+    return (
+      (parsed.protocol === 'http:' || parsed.protocol === 'https:') &&
+      isLoopbackHostName(parsed.host)
+    )
   } catch {
     return false
   }
@@ -95,6 +110,23 @@ export function createBridgeServer(config: Config): McpServer {
   return server
 }
 
+/** MCP serves agent tools; an administrator PAT is refused before transport starts. */
+async function assertStartupTokenScopes(config: Config): Promise<void> {
+  for (const workspace of config.workspaces) {
+    const wiki = new WikiJsClient({
+      baseUrl: workspace.wikijs.baseUrl,
+      siteId: workspace.wikijs.siteId,
+      token: workspace.wikijs.token
+    })
+    try {
+      await assertBridgeTokenScope(wiki)
+    } catch (error) {
+      const code = error instanceof WikiScopeError ? error.code : 'TOKEN_SCOPE_UNAVAILABLE'
+      throw new Error(`MCP startup refused workspace ${workspace.workspaceId}: ${code}`)
+    }
+  }
+}
+
 export interface McpHttpServer {
   url: string
   port: number
@@ -106,6 +138,7 @@ export async function startMcpHttp(
   options: { host: string; port: number }
 ): Promise<McpHttpServer> {
   assertLoopbackBindHost(options.host)
+  await assertStartupTokenScopes(config)
   const httpServer: Server = createServer((request, response) => {
     void handleHttp(config, request, response)
   })
@@ -127,6 +160,7 @@ export async function startMcpHttp(
 }
 
 export async function startMcpStdio(config: Config): Promise<McpServer> {
+  await assertStartupTokenScopes(config)
   const server = createBridgeServer(config)
   await server.connect(new StdioServerTransport())
   return server
