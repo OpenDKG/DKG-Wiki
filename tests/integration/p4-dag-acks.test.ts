@@ -10,7 +10,8 @@ import { parseConfig } from '../../src/config/index.js'
 import { openStore, type Store } from '../../src/storage/store.js'
 import { scanInbound, type InboundScanReport } from '../../src/sync/inbound.js'
 import { capturePage, type CaptureContext } from '../../src/sync/capture.js'
-import { buildInventoryMessages, pollChat } from '../../src/sync/chat.js'
+import { buildInventoryMessages, pollChat, queueReplicaAck } from '../../src/sync/chat.js'
+import { buildAndEnqueueMergeRevision } from '../../src/sync/merge.js'
 import { startFakeDkg, type FakeDkgServer } from '../helpers/fake-dkg.js'
 import { startFakeWikijs, type FakePage, type FakeServer } from '../helpers/fake-wikijs.js'
 import { foreignAuthor, localRevisionRow, seedRevision } from '../helpers/revisions.js'
@@ -286,6 +287,20 @@ describe('P4 DAG and replica ACKs', () => {
       parentRevisionIds: [base.revision.revisionId],
       createdAt: stamp(-4000)
     })
+    seedRevision(dkg, {
+      pageId: pageA,
+      content: '# same body\n',
+      path: '/docs/onboarding',
+      parentRevisionIds: [base.revision.revisionId],
+      createdAt: stamp(-4000)
+    })
+    const first = seedRevision(dkg, {
+      pageId: pageA,
+      content: '# same body\n',
+      path: '/docs/onboarding',
+      parentRevisionIds: [base.revision.revisionId],
+      createdAt: stamp(-4000)
+    })
     const equal = seedRevision(dkg, {
       pageId: pageA,
       content: '# same body\n',
@@ -311,9 +326,38 @@ describe('P4 DAG and replica ACKs', () => {
     expect(writes(wiki)).toBe(1)
     expect(await readWikiPage(wiki)).toBe('# same body\n')
 
-    const store = storeAt(directory)
+    let store = storeAt(directory)
     expect(store.getRevision(equal.revision.revisionId)?.acceptance).toBe('accepted')
-    expect(store.getPageState('docs', pageA)?.state).toBe('synced')
+    const state = store.getPageState('docs', pageA)
+    expect(state?.state).toBe('synced')
+    // The duplicate does not replace the tip that was actually applied.
+    expect(JSON.parse(state!.accepted_head_ids_json)).toEqual([first.revision.revisionId])
+    expect(state?.last_applied_rev_id).toBe(first.revision.revisionId)
+    store.close()
+
+    // A child of the duplicate is still a fast-forward, not an orphaned branch.
+    seedRevision(dkg, {
+      pageId: pageA,
+      content: '# after duplicate\n',
+      path: '/docs/onboarding',
+      parentRevisionIds: [equal.revision.revisionId],
+      createdAt: stamp(-2000)
+    })
+    const child = await cli([
+      'sync',
+      '--direction',
+      'inbound',
+      '--config',
+      writeConfig(directory, wiki.url, dkg.url),
+      '--json'
+    ])
+    expect(child.code).toBe(0)
+    const childReport = inboundReport(child.out)
+    expect(childReport.items.some((item) => item.code === 'DIVERGENT')).toBe(false)
+    expect(childReport.applied).toBe(1)
+    expect(await readWikiPage(wiki)).toBe('# after duplicate\n')
+    store = storeAt(directory)
+    expect(store.getPageState('docs', pageA)?.last_applied_rev_id).not.toBe(equal.revision.revisionId)
     store.close()
   })
 
@@ -463,6 +507,256 @@ describe('P4 DAG and replica ACKs', () => {
     expect(poll.skipped).toBeGreaterThan(0)
     context.store.close()
     store.close()
+  })
+
+  it('rejects chat coordination from a sender outside the Context Graph', async () => {
+    const dkg = await startFakeDkg({ participants: { docs: [foreignAuthor, peerId] } })
+    servers.push(dkg)
+    const [inventory] = buildInventoryMessages({
+      contextGraphId: 'docs',
+      workspaceId: 'urn:uuid:66666666-6666-4666-8666-666666666666',
+      generatedAt: stamp(-4000),
+      pages: [{ pageId: pageA, tips: [`sha256:${'e'.repeat(64)}`], revisionCount: 1 }]
+    })
+    dkg.state.messages.push({
+      id: 'msg-stranger',
+      // The network peer is known, but the signing agent is not a graph member.
+      peerId,
+      from: 'did:dkg:agent:0x9999999999999999999999999999999999999999',
+      direction: 'in',
+      ts: 1763720000000,
+      text: JSON.stringify(inventory)
+    })
+    const store = openStore({ dataDir: ':memory:' })
+    try {
+      const poll = await pollChat({
+        store,
+        dkg: new DkgClient({ baseUrl: dkg.url, token: 'dkg-token' }),
+        workspace: { workspaceId, contextGraphId: 'docs' },
+        peers: [peerId]
+      })
+      expect(poll).toMatchObject({ received: 1, handled: 0, gaps: 0, skipped: 1 })
+      expect(store.hasPeerMessage('msg-stranger')).toBe(false)
+      expect(store.getCursor(`chat:${peerId}`)).toBeUndefined()
+    } finally {
+      store.close()
+    }
+  })
+
+  it('holds the chat cursor strictly before a message it could not accept', async () => {
+    const dkg = await startFakeDkg({ participants: { docs: [peerId] } })
+    servers.push(dkg)
+    const ts = 1763720000000
+    const ack = (id: string, contextGraphId: string, at: number) => ({
+      id,
+      peerId,
+      direction: 'in' as const,
+      ts: at,
+      text: JSON.stringify({
+        kind: 'replica-ack',
+        contextGraphId,
+        workspaceId: 'urn:uuid:66666666-6666-4666-8666-666666666666',
+        pageId: pageA,
+        revisionId: `sha256:${'a'.repeat(64)}`,
+        appliedAt: stamp(-4000)
+      })
+    })
+    dkg.state.messages.push(ack('msg-misdirected', 'other-graph', ts))
+    dkg.state.messages.push(ack('msg-later', 'docs', ts + 1))
+    const store = openStore({ dataDir: ':memory:' })
+    try {
+      const client = new DkgClient({ baseUrl: dkg.url, token: 'dkg-token' })
+      const first = await pollChat({
+        store,
+        dkg: client,
+        workspace: { workspaceId, contextGraphId: 'docs' },
+        peers: [peerId]
+      })
+      // Nothing after the failure may advance the cursor past it.
+      expect(first).toMatchObject({ received: 2, handled: 0, acks: 0 })
+      expect(store.getCursor(`chat:${peerId}`)).toBe(String(ts - 1))
+      expect(store.hasPeerMessage('msg-misdirected')).toBe(false)
+      expect(store.hasPeerMessage('msg-later')).toBe(false)
+
+      dkg.state.messages.splice(0, 1)
+      const second = await pollChat({
+        store,
+        dkg: client,
+        workspace: { workspaceId, contextGraphId: 'docs' },
+        peers: [peerId]
+      })
+      expect(second.acks).toBe(1)
+      expect(store.getCursor(`chat:${peerId}`)).toBe(String(ts + 1))
+    } finally {
+      store.close()
+    }
+  })
+
+  it('performs zero chat writes in a dry run', async () => {
+    const directory = temporaryDirectory()
+    const wiki = await startFakeWikijs({ siteId, pages: [fakePage('# base\n')] })
+    const dkg = await startFakeDkg({ participants: { docs: [foreignAuthor, peerId] } })
+    servers.push(wiki, dkg)
+    const seeded = storeAt(directory)
+    expect(
+      queueReplicaAck(seeded, {
+        workspaceId,
+        contextGraphId: 'docs',
+        pageId: pageA,
+        revisionId: `sha256:${'a'.repeat(64)}`,
+        appliedAt: stamp(-4000)
+      })
+    ).toBe(true)
+    seeded.close()
+
+    const result = await cli([
+      'sync',
+      '--dry-run',
+      '--config',
+      writeConfig(directory, wiki.url, dkg.url),
+      '--json'
+    ])
+    expect(result.code).toBe(0)
+    expect(dkg.requests.filter((request) => request.path === '/api/chat')).toHaveLength(0)
+    const after = storeAt(directory)
+    expect(
+      after.db.prepare("SELECT state FROM outbox WHERE kind = 'ack'").get()
+    ).toMatchObject({ state: 'pending' })
+    after.close()
+  })
+
+  it('retains a fast-forward-shaped save while the page is divergent', async () => {
+    const directory = temporaryDirectory()
+    const wiki = await startFakeWikijs({ siteId, pages: [fakePage('# base\n')] })
+    const dkg = await startFakeDkg({ participants: { docs: [foreignAuthor, peerId] } })
+    servers.push(wiki, dkg)
+    const base = seedRevision(dkg, {
+      pageId: pageA,
+      content: '# base\n',
+      path: '/docs/onboarding',
+      operation: 'create',
+      createdAt: stamp(-5000)
+    })
+    seedRevision(dkg, {
+      pageId: pageA,
+      content: '# unaware save\n',
+      path: '/docs/onboarding',
+      parentRevisionIds: [base.revision.revisionId],
+      createdAt: stamp(-4000)
+    })
+    seedLocalPage(directory, base)
+    const seeded = storeAt(directory)
+    const state = seeded.getPageState('docs', pageA)!
+    seeded.upsertPageState({ ...state, state: 'divergent', last_error: 'DIVERGENT' })
+    seeded.close()
+
+    const result = await cli([
+      'sync',
+      '--direction',
+      'inbound',
+      '--config',
+      writeConfig(directory, wiki.url, dkg.url),
+      '--json'
+    ])
+    expect(result.code).toBe(0)
+    expect(inboundReport(result.out).items.some((item) => item.code === 'DIVERGENT')).toBe(true)
+    expect(writes(wiki)).toBe(0)
+    expect(await readWikiPage(wiki)).toBe('# base\n')
+    const store = storeAt(directory)
+    expect(store.getPageState('docs', pageA)?.state).toBe('divergent')
+    store.close()
+  })
+
+  it('resolves a divergence locally: wiki, page_state, outbox and capture resume', async () => {
+    const directory = temporaryDirectory()
+    const wiki = await startFakeWikijs({ siteId, pages: [fakePage('# base\n')] })
+    const dkg = await startFakeDkg()
+    servers.push(wiki, dkg)
+    const base = seedRevision(dkg, {
+      pageId: pageA,
+      content: '# base\n',
+      path: '/docs/onboarding',
+      operation: 'create',
+      createdAt: stamp(-5000)
+    })
+    const left = seedRevision(dkg, {
+      pageId: pageA,
+      content: '# left\n',
+      path: '/docs/onboarding',
+      parentRevisionIds: [base.revision.revisionId],
+      createdAt: stamp(-4000)
+    })
+    const right = seedRevision(dkg, {
+      pageId: pageA,
+      content: '# right\n',
+      path: '/docs/onboarding',
+      parentRevisionIds: [base.revision.revisionId],
+      createdAt: stamp(-3000)
+    })
+    const store = storeAt(directory)
+    store.appendRevision(localRevisionRow(base.revision, base.chunks))
+    store.appendRevision(localRevisionRow(left.revision, left.chunks))
+    store.appendRevision(localRevisionRow(right.revision, right.chunks, 'proposed'))
+    store.upsertPageState({
+      context_graph_id: 'docs',
+      global_page_id: pageA,
+      wiki_site_id: siteId,
+      wiki_page_id: wikiPageA,
+      path: '/docs/onboarding',
+      locale: 'en',
+      is_private_flag: 0,
+      accepted_head_ids_json: JSON.stringify([left.revision.revisionId]),
+      last_applied_rev_id: left.revision.revisionId,
+      last_exported_rev_id: left.revision.revisionId,
+      wiki_version_id: null,
+      state: 'divergent',
+      last_error: 'DIVERGENT',
+      updated_at: stamp(-3000)
+    })
+
+    const resolution = await buildAndEnqueueMergeRevision({
+      store,
+      wiki: new WikiJsClient({ baseUrl: wiki.url, siteId, token }),
+      workspace: { workspaceId, contextGraphId: 'docs', wikijs: { siteId } },
+      pageId: pageA,
+      content: '# resolved\n',
+      path: '/docs/onboarding',
+      locale: 'en',
+      title: 'Onboarding',
+      authorIdentity: 'did:dkg:agent:0xbridge',
+      nodeIdentity: '12D3KooWBridge',
+      chunkBudgetBytes: 48 * 1024,
+      render: (markdown) => `<p>${markdown.trim()}</p>`,
+      now: () => new Date(stamp(-1000))
+    })
+    expect(resolution.ok).toBe(true)
+    if (!resolution.ok) throw new Error('merge did not resolve')
+    const mergeId = resolution.revision.revisionId
+
+    expect(await readWikiPage(wiki)).toBe('# resolved\n')
+    const state = store.getPageState('docs', pageA)
+    expect(state).toMatchObject({ state: 'synced', last_applied_rev_id: mergeId })
+    expect(JSON.parse(state!.accepted_head_ids_json)).toEqual([mergeId])
+    expect(store.getRevision(left.revision.revisionId)?.acceptance).toBe('accepted')
+    expect(store.getRevision(right.revision.revisionId)?.acceptance).toBe('superseded')
+    expect(store.getRevision(mergeId)?.acceptance).toBe('accepted')
+    const outbox = store.db
+      .prepare("SELECT payload_json FROM outbox WHERE kind = 'revision'")
+      .all() as Array<{ payload_json: string }>
+    expect(
+      outbox.some(
+        (row) =>
+          (JSON.parse(row.payload_json) as { envelope: { revisionId: string } }).envelope
+            .revisionId === mergeId
+      )
+    ).toBe(true)
+    store.close()
+
+    // Capture resumes cleanly: the local write is an echo, not a new revision.
+    const captured = await capturePage(captureContext(directory, dkg, wiki.url), wikiPageA, {
+      mode: 'enqueue'
+    })
+    expect(captured).toMatchObject({ status: 'skipped', reason: 'ECHO_SUPPRESSED' })
   })
 })
 

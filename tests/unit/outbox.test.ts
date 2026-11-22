@@ -11,7 +11,7 @@ import {
 } from '../../src/adapters/dkg/quads.js'
 import { chunkRevision, REVISION_SCHEMA_VERSION, createRevisionEnvelope } from '../../src/domain/revisions/envelope.js'
 import type { RevisionEnvelope } from '../../src/domain/revisions/envelope.js'
-import { openStore, type Store } from '../../src/storage/store.js'
+import { openStore, type RevisionRow, type Store } from '../../src/storage/store.js'
 import {
   drainOutbox,
   enqueueRevisionExport,
@@ -19,6 +19,7 @@ import {
   repairHeads,
   type OutboxWorkerOptions
 } from '../../src/sync/outbox.js'
+import { flushChat, queueRecoveryRequest, queueReplicaAck } from '../../src/sync/chat.js'
 import { startFakeDkg, type FakeDkgServer } from '../helpers/fake-dkg.js'
 
 const workspaceId = 'urn:uuid:33333333-3333-4333-8333-333333333333'
@@ -259,9 +260,9 @@ describe('outbox worker', () => {
     const limits: number[] = []
     const spying: Store = {
       ...store,
-      claimOutboxBatch(limit, now) {
+      claimOutboxBatchForKinds(kinds, limit, now) {
         limits.push(limit)
-        return store.claimOutboxBatch(limit, now)
+        return store.claimOutboxBatchForKinds(kinds, limit, now)
       }
     }
 
@@ -444,4 +445,102 @@ describe('outbox worker', () => {
     }
     expect(store.getRevision(payload.envelope.revisionId)?.ka_name).toBe(parts[0]!.name)
   })
+
+  it('leaves ack and recovery rows to the chat flush', async () => {
+    const revisionId = `sha256:${'a'.repeat(64)}`
+    queueReplicaAck(store, {
+      workspaceId,
+      contextGraphId: 'docs',
+      pageId,
+      revisionId,
+      appliedAt: '2026-11-21T10:00:30.000Z'
+    })
+    queueRecoveryRequest(store, {
+      workspaceId,
+      contextGraphId: 'docs',
+      want: new Map([[pageId, new Set([`sha256:${'b'.repeat(64)}`])]]),
+      now: '2026-11-21T10:00:30.000Z'
+    })
+    enqueue()
+
+    const report = await drainOutbox(worker())
+    expect(report.exported).toBe(1)
+    // The outbox drain never speaks chat: those rows are not its payload shape.
+    expect(dkg.state.chat).toHaveLength(0)
+    const chatRows = (): unknown =>
+      store.db
+        .prepare(
+          `SELECT kind, state, attempts FROM outbox WHERE kind IN ('ack', 'recovery') ORDER BY kind`
+        )
+        .all()
+    expect(chatRows()).toEqual([
+      { kind: 'ack', state: 'pending', attempts: 0 },
+      { kind: 'recovery', state: 'pending', attempts: 0 }
+    ])
+
+    const flush = await flushChat({
+      store,
+      dkg: new DkgClient({ baseUrl: dkg.url, token: 'dkg-token' }),
+      workspace: { workspaceId, contextGraphId: 'docs' },
+      peers: ['peer-1']
+    })
+    expect(flush).toMatchObject({ sent: 2, failed: 0 })
+    expect(chatRows()).toEqual([
+      { kind: 'ack', state: 'done', attempts: 1 },
+      { kind: 'recovery', state: 'done', attempts: 1 }
+    ])
+    expect(
+      dkg.state.chat.map((sent) => (JSON.parse(sent.text) as { kind: string }).kind).sort()
+    ).toEqual(['recovery-request', 'replica-ack'])
+  })
+
+  it('repairs heads with divergent proposed tips but not missing-parent gaps', async () => {
+    enqueue()
+    await drainOutbox(worker())
+    const accepted = store.getPageState('docs', pageId)?.last_exported_rev_id
+    expect(accepted).toBeDefined()
+    const proposed = revisionRow(`sha256:${'c'.repeat(64)}`, [accepted!], 'proposed')
+    const gap = revisionRow(`sha256:${'d'.repeat(64)}`, [`sha256:${'f'.repeat(64)}`], 'proposed')
+    store.appendRevision(proposed)
+    store.appendRevision(gap)
+
+    store.setCursor(headCursorKey('docs', pageId), '')
+    expect(repairHeads(worker())).toBe(1)
+
+    const row = store.db
+      .prepare("SELECT payload_json FROM outbox WHERE kind = 'head' AND state = 'pending'")
+      .get() as { payload_json: string }
+    const payload = JSON.parse(row.payload_json) as {
+      acceptedHead: string[]
+      proposedTip: string[]
+    }
+    expect(payload.acceptedHead).toEqual([accepted])
+    expect(payload.proposedTip).toEqual([proposed.revision_id])
+  })
 })
+
+function revisionRow(
+  revisionId: string,
+  parentRevisionIds: string[],
+  acceptance: RevisionRow['acceptance']
+): RevisionRow {
+  return {
+    revision_id: revisionId,
+    global_page_id: pageId,
+    parents_json: JSON.stringify(parentRevisionIds),
+    author_identity: 'did:dkg:agent:0xabc',
+    origin_workspace_id: workspaceId,
+    schema_version: 1,
+    path: '/docs/guide',
+    locale: 'en',
+    title: 'Guide',
+    deleted: 0,
+    content_hash: `hash-${revisionId}`,
+    body: Buffer.from('# branch\n', 'utf8'),
+    chunk_hashes_json: '[]',
+    ka_name: null,
+    acceptance,
+    received_at: '2026-11-21T10:00:40.000Z',
+    applied_at: null
+  }
+}

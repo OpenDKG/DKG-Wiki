@@ -49,7 +49,15 @@ export interface FakeDkgState {
   shareCalls: number
   chat: Array<{ to: string; text: string }>
   /** Inbound `/api/messages` rows a test wants `pollChat` to read. */
-  messages: Array<{ id: string; peerId: string; direction: 'in' | 'out'; ts: number; text: string }>
+  messages: Array<{
+    id: string
+    peerId: string
+    /** Sender agent identity; defaults to `peerId` when the node does not distinguish. */
+    from?: string
+    direction: 'in' | 'out'
+    ts: number
+    text: string
+  }>
   agents: Array<Record<string, unknown>>
   /** SSE frames waiting for a subscriber (or already flushed to one). */
   sseEvents: Array<{ event: string; data: unknown }>
@@ -238,11 +246,17 @@ export async function startFakeDkg(options: FakeDkgOptions = {}): Promise<FakeDk
       let rows = state.messages.filter(
         (message) =>
           (direction === null || message.direction === direction) &&
-          (peer === null || message.peerId === peer) &&
+          (peer === null || message.peerId === peer || (message.from ?? message.peerId) === peer) &&
           (!Number.isFinite(since) || message.ts >= since)
       )
       rows = [...rows].sort((left, right) => left.ts - right.ts)
-      send(response, 200, { messages: rows.slice(0, Number.isFinite(limit) ? limit : 100) })
+      // The real node names the sender; `peerId` alone is the network peer, not a member.
+      send(response, 200, {
+        messages: rows.slice(0, Number.isFinite(limit) ? limit : 100).map((message) => ({
+          ...message,
+          from: message.from ?? message.peerId
+        }))
+      })
       return
     }
     if (url.pathname === '/api/agents') {

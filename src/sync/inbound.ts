@@ -4,7 +4,7 @@ import { URN_UUID_PATTERN, isForbiddenWikiJsScope } from '../config/index.js'
 import type { DkgClient, DkgQuad } from '../adapters/dkg/client.js'
 import { mergeRevisionKas, parseQuadPayload, parseRevisionQuads, type ParsedRevisionKa, type ReassembledRevision } from '../adapters/dkg/quads.js'
 import { WikiJsClient, WikiJsError, type WikiPage } from '../adapters/wikijs/client.js'
-import { classifyIncomingRevision, type RevisionRef } from '../domain/revisions/dag.js'
+import { classifyIncomingRevision, activeTipIds, contentEqualAliases, type RevisionRef } from '../domain/revisions/dag.js'
 import {
   computeContentHash,
   computeRevisionId,
@@ -15,8 +15,9 @@ import {
 import { matchPagePath, normalizePath, type WorkspacePolicy } from '../domain/workspaces/policy.js'
 import type { PageStateRow, RevisionRow, Store } from '../storage/store.js'
 import { globalLockKey, pathLockKey, wikiLockKey, withOrderedLocks } from './locks.js'
-import { clearEcho, recordEcho } from './echo.js'
+import { clearEcho, readEcho, recordEcho } from './echo.js'
 import { enqueueHeadForPage } from './outbox.js'
+import { markProposedSuperseded } from './merge.js'
 import { queueRecoveryRequest, queueReplicaAck } from './chat.js'
 import {
   advanceInboundCursor,
@@ -822,7 +823,7 @@ async function applyLocked(
 
   const rows = context.store.listRevisionsByPage(envelope.pageId)
   const knownIds = new Set(rows.map((row) => row.revision_id))
-  const tips = activeTips(context, state, rows, envelope.revisionId)
+  const tips = activeTips(state, rows, envelope.revisionId)
   const classification = classifyIncomingRevision(
     {
       revisionId: envelope.revisionId,
@@ -830,7 +831,20 @@ async function applyLocked(
       contentHash: envelope.contentHash
     },
     tips,
-    knownIds
+    knownIds,
+    {
+      divergent: state?.state === 'divergent',
+      // An accepted content-equal duplicate is an alias of the tip it duplicates.
+      tipAliases: contentEqualAliases(
+        rows.map((row) => ({
+          revisionId: row.revision_id,
+          parentRevisionIds: JSON.parse(row.parents_json) as string[],
+          contentHash: row.content_hash,
+          acceptance: row.acceptance
+        })),
+        tips
+      )
+    }
   )
 
   if (classification.kind === 'missing-parent') {
@@ -860,7 +874,14 @@ async function applyLocked(
   }
   if (classification.kind === 'content-equal') {
     context.store.markAccepted(envelope.revisionId, nowIso(context))
-    if (state?.wiki_page_id) clearEcho(context.store, siteId, state.wiki_page_id)
+    // Nothing was written, so an echo naming the applied tip still describes the page.
+    const appliedId = state?.last_applied_rev_id ?? undefined
+    if (state?.wiki_page_id) {
+      const echo = readEcho(context.store, siteId, state.wiki_page_id)
+      if (appliedId === undefined || echo?.revisionId !== appliedId) {
+        clearEcho(context.store, siteId, state.wiki_page_id)
+      }
+    }
     const stillDivergent = tips.length > 1 && state?.state === 'divergent'
     markState(
       context,
@@ -873,11 +894,10 @@ async function applyLocked(
           : 'synced',
       stillDivergent ? 'DIVERGENT' : null,
       {
-        last_applied_rev_id: state?.last_applied_rev_id ?? classification.revisionId,
+        // The duplicate is accepted, but the tip it duplicates stays the applied head.
+        last_applied_rev_id: appliedId ?? classification.revisionId,
         accepted_head_ids_json:
-          tips.length > 1
-            ? (state?.accepted_head_ids_json ?? JSON.stringify([classification.revisionId]))
-            : JSON.stringify([classification.revisionId])
+          state?.accepted_head_ids_json ?? JSON.stringify([classification.revisionId])
       }
     )
     queueHeadUpdate(context, envelope.pageId)
@@ -894,7 +914,7 @@ async function applyLocked(
   }
 
   if (envelope.operation === 'delete') {
-    return done(await applyTombstone(context, verified, state))
+    return done(await applyTombstone(context, verified, state, isMerge))
   }
 
   try {
@@ -925,7 +945,8 @@ async function applyLocked(
 async function applyTombstone(
   context: InboundContext,
   verified: VerifiedRevision,
-  state: PageStateRow | undefined
+  state: PageStateRow | undefined,
+  isMerge = false
 ): Promise<InboundItem> {
   const { envelope } = verified
   const base = {
@@ -946,6 +967,8 @@ async function applyTombstone(
   }
 
   context.store.markAccepted(envelope.revisionId, nowIso(context))
+  // A tombstone merge resolves the branches it cites, exactly like a content merge.
+  if (isMerge) markProposedSuperseded(context.store, envelope.parentRevisionIds)
   // `null` forces a later restore through `POST /pages` instead of a PATCH to a dead id.
   if (wikiPageId) clearEcho(context.store, context.workspace.wikijs.siteId, wikiPageId)
   upsertState(context, envelope, state, {
@@ -986,15 +1009,7 @@ async function finishApply(
   context.store.markAccepted(envelope.revisionId, nowIso(context))
   const timestamp = nowIso(context)
   // A merge resolves the branches it cites: only `proposed -> superseded` is legal.
-  if (isMerge) {
-    for (const parentId of envelope.parentRevisionIds) {
-      if (parentId === envelope.revisionId) continue
-      const parent = context.store.getRevision(parentId)
-      if (parent?.acceptance === 'proposed') {
-        context.store.setAcceptance(parentId, 'superseded')
-      }
-    }
-  }
+  if (isMerge) markProposedSuperseded(context.store, envelope.parentRevisionIds)
   upsertState(context, envelope, state, {
     wiki_page_id: readBack.page.id,
     state: 'synced',
@@ -1063,21 +1078,14 @@ function handleApplyError(
  * retained therefore counts as divergent, not fast-forward.
  */
 function activeTips(
-  context: InboundContext,
   state: PageStateRow | undefined,
   rows: readonly RevisionRow[],
   incomingRevisionId: string
 ): RevisionRef[] {
   const byId = new Map(rows.map((row) => [row.revision_id, row]))
-  const ids = new Set<string>(
+  const head =
     state === undefined ? [] : (JSON.parse(state.accepted_head_ids_json) as string[])
-  )
-  const cited = new Set(rows.flatMap((row) => JSON.parse(row.parents_json) as string[]))
-  for (const row of rows) {
-    if (row.acceptance === 'proposed' && !cited.has(row.revision_id)) {
-      ids.add(row.revision_id)
-    }
-  }
+  const ids = new Set(activeTipIds(rows, head))
   ids.delete(incomingRevisionId)
   return [...ids]
     .sort()

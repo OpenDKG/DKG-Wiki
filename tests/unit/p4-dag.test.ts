@@ -3,6 +3,7 @@ import { openStore, type Store } from '../../src/storage/store.js'
 import {
   DagError,
   classifyIncomingRevision,
+  contentEqualAliases,
   mergeParentIds,
   sortedRevisionIds,
   type RevisionRef
@@ -178,6 +179,72 @@ describe('P4 DAG decisions', () => {
       .get(merge.outboxId) as { kind: string } | undefined
     expect(outboxRow?.kind).toBe('revision')
     store.close()
+  })
+
+  it('excludes a retained revision whose parent is missing from the active tips', () => {
+    const store = openStore({ dataDir: ':memory:' })
+    const base = revision('# base\n')
+    const gap = revision('# orphan\n', [`sha256:${'f'.repeat(64)}`])
+    const branch = revision('# branch\n', [base.revisionId])
+    pageState(store, [base.revisionId])
+    store.appendRevision(row(gap, 'proposed'))
+    store.appendRevision(row(branch, 'proposed'))
+
+    // A gap row is an unverified hole to recover, not a diverged branch.
+    expect(collectActiveTips(store, 'docs', pageId)).toEqual(
+      [base.revisionId, branch.revisionId].sort()
+    )
+    store.close()
+  })
+
+  it('keeps a divergent page out of fast-forward until a merge resolves it', () => {
+    const tip = rev('1', [])
+    const child = rev('2', [tip.revisionId], 'child')
+    expect(
+      classifyIncomingRevision(child, [tip], new Set([tip.revisionId]), { divergent: true })
+    ).toEqual({ kind: 'divergent' })
+    expect(
+      classifyIncomingRevision(child, [tip], new Set([tip.revisionId]))
+    ).toEqual({ kind: 'fast-forward' })
+    const merge = rev('3', [tip.revisionId], 'merged')
+    expect(
+      classifyIncomingRevision(merge, [tip], new Set([tip.revisionId]), { divergent: true })
+    ).toEqual({ kind: 'divergent' })
+
+    // A second unmerged tip makes the same revision a merge, as it always did.
+    const branch = rev('4', [tip.revisionId], 'branch')
+    expect(
+      classifyIncomingRevision(
+        rev('5', [tip.revisionId, branch.revisionId], 'merged'),
+        [tip, branch],
+        new Set([tip.revisionId, branch.revisionId]),
+        { divergent: true }
+      )
+    ).toEqual({ kind: 'merge' })
+  })
+
+  it('treats a child of a content-equal accepted sibling as citing the tip', () => {
+    const tip = rev('1', [])
+    const sibling = rev('2', [tip.revisionId], 'same')
+    const duplicate = rev('3', [tip.revisionId], 'same')
+    const child = rev('4', [duplicate.revisionId], 'child')
+    const aliases = contentEqualAliases(
+      [
+        { ...tip, acceptance: 'accepted' },
+        { ...sibling, acceptance: 'accepted' },
+        { ...duplicate, acceptance: 'accepted' }
+      ],
+      [sibling]
+    )
+    expect(aliases.get(duplicate.revisionId)).toBe(sibling.revisionId)
+    expect(
+      classifyIncomingRevision(
+        child,
+        [sibling],
+        new Set([tip.revisionId, sibling.revisionId, duplicate.revisionId]),
+        { tipAliases: aliases }
+      )
+    ).toEqual({ kind: 'fast-forward' })
   })
 
   it('caps parallel page operations while serialising the same page', async () => {

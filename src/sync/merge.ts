@@ -1,15 +1,17 @@
-import { chunkRevision, createRevisionEnvelope, REVISION_SCHEMA_VERSION, type RevisionEnvelope } from '../domain/revisions/envelope.js'
-import { mergeParentIds, sortedRevisionIds } from '../domain/revisions/dag.js'
+import { chunkRevision, createRevisionEnvelope, computeContentHash, REVISION_SCHEMA_VERSION, type RevisionEnvelope } from '../domain/revisions/envelope.js'
+import { activeTipIds, mergeParentIds } from '../domain/revisions/dag.js'
 import type { Chunk } from '../canonical/chunker.js'
 import { pageKeyFor, revisionKaName, revisionShort } from '../adapters/dkg/quads.js'
 import { WikiJsClient, WikiJsError } from '../adapters/wikijs/client.js'
-import type { RevisionRow, Store } from '../storage/store.js'
+import type { PageStateRow, RevisionRow, Store } from '../storage/store.js'
 import { enqueueRevisionExport } from './outbox.js'
 import { recordEcho } from './echo.js'
+import { globalLockKey, pathLockKey, wikiLockKey, withOrderedLocks } from './locks.js'
 
 /**
  * Tips that must be cited by a resolution: this workspace's acceptance set plus
- * every unmerged `proposed` leaf (SYNC_PROTOCOL §5, DATA_MODEL §4).
+ * every unmerged `proposed` leaf (SYNC_PROTOCOL §5, DATA_MODEL §4). A retained
+ * revision with a missing parent is a gap, not a tip.
  */
 export function collectActiveTips(
   store: Store,
@@ -17,15 +19,20 @@ export function collectActiveTips(
   pageId: string
 ): string[] {
   const state = store.getPageState(contextGraphId, pageId)
-  const rows = store.listRevisionsByPage(pageId)
-  const ids = new Set<string>(
+  const head =
     state === undefined ? [] : (JSON.parse(state.accepted_head_ids_json) as string[])
-  )
-  const cited = new Set(rows.flatMap((row) => JSON.parse(row.parents_json) as string[]))
-  for (const row of rows) {
-    if (row.acceptance === 'proposed' && !cited.has(row.revision_id)) ids.add(row.revision_id)
+  return activeTipIds(store.listRevisionsByPage(pageId), head)
+}
+
+/** `proposed -> superseded` is the only transition a resolved branch may take. */
+export function markProposedSuperseded(store: Store, revisionIds: readonly string[]): number {
+  let superseded = 0
+  for (const revisionId of revisionIds) {
+    if (store.getRevision(revisionId)?.acceptance !== 'proposed') continue
+    store.setAcceptance(revisionId, 'superseded')
+    superseded += 1
   }
-  return sortedRevisionIds(ids)
+  return superseded
 }
 
 /** Deterministic order `(parentRevisionIds, revisionId)`, never wall-clock. */
@@ -139,59 +146,144 @@ export interface BranchResolutionOptions {
   now?: () => Date
 }
 
+export interface MergeResolutionOptions {
+  store: Store
+  wiki: WikiJsClient
+  workspace: { workspaceId: string; contextGraphId: string; wikijs: { siteId: string } }
+  pageId: string
+  content: string
+  path: string
+  locale: string
+  title: string
+  authorIdentity: string
+  nodeIdentity: string
+  chunkBudgetBytes: number
+  render: (markdown: string) => string
+  now?: () => Date
+}
+
+type LockedResolution =
+  | { kind: 'done'; result: BranchResolution }
+  | { kind: 'expand'; missing: string[] }
+
 /**
- * Explicit "accept this branch" resolution: write the chosen branch's text and
- * queue one merge revision citing every tip. Never triggered by a page save.
+ * Locally resolve a divergence: write the resolved text, queue one merge
+ * revision citing every tip, and leave `page_state` synced so outbound capture
+ * resumes. Never triggered by an ordinary page save.
  */
-export async function acceptBranchResolution(
-  options: BranchResolutionOptions
+export async function buildAndEnqueueMergeRevision(
+  options: MergeResolutionOptions
 ): Promise<BranchResolution> {
+  const { store } = options
+  const state = store.getPageState(options.workspace.contextGraphId, options.pageId)
+  const held = [
+    globalLockKey(options.workspace.contextGraphId, options.pageId),
+    pathLockKey(options.workspace.wikijs.siteId, options.locale, options.path),
+    ...(state?.wiki_page_id
+      ? [wikiLockKey(options.workspace.wikijs.siteId, state.wiki_page_id)]
+      : [])
+  ]
+  // Re-read under the locks: a concurrent first apply may reveal a wiki page.
+  for (let attempt = 0; attempt < 4; attempt += 1) {
+    const outcome = await withOrderedLocks(held, () =>
+      buildMergeLocked(options, new Set(held))
+    )
+    if (outcome.kind === 'done') return outcome.result
+    held.push(...outcome.missing)
+  }
+  return { ok: false, code: 'APPLY_FAILED' }
+}
+
+async function buildMergeLocked(
+  options: MergeResolutionOptions,
+  held: ReadonlySet<string>
+): Promise<LockedResolution> {
   const { store, workspace } = options
-  const branch = store.getRevision(options.branchRevisionId)
-  if (!branch || branch.deleted === 1) return { ok: false, code: 'BRANCH_MISSING' }
-  const tips = collectActiveTips(store, workspace.contextGraphId, branch.global_page_id)
-  const content = branch.body === null ? '' : branch.body.toString('utf8')
+  const state = store.getPageState(workspace.contextGraphId, options.pageId)
+  if (!state) return { kind: 'done', result: { ok: false, code: 'BRANCH_MISSING' } }
+  const missing = [
+    globalLockKey(workspace.contextGraphId, options.pageId),
+    pathLockKey(workspace.wikijs.siteId, options.locale, options.path),
+    ...(state.wiki_page_id ? [wikiLockKey(workspace.wikijs.siteId, state.wiki_page_id)] : [])
+  ].filter((key) => !held.has(key))
+  if (missing.length > 0) return { kind: 'expand', missing }
+
   const timestamp = (options.now?.() ?? new Date()).toISOString()
-  const revision = buildMergeRevision({
+  const input: MergeRevisionInput = {
     workspaceId: workspace.workspaceId,
     contextGraphId: workspace.contextGraphId,
-    pageId: branch.global_page_id,
-    content,
-    path: branch.path,
-    locale: branch.locale,
-    title: branch.title,
+    pageId: options.pageId,
+    content: options.content,
+    path: options.path,
+    locale: options.locale,
+    title: options.title,
     authorIdentity: options.authorIdentity,
     originNodeIdentity: options.nodeIdentity,
     createdAt: timestamp,
-    tipIds: tips
-  })
+    tipIds: collectActiveTips(store, workspace.contextGraphId, options.pageId)
+  }
+  const revision = buildMergeRevision(input)
 
-  const state = store.getPageState(workspace.contextGraphId, branch.global_page_id)
-  let wikiPageId = state?.wiki_page_id ?? null
+  let wikiPageId = state.wiki_page_id
   try {
     if (wikiPageId) {
       await options.wiki.updatePage(wikiPageId, {
-        content,
-        title: branch.title,
-        render: options.render(content)
+        content: options.content,
+        title: options.title,
+        render: options.render(options.content)
       })
     } else {
+      // `null` after a tombstone, or a page never written here: restore via create.
       const created = await options.wiki.createPage({
-        path: branch.path,
-        locale: branch.locale,
-        title: branch.title,
-        content,
+        path: options.path,
+        locale: options.locale,
+        title: options.title,
+        content: options.content,
         editor: 'markdown',
         publishState: 'published',
-        render: options.render(content)
+        render: options.render(options.content)
       })
       wikiPageId = created.page?.id ?? null
     }
   } catch (error) {
-    return { ok: false, code: classifyApplyError(error) }
+    return { kind: 'done', result: { ok: false, code: classifyApplyError(error) } }
   }
-  if (wikiPageId === null) return { ok: false, code: 'APPLY_FAILED' }
+  if (wikiPageId === null || !(await readBackMatches(options.wiki, wikiPageId, revision))) {
+    return { kind: 'done', result: { ok: false, code: 'APPLY_FAILED' } }
+  }
 
+  const queued = enqueueMergeRevision(store, {
+    input,
+    chunkBudgetBytes: options.chunkBudgetBytes,
+    ...(options.now === undefined ? {} : { now: timestamp })
+  })
+  persistResolvedMerge(
+    store,
+    workspace.contextGraphId,
+    workspace.wikijs.siteId,
+    state,
+    wikiPageId,
+    queued,
+    timestamp
+  )
+  recordEcho(store, workspace.wikijs.siteId, wikiPageId, {
+    contentHash: revision.contentHash,
+    revisionId: revision.revisionId
+  })
+  return { kind: 'done', result: { ok: true, revision } }
+}
+
+/** The merge row is durable before the state points at it, so capture can resume. */
+function persistResolvedMerge(
+  store: Store,
+  contextGraphId: string,
+  siteId: string,
+  state: PageStateRow,
+  wikiPageId: string,
+  queued: EnqueuedMerge,
+  timestamp: string
+): void {
+  const { revision, chunks } = queued
   store.appendRevision({
     revision_id: revision.revisionId,
     global_page_id: revision.pageId,
@@ -204,53 +296,72 @@ export async function acceptBranchResolution(
     title: revision.title,
     deleted: 0,
     content_hash: revision.contentHash,
-    body: Buffer.from(content, 'utf8'),
-    chunk_hashes_json: JSON.stringify(
-      chunkRevision(revision, options.chunkBudgetBytes).map((chunk) => chunk.sha256)
-    ),
+    body: Buffer.from(revision.content, 'utf8'),
+    chunk_hashes_json: JSON.stringify(chunks.map((chunk) => chunk.sha256)),
     ka_name: null,
     acceptance: 'accepted',
     received_at: timestamp,
     applied_at: timestamp
   })
+  markProposedSuperseded(store, revision.parentRevisionIds)
   store.upsertPageState({
-    context_graph_id: workspace.contextGraphId,
+    context_graph_id: contextGraphId,
     global_page_id: revision.pageId,
-    wiki_site_id: workspace.wikijs.siteId,
+    wiki_site_id: siteId,
     wiki_page_id: wikiPageId,
     path: revision.path,
     locale: revision.locale,
-    is_private_flag: state?.is_private_flag ?? 0,
+    is_private_flag: state.is_private_flag,
     accepted_head_ids_json: JSON.stringify([revision.revisionId]),
     last_applied_rev_id: revision.revisionId,
-    last_exported_rev_id: state?.last_exported_rev_id ?? null,
+    last_exported_rev_id: state.last_exported_rev_id,
     wiki_version_id: null,
     state: 'synced',
     last_error: null,
     updated_at: timestamp
   })
-  recordEcho(store, workspace.wikijs.siteId, wikiPageId, {
-    contentHash: revision.contentHash,
-    revisionId: revision.revisionId
-  })
-  enqueueMergeRevision(store, {
-    input: {
-      workspaceId: workspace.workspaceId,
-      contextGraphId: workspace.contextGraphId,
-      pageId: revision.pageId,
-      content,
-      path: revision.path,
-      locale: revision.locale,
-      title: revision.title,
-      authorIdentity: revision.authorIdentity,
-      originNodeIdentity: revision.originNodeIdentity,
-      createdAt: timestamp,
-      tipIds: tips
-    },
+}
+
+async function readBackMatches(
+  wiki: WikiJsClient,
+  wikiPageId: string,
+  revision: RevisionEnvelope
+): Promise<boolean> {
+  for (let attempt = 0; attempt < 2; attempt += 1) {
+    try {
+      const page = await wiki.getPageById(wikiPageId)
+      if (computeContentHash(page.content ?? '') === revision.contentHash) return true
+    } catch {
+      // One retry; a persistent mismatch is reported, never recorded as applied.
+    }
+  }
+  return false
+}
+
+/**
+ * Explicit "accept this branch" resolution: write the chosen branch's text and
+ * queue one merge revision citing every tip. Never triggered by a page save.
+ */
+export async function acceptBranchResolution(
+  options: BranchResolutionOptions
+): Promise<BranchResolution> {
+  const branch = options.store.getRevision(options.branchRevisionId)
+  if (!branch || branch.deleted === 1) return { ok: false, code: 'BRANCH_MISSING' }
+  return buildAndEnqueueMergeRevision({
+    store: options.store,
+    wiki: options.wiki,
+    workspace: options.workspace,
+    pageId: branch.global_page_id,
+    content: branch.body === null ? '' : branch.body.toString('utf8'),
+    path: branch.path,
+    locale: branch.locale,
+    title: branch.title,
+    authorIdentity: options.authorIdentity,
+    nodeIdentity: options.nodeIdentity,
     chunkBudgetBytes: options.chunkBudgetBytes,
-    ...(options.now === undefined ? {} : { now: timestamp })
+    render: options.render,
+    ...(options.now === undefined ? {} : { now: options.now })
   })
-  return { ok: true, revision }
 }
 
 function classifyApplyError(

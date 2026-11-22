@@ -163,7 +163,10 @@ const chatSendSchema = z
 const chatMessageSchema = z
   .object({
     id: z.string().min(1),
-    peerId: z.string().min(1),
+    /** Sender identity: `from`/`peer` on the node's inbox rows, `peerId` on 10.0.27. */
+    peerId: z.string().min(1).optional(),
+    from: z.string().min(1).optional(),
+    peer: z.string().min(1).optional(),
     direction: z.string().optional(),
     ts: z.number().nonnegative(),
     text: z.string()
@@ -178,6 +181,11 @@ const agentsSchema = z.object({ agents: z.array(recordSchema) }).passthrough()
 export type DkgChatMessage = z.infer<typeof chatMessageSchema>
 export type DkgChatSendResult = z.infer<typeof chatSendSchema>
 export type DkgAgentEntry = Record<string, unknown>
+
+/** The agent identity that sent an inbox row, across node versions. */
+export function chatSender(message: DkgChatMessage): string | undefined {
+  return message.from ?? message.peer ?? message.peerId
+}
 
 /** `SMALL_BODY_BYTES` on 10.0.27; a larger request answers 413. */
 export const DKG_CHAT_BODY_LIMIT_BYTES = 256 * 1024

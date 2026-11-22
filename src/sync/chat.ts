@@ -2,6 +2,7 @@ import { z } from 'zod'
 import { canonicalJson } from '../canonical/jcs.js'
 import { sha256Hex } from '../canonical/chunker.js'
 import type { DkgClient } from '../adapters/dkg/client.js'
+import { chatSender } from '../adapters/dkg/client.js'
 import type { WorkspaceConfig } from '../config/index.js'
 import type { Store } from '../storage/store.js'
 import { collectActiveTips } from './merge.js'
@@ -417,15 +418,9 @@ function normalizePeer(value: string): string {
   return lower.startsWith('did:dkg:agent:') ? lower.slice('did:dkg:agent:'.length) : lower
 }
 
-/** A peer must be a member of the Context Graph, or an explicitly configured peer. */
-function isAllowedSender(
-  peerId: string,
-  members: ReadonlySet<string>,
-  peers: readonly string[]
-): boolean {
-  const normalized = normalizePeer(peerId)
-  if (members.has(normalized)) return true
-  return peers.some((peer) => normalizePeer(peer) === normalized)
+/** A chat sender must be an active Context Graph member; a stranger is not trusted. */
+function isAllowedSender(sender: string, members: ReadonlySet<string>): boolean {
+  return members.has(normalizePeer(sender))
 }
 
 export interface ChatPollOptions {
@@ -450,7 +445,6 @@ export async function pollChat(options: ChatPollOptions): Promise<ChatPollReport
     gaps: 0,
     failed: 0
   }
-  const peers = options.peers ?? []
   let members: Set<string>
   try {
     const participants = await options.dkg.listParticipants(options.workspace.contextGraphId)
@@ -477,15 +471,29 @@ export async function pollChat(options: ChatPollOptions): Promise<ChatPollReport
 
   const want = new Map<string, Set<string>>()
   const cursorAt = new Map<string, number>()
+  const held = new Set<string>()
   let newest = 0
+  let heldBefore: number | undefined
+  // A failed message holds its sender's cursor strictly before it, so it is re-read.
+  const hold = (sender: string, ts: number): void => {
+    held.add(sender)
+    const before = Math.max(0, ts - 1)
+    cursorAt.set(sender, before)
+    heldBefore = heldBefore === undefined ? before : Math.min(heldBefore, before)
+  }
+
   for (const message of body.messages) {
     report.received += 1
-    const peerId = message.peerId
-    if (!isAllowedSender(peerId, members, peers)) {
+    const sender = chatSender(message)
+    if (sender === undefined || !isAllowedSender(sender, members)) {
       report.skipped += 1
       continue
     }
-    const cursorKey = `chat:${peerId}`
+    if (held.has(sender)) {
+      report.skipped += 1
+      continue
+    }
+    const cursorKey = `chat:${sender}`
     const sinceCursor = Number.parseInt(options.store.getCursor(cursorKey) ?? '0', 10)
     if (Number.isFinite(sinceCursor) && message.ts <= sinceCursor && sinceCursor > 0) {
       report.skipped += 1
@@ -501,10 +509,19 @@ export async function pollChat(options: ChatPollOptions): Promise<ChatPollReport
       report.skipped += 1
       continue
     }
+    const applicable =
+      parsed.contextGraphId === options.workspace.contextGraphId &&
+      (parsed.kind !== 'workspace-inventory' || verifyInventoryDigest(parsed))
+    if (!applicable) {
+      // Recorded only after validation, so a rejected message is re-read next poll.
+      report.skipped += 1
+      hold(sender, message.ts)
+      continue
+    }
     const kind = parsed.kind
     options.store.recordPeerMessage({
       message_id: message.id,
-      peer_id: peerId,
+      peer_id: sender,
       kind,
       received_at: new Date(message.ts).toISOString(),
       payload_json: message.text,
@@ -512,44 +529,27 @@ export async function pollChat(options: ChatPollOptions): Promise<ChatPollReport
     })
 
     if (parsed.kind === 'replica-ack') {
-      if (parsed.contextGraphId === options.workspace.contextGraphId) {
-        options.store.upsertPeerAck({
-          peer_id: peerId,
-          workspace_id: parsed.workspaceId,
-          global_page_id: parsed.pageId,
-          revision_id: parsed.revisionId,
-          acked_at: parsed.appliedAt
-        })
-        report.acks += 1
-        report.handled += 1
-      } else {
-        report.skipped += 1
-      }
+      options.store.upsertPeerAck({
+        peer_id: sender,
+        workspace_id: parsed.workspaceId,
+        global_page_id: parsed.pageId,
+        revision_id: parsed.revisionId,
+        acked_at: parsed.appliedAt
+      })
+      report.acks += 1
     } else if (parsed.kind === 'workspace-inventory') {
-      if (
-        parsed.contextGraphId === options.workspace.contextGraphId &&
-        verifyInventoryDigest(parsed)
-      ) {
-        for (const page of parsed.pages) {
-          for (const tip of page.tips) {
-            if (options.store.getRevision(tip) !== undefined) continue
-            const pageWant = want.get(page.pageId) ?? new Set<string>()
-            pageWant.add(tip)
-            want.set(page.pageId, pageWant)
-          }
+      for (const page of parsed.pages) {
+        for (const tip of page.tips) {
+          if (options.store.getRevision(tip) !== undefined) continue
+          const pageWant = want.get(page.pageId) ?? new Set<string>()
+          pageWant.add(tip)
+          want.set(page.pageId, pageWant)
         }
-        report.handled += 1
-      } else {
-        report.skipped += 1
       }
-    } else if (parsed.kind === 'recovery-request') {
-      // P5 serves the request from durable `revisions`; P4 records it.
-      report.handled += 1
-    } else {
-      report.handled += 1
     }
+    report.handled += 1
     options.store.markPeerMessageHandled(message.id)
-    cursorAt.set(peerId, Math.max(cursorAt.get(peerId) ?? 0, message.ts))
+    cursorAt.set(sender, Math.max(cursorAt.get(sender) ?? 0, message.ts))
     newest = Math.max(newest, message.ts)
   }
 
@@ -564,9 +564,14 @@ export async function pollChat(options: ChatPollOptions): Promise<ChatPollReport
     report.gaps += want.size
   }
   // Advance only after the message has been recorded and its effect applied.
-  for (const [peerId, ts] of cursorAt) {
-    options.store.setCursor(`chat:${peerId}`, String(ts))
+  for (const [sender, ts] of cursorAt) {
+    options.store.setCursor(`chat:${sender}`, String(ts))
   }
-  if (newest > 0) options.store.setCursor('chat:since', String(newest))
+  if (newest > 0) {
+    options.store.setCursor(
+      'chat:since',
+      String(heldBefore === undefined ? newest : Math.min(newest, heldBefore))
+    )
+  }
   return report
 }

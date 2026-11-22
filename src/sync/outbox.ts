@@ -20,10 +20,14 @@ import {
   type RevisionPart
 } from '../adapters/dkg/quads.js'
 import type { RevisionEnvelope } from '../domain/revisions/envelope.js'
+import { activeTipIds } from '../domain/revisions/dag.js'
 import type { OutboxRow, PageStateRow, RevisionRow, Store } from '../storage/store.js'
 import type { RevisionAvailableMessage } from './chat.js'
 
 export type RevisionOutboxKind = 'revision' | 'tombstone'
+
+/** `ack` and `recovery` rows belong to `chat.ts`; the outbox drain must never claim them. */
+const DRAIN_KINDS = ['revision', 'tombstone', 'head'] as const
 
 export interface RevisionOutboxPayload {
   kind: RevisionOutboxKind
@@ -286,11 +290,7 @@ export function enqueueHeadForPage(
   if (acceptedHead.length === 0 && state?.last_exported_rev_id) {
     acceptedHead.push(state.last_exported_rev_id)
   }
-  const proposedTip = store
-    .listRevisionsByPage(args.pageId)
-    .filter((revision) => revision.acceptance === 'proposed')
-    .map((revision) => revision.revision_id)
-    .sort()
+  const proposedTip = activeTipIds(store.listRevisionsByPage(args.pageId), [])
   return enqueueHeadUpdate(store, {
     workspaceId: args.workspaceId,
     contextGraphId: args.contextGraphId,
@@ -342,7 +342,7 @@ export async function drainOutbox(options: OutboxWorkerOptions): Promise<DrainRe
   await pollRecovery(options, report)
 
   for (let iteration = 0; iteration < maxIterations; iteration += 1) {
-    const rows = options.store.claimOutboxBatch(concurrency, nowIso(options))
+    const rows = options.store.claimOutboxBatchForKinds(DRAIN_KINDS, concurrency, nowIso(options))
     if (rows.length === 0) break
     const groups = new Map<string, OutboxRow[]>()
     for (const row of rows) {
@@ -755,11 +755,7 @@ async function completeRevision(
     pageId: payload.pageId,
     kaName: headKaName(pageKeyFor(payload.pageId), workspaceShortFor(payload.workspaceId)),
     acceptedHead: [revision.revisionId],
-    proposedTip: store
-      .listRevisionsByPage(payload.pageId)
-      .filter((row) => row.acceptance === 'proposed')
-      .map((row) => row.revision_id)
-      .sort(),
+    proposedTip: activeTipIds(store.listRevisionsByPage(payload.pageId), []),
     updatedAt: timestamp,
     generation
   })
@@ -958,14 +954,12 @@ export function repairHeads(options: OutboxWorkerOptions): number {
   for (const state of store.listPageStates()) {
     if (state.context_graph_id !== options.workspace.contextGraphId) continue
     const revisions = store.listRevisionsByPage(state.global_page_id)
-    const accepted = revisions.filter((revision) => revision.acceptance === 'accepted')
-    const proposed = revisions.filter((revision) => revision.acceptance === 'proposed')
-    if (accepted.length === 0) continue
-
-    const acceptedHead = [
-      state.last_exported_rev_id ?? accepted[accepted.length - 1]!.revision_id
-    ]
-    const proposedTip = proposed.map((revision) => revision.revision_id)
+    const acceptedHead =
+      state.accepted_head_ids_json === '[]' && state.last_exported_rev_id
+        ? [state.last_exported_rev_id]
+        : [...(JSON.parse(state.accepted_head_ids_json) as string[])].sort()
+    const proposedTip = activeTipIds(revisions, [])
+    if (acceptedHead.length === 0 && proposedTip.length === 0) continue
     const kaName = headKaName(pageKeyFor(state.global_page_id), workspaceShort)
     const previous = readHeadState(store, state.context_graph_id, state.global_page_id)
     if (

@@ -29,6 +29,59 @@ function sameParentSet(left: readonly string[], right: readonly string[]): boole
   return right.every((id) => set.has(id))
 }
 
+export interface PlacedRevision extends RevisionRef {
+  acceptance: string
+}
+
+/**
+ * A revision whose parent is not local has unverified history. It is a gap to
+ * recover, never a diverged branch, so it must not become an active tip.
+ */
+export function activeTipIds(
+  rows: readonly { revision_id: string; parents_json: string; acceptance: string }[],
+  acceptedHeadIds: readonly string[]
+): string[] {
+  const known = new Set([...rows.map((row) => row.revision_id), ...acceptedHeadIds])
+  const cited = new Set(rows.flatMap((row) => JSON.parse(row.parents_json) as string[]))
+  const ids = new Set(acceptedHeadIds)
+  for (const row of rows) {
+    if (row.acceptance !== 'proposed' || cited.has(row.revision_id)) continue
+    const parents = JSON.parse(row.parents_json) as string[]
+    if (parents.some((parentId) => !known.has(parentId))) continue
+    ids.add(row.revision_id)
+  }
+  return sortedRevisionIds(ids)
+}
+
+/**
+ * An accepted duplicate of a tip (same parents, same content) is not a branch:
+ * citing it is equivalent to citing the tip it duplicates.
+ */
+export function contentEqualAliases(
+  revisions: readonly PlacedRevision[],
+  tips: readonly RevisionRef[]
+): Map<string, string> {
+  const aliases = new Map<string, string>()
+  const tipIds = new Set(tips.map((tip) => tip.revisionId))
+  for (const row of revisions) {
+    if (row.acceptance !== 'accepted' || tipIds.has(row.revisionId)) continue
+    const tip = tips.find(
+      (candidate) =>
+        candidate.contentHash === row.contentHash &&
+        sameParentSet(candidate.parentRevisionIds, row.parentRevisionIds)
+    )
+    if (tip) aliases.set(row.revisionId, tip.revisionId)
+  }
+  return aliases
+}
+
+export interface ClassifyOptions {
+  /** A `divergent` page is resolved only by a merge citing every tip. */
+  divergent?: boolean
+  /** revisionId -> tip it duplicates; citing the duplicate cites the tip. */
+  tipAliases?: ReadonlyMap<string, string>
+}
+
 /**
  * Inbound decision table from DATA_MODEL §4. A gap dominates every other
  * answer: an unverified parent means the history cannot be applied yet.
@@ -36,15 +89,19 @@ function sameParentSet(left: readonly string[], right: readonly string[]): boole
 export function classifyIncomingRevision(
   incoming: RevisionRef,
   acceptedTips: readonly RevisionRef[],
-  knownRevisionIds: ReadonlySet<string>
+  knownRevisionIds: ReadonlySet<string>,
+  options: ClassifyOptions = {}
 ): IncomingClassification {
   const missingParentIds = incoming.parentRevisionIds.filter(
     (parentId) => !knownRevisionIds.has(parentId)
   )
   if (missingParentIds.length > 0) return { kind: 'missing-parent', missingParentIds }
 
+  const parents = incoming.parentRevisionIds.map(
+    (parentId) => options.tipAliases?.get(parentId) ?? parentId
+  )
   const tipIds = acceptedTips.map((tip) => tip.revisionId)
-  const citesEveryTip = tipIds.every((tipId) => incoming.parentRevisionIds.includes(tipId))
+  const citesEveryTip = tipIds.every((tipId) => parents.includes(tipId))
 
   if (acceptedTips.length === 0) {
     return incoming.parentRevisionIds.length === 0
@@ -55,14 +112,16 @@ export function classifyIncomingRevision(
   if (citesEveryTip) {
     // Citing more parents than the tip set is a merge even when one tip exists:
     // that is how a retained `proposed` branch is resolved.
-    if (incoming.parentRevisionIds.length > acceptedTips.length) return { kind: 'merge' }
-    return acceptedTips.length === 1 ? { kind: 'fast-forward' } : { kind: 'merge' }
+    if (parents.length > acceptedTips.length || acceptedTips.length > 1) return { kind: 'merge' }
+    // An unaware peer citing only the accepted tip would silently overwrite a branch.
+    if (options.divergent === true) return { kind: 'divergent' }
+    return { kind: 'fast-forward' }
   }
 
   const equal = acceptedTips.find(
     (tip) =>
       tip.contentHash === incoming.contentHash &&
-      sameParentSet(tip.parentRevisionIds, incoming.parentRevisionIds)
+      sameParentSet(tip.parentRevisionIds, parents)
   )
   if (equal) return { kind: 'content-equal', revisionId: equal.revisionId }
 
