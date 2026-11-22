@@ -46,6 +46,19 @@ function allowedPage(context: NotesContext, pageId: string) {
   const decision = matchPagePath(state.path, context.policies)
   if (!decision.allowed) return undefined
   if (decision.workspace.contextGraphId !== context.workspace.contextGraphId) return undefined
+  const heads = context.store.currentAcceptedRevisions(
+    pageId,
+    parseAcceptedHeadIds(state.accepted_head_ids_json)
+  )
+  for (const head of heads) {
+    const headDecision = matchPagePath(head.path, context.policies)
+    if (
+      !headDecision.allowed ||
+      headDecision.workspace.contextGraphId !== context.workspace.contextGraphId
+    ) {
+      return undefined
+    }
+  }
   return state
 }
 

@@ -9,9 +9,6 @@ import { wikiLockKey, withOrderedLocks } from './locks.js'
 /** Same-page proposals are spaced out so a scan loop cannot flood Wiki.js. */
 export const PROPOSAL_COOLDOWN_MS = 60_000
 
-/** A crashed writer's durable claim is reclaimable after this window. */
-export const PROPOSAL_CLAIM_TTL_MS = 120_000
-
 export type ProposalCode =
   | 'PROPOSAL_PLANNED'
   | 'PROPOSAL_SUBMITTED'
@@ -81,13 +78,17 @@ export interface SecureSuggestionInput {
 }
 
 export type SecureSuggestionResult =
-  | { ok: true; submissionId: string; reconciled: boolean; contentHash: string }
+  | { ok: true; submissionId: string; contentHash: string }
   | { ok: false; code: ProposalCode; detail?: string }
 
 /**
  * One serialized check + preflight + PUT + persist for a Wiki.js target. The
  * in-process ordered lock covers both callers in this process; the SQLite claim
  * covers a second bridge process. No SQLite transaction is held across the await.
+ *
+ * The claim never expires automatically. Once a PUT may have reached Wiki.js, the
+ * reservation is retained until an operator reconciles it, because the upstream API
+ * has no fencing token that would make a second write safe.
  */
 export async function submitSuggestionSafely(
   input: SecureSuggestionInput
@@ -111,11 +112,11 @@ export async function submitSuggestionSafely(
       wikiPageId: input.wikiPageId,
       contextGraphId: input.contextGraphId,
       owner,
-      now: now.toISOString(),
-      staleBefore: new Date(now.getTime() - PROPOSAL_CLAIM_TTL_MS).toISOString()
+      now: now.toISOString()
     })
     if (!claimed) return { ok: false, code: 'DUPLICATE_SUBMISSION' }
 
+    let release = true
     try {
       // Re-read after taking the claim: another process may have finished between
       // the first check and this reservation.
@@ -126,7 +127,7 @@ export async function submitSuggestionSafely(
 
       let own
       try {
-        own = await input.wiki.getOwnSuggestion(input.wikiPageId, { withContent: true })
+        own = await input.wiki.getOwnSuggestion(input.wikiPageId)
       } catch (error) {
         if (error instanceof WikiJsError && error.status === 404) {
           return { ok: false, code: 'UNMATCHED_PROPOSAL' }
@@ -140,21 +141,10 @@ export async function submitSuggestionSafely(
         return { ok: false, code: 'PROPOSAL_FAILED' }
       }
 
+      // An upstream suggestion with no durable local intent is not ours to adopt:
+      // attributing this rationale, base or principal to it would be a false record.
       if (own.submission) {
-        // A lost response may have left an upstream suggestion with no local row.
-        if (own.content === input.content) {
-          if (!input.persist(own.submission.id, contentHash)) {
-            return { ok: false, code: 'DUPLICATE_SUBMISSION' }
-          }
-          return {
-            ok: true,
-            submissionId: own.submission.id,
-            reconciled: true,
-            contentHash
-          }
-        }
-        // Never overwrite the caller's existing suggestion with different text.
-        return { ok: false, code: 'DUPLICATE_SUBMISSION' }
+        return { ok: false, code: 'DUPLICATE_SUBMISSION', detail: 'target already occupied' }
       }
       if (!own.canSubmit) {
         return { ok: false, code: 'TOKEN_SCOPE', detail: 'suggestion not permitted for target' }
@@ -172,19 +162,20 @@ export async function submitSuggestionSafely(
         if (error instanceof WikiJsError && error.status === 403) {
           return { ok: false, code: 'TOKEN_SCOPE' }
         }
-        return { ok: false, code: 'PROPOSAL_FAILED' }
+        // Timeout, network error or 5xx: a write may have happened. Keep the claim.
+        release = false
+        return { ok: false, code: 'PROPOSAL_FAILED', detail: 'write outcome uncertain' }
       }
+      // The PUT may have reached Wiki.js. Keep the reservation unless the local
+      // submission and audit row are committed durably.
+      release = false
       if (!input.persist(submission.submission.id, contentHash)) {
-        return { ok: false, code: 'DUPLICATE_SUBMISSION' }
+        return { ok: false, code: 'DUPLICATE_SUBMISSION', detail: 'local commit failed' }
       }
-      return {
-        ok: true,
-        submissionId: submission.submission.id,
-        reconciled: false,
-        contentHash
-      }
+      release = true
+      return { ok: true, submissionId: submission.submission.id, contentHash }
     } finally {
-      input.store.releaseProposalTarget(input.wikiPageId, owner)
+      if (release) input.store.releaseProposalTarget(input.wikiPageId, owner)
     }
   })
 }
@@ -343,21 +334,23 @@ async function submitSuggestion(
         created_at: timestamp,
         updated_at: timestamp
       }
-      if (!context.store.recordProposalSubmission(row)) return false
-      context.store.writeAudit({
-        ts: timestamp,
-        principal: 'bridge',
-        action: 'propose_edit',
-        context_graph_id: contextGraphId,
-        global_page_id: envelope.pageId,
-        revision_id: envelope.revisionId,
-        submission_id: submissionId,
-        ka_name: revision.kaName === '' ? null : revision.kaName,
-        idempotency_key: null,
-        outcome: 'submitted',
-        error_code: null
+      return context.store.transaction(() => {
+        if (!context.store.recordProposalSubmission(row)) return false
+        context.store.writeAudit({
+          ts: timestamp,
+          principal: 'bridge',
+          action: 'propose_edit',
+          context_graph_id: contextGraphId,
+          global_page_id: envelope.pageId,
+          revision_id: envelope.revisionId,
+          submission_id: submissionId,
+          ka_name: revision.kaName === '' ? null : revision.kaName,
+          idempotency_key: null,
+          outcome: 'submitted',
+          error_code: null
+        })
+        return true
       })
-      return true
     }
   })
   if (!result.ok) {

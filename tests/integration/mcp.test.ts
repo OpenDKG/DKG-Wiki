@@ -271,7 +271,7 @@ describe('bridge MCP HTTP transport', () => {
     )
   })
 
-  it('traces propose -> human approve -> webhook capture -> approved status and resulting revision', async () => {
+  it('records an approval hint as a claim, not a verified approval or resulting revision', async () => {
     const data = directory()
     const wiki = await startFakeWikijs({
       siteId,
@@ -385,14 +385,21 @@ describe('bridge MCP HTTP transport', () => {
 
     const approved = await call(client, 'wiki_get_pending_proposals', { pageId })
     const row = (approved.proposals as Array<Record<string, unknown>>)[0]!
-    expect(row.status).toBe('approved')
-    const resultingRevisionId = row.resultingRevisionId as string
-    expect(resultingRevisionId).toMatch(/^sha256:/)
+    expect(row).toMatchObject({
+      status: 'approval-claimed',
+      approvalVerified: false,
+      resultingRevisionId: null
+    })
 
+    const proposalRow = store.findProposalBySubmissionId(submissionId)!
     const captured = store
       .listRevisionsByPage(pageId)
-      .filter((revision) => revision.acceptance === 'accepted')
-    expect(captured.some((revision) => revision.revision_id === resultingRevisionId)).toBe(true)
+      .filter(
+        (revision) =>
+          revision.acceptance === 'accepted' &&
+          revision.revision_id !== proposalRow.revision_id
+      )
+    expect(captured.length).toBeGreaterThan(0)
     expect(
       store.db
         .prepare(
@@ -400,7 +407,11 @@ describe('bridge MCP HTTP transport', () => {
            WHERE action = 'proposal_approve' AND submission_id = ?`
         )
         .get(submissionId)
-    ).toMatchObject({ submission_id: submissionId, revision_id: resultingRevisionId })
+    ).toMatchObject({
+      submission_id: submissionId,
+      revision_id: proposalRow.revision_id,
+      outcome: 'approval-claimed'
+    })
 
     // The bridge only wrote a suggestion; approval capture read the page, never PATCHed it.
     expect(
@@ -411,7 +422,7 @@ describe('bridge MCP HTTP transport', () => {
       )
     ).toHaveLength(0)
 
-    // Rejections are recorded without a capture.
+    // Rejections are recorded as claims and never trigger a capture.
     // The cooldown is wall-clock; age the prior submission so the retry is allowed.
     store.db
       .prepare('UPDATE proposal_submission SET created_at = ?')
@@ -420,7 +431,7 @@ describe('bridge MCP HTTP transport', () => {
       pageId,
       markdown: '# v3 rejected\n',
       rationale: 'Reject trace test',
-      baseRevisionId: resultingRevisionId
+      baseRevisionId: captured.at(-1)!.revision_id
     })
     const secondId = second.submissionId as string
     wiki.rejectSuggestion(secondId)

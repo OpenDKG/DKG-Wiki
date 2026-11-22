@@ -212,6 +212,7 @@ async function capturePageObject(
         move.fromContextGraphId,
         move.toContextGraphId
       )
+      restrictKnownMapping(context, existing, move.code)
       return {
         status: 'skipped',
         reason: move.code,
@@ -234,15 +235,18 @@ async function capturePageObject(
   )
   if (!decision.allowed) {
     const owner = matchWorkspace(page.path, policies)
+    restrictKnownMapping(context, existing, decision.reason)
     if (owner?.workspaceId === workspace.workspaceId || existing) {
       return { status: 'skipped', reason: decision.reason, path: page.path }
     }
     return { status: 'skipped', reason: decision.reason }
   }
   if (decision.workspace.workspaceId !== workspace.workspaceId) {
+    restrictKnownMapping(context, existing, 'OUTSIDE_NAMESPACE')
     return { status: 'skipped', reason: 'OUTSIDE_NAMESPACE', path: page.path }
   }
   if (page.content === undefined) {
+    restrictKnownMapping(context, existing, 'PRIVATE_PAGE')
     return { status: 'skipped', reason: 'PRIVATE_PAGE', path: page.path }
   }
 
@@ -348,7 +352,11 @@ async function capturePageObject(
   if (mode === 'plan') {
     return { status: 'planned', capture }
   }
-  if (!changed) return { status: 'unchanged', capture }
+  if (!changed) {
+    // Restriction is cleared only after the page is observed eligible again.
+    upsertMapping(context, page, path, globalPageId, existing, now)
+    return { status: 'unchanged', capture }
+  }
   if (outboxDepth(store) >= context.config.maxOutboxDepth) {
     return { status: 'skipped', reason: 'OUTBOX_FULL', path }
   }
@@ -534,6 +542,39 @@ function chooseRevShort(store: Store, pageKey: string, revisionId: string): stri
   throw new Error(`revision short id collided to 64 hex characters for ${revisionId}`)
 }
 
+function restrictKnownMapping(
+  context: CaptureContext,
+  existing: PageStateRow | undefined,
+  reason: string
+): void {
+  if (!existing) return
+  const acceptedHeads = (() => {
+    try {
+      const parsed = JSON.parse(existing.accepted_head_ids_json) as unknown
+      return Array.isArray(parsed) ? parsed.length : 0
+    } catch {
+      return 0
+    }
+  })()
+  // No body is exported: keep the global id, heads and last exported revision, but
+  // stop every MCP read/search/note/proposal path from treating the page as public.
+  context.store.upsertPageState({
+    ...existing,
+    // Leave the old path/time metadata in place: a restriction is not a rename and
+    // must not create a new mapping or collide with another page's path.
+    is_private_flag: 1,
+    state: 'restricted',
+    last_error: reason,
+    updated_at: nowIso(context)
+  })
+  if (
+    existing.is_private_flag === 0 &&
+    (existing.last_exported_rev_id !== null || acceptedHeads > 0)
+  ) {
+    writeAudit(context, existing.global_page_id, 'RETENTION_RISK')
+  }
+}
+
 function upsertMapping(
   context: CaptureContext,
   page: WikiPage,
@@ -542,6 +583,7 @@ function upsertMapping(
   existing: PageStateRow | undefined,
   now: string
 ): void {
+  const wasRestricted = existing?.state === 'restricted'
   context.store.upsertPageState({
     context_graph_id: context.workspace.contextGraphId,
     global_page_id: globalPageId,
@@ -554,8 +596,12 @@ function upsertMapping(
     last_applied_rev_id: existing?.last_applied_rev_id ?? null,
     last_exported_rev_id: existing?.last_exported_rev_id ?? null,
     wiki_version_id: null,
-    state: existing?.state ?? 'pending',
-    last_error: existing?.last_error ?? null,
+    state: wasRestricted
+      ? existing?.last_applied_rev_id
+        ? 'synced'
+        : 'pending'
+      : existing?.state ?? 'pending',
+    last_error: wasRestricted ? null : existing?.last_error ?? null,
     updated_at: now
   })
 }

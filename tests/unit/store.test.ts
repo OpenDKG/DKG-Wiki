@@ -568,20 +568,21 @@ describe('sqlite store', () => {
     const input = {
       wikiPageId: '22222222-2222-4222-8222-222222222222',
       contextGraphId: 'docs',
-      now: '2026-11-22T10:00:00.000Z',
-      staleBefore: '2026-11-22T09:58:00.000Z'
+      now: '2026-11-22T10:00:00.000Z'
     }
     expect(first.claimProposalTarget({ ...input, owner: 'owner-a' })).toBe(true)
     expect(second.claimProposalTarget({ ...input, owner: 'owner-b' })).toBe(false)
+    // Clock advancement never fences an upstream write; the claim stays held.
     expect(
       second.claimProposalTarget({
         ...input,
         owner: 'owner-b',
-        now: '2026-11-22T10:05:00.000Z',
-        staleBefore: '2026-11-22T10:03:00.000Z'
+        now: '2026-11-22T11:00:00.000Z'
       })
-    ).toBe(true)
+    ).toBe(false)
     second.releaseProposalTarget(input.wikiPageId, 'owner-b')
+    expect(first.claimProposalTarget({ ...input, owner: 'owner-c' })).toBe(false)
+    first.releaseProposalTarget(input.wikiPageId, 'owner-a')
     expect(first.claimProposalTarget({ ...input, owner: 'owner-c' })).toBe(true)
     first.close()
     second.close()

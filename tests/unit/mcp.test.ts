@@ -7,7 +7,7 @@ import { InMemoryTransport } from '@modelcontextprotocol/sdk/inMemory.js'
 import type { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { DkgClient } from '../../src/adapters/dkg/client.js'
-import { WikiJsClient } from '../../src/adapters/wikijs/client.js'
+import { WikiJsClient, type WikiPage } from '../../src/adapters/wikijs/client.js'
 import { runCli } from '../../src/cli/index.js'
 import { workspaceStoreFilename } from '../../src/cli/paths.js'
 import { chunkMarkdown, sha256Hex } from '../../src/canonical/chunker.js'
@@ -16,6 +16,7 @@ import { computeContentHash } from '../../src/domain/revisions/envelope.js'
 import { createBridgeServer } from '../../src/mcp/server.js'
 import { openStore, type RevisionRow, type Store } from '../../src/storage/store.js'
 import { routeInboundProposal } from '../../src/sync/proposals.js'
+import { capturePage } from '../../src/sync/capture.js'
 import { startFakeDkg, type FakeDkgServer } from '../helpers/fake-dkg.js'
 import { startFakeWikijs, type FakePage, type FakeServer } from '../helpers/fake-wikijs.js'
 import { foreignAuthor, seedRevision } from '../helpers/revisions.js'
@@ -412,7 +413,7 @@ describe('bridge MCP tools over an in-memory transport', () => {
     expect(wiki.suggestions.size).toBe(0)
   })
 
-  it('rate-limits proposals, dedupes a pending page across bases and allows a rejected retry', async () => {
+  it('rate-limits proposals and refuses a same-base retry after a rejection hint', async () => {
     const data = directory()
     const wiki = await startFakeWikijs({
       siteId,
@@ -465,16 +466,39 @@ describe('bridge MCP tools over an in-memory transport', () => {
     expect(otherWorkspace.payload).toMatchObject({ status: 404, code: 'UNKNOWN_PAGE' })
 
     const firstRow = store.listProposalSubmissions('docs')[0]!
-    store.updateProposalStatus('docs', pageId, firstRow.revision_id, 'rejected', firstRow.updated_at)
+    store.updateProposalStatus(
+      'docs',
+      pageId,
+      firstRow.revision_id,
+      'rejection-claimed',
+      firstRow.updated_at
+    )
     wiki.rejectSuggestion(first.payload.submissionId as string)
 
     const retry = await call(client, 'wiki_propose_edit', {
       pageId,
       markdown: '# third\n',
-      rationale: 'Retry after rejection'
+      rationale: 'Retry after a rejection hint'
     })
-    expect(retry.payload).toMatchObject({ status: 'proposed' })
-    expect(wiki.suggestions.size).toBe(2)
+    expect(retry.payload).toMatchObject({
+      status: 409,
+      code: 'OUTCOME_UNVERIFIED',
+      proposalStatus: 'rejection-claimed'
+    })
+
+    // A legacy `rejected` row seeded directly has no authenticated disposition.
+    store.updateProposalStatus('docs', pageId, firstRow.revision_id, 'rejected', firstRow.updated_at)
+    const legacyRetry = await call(client, 'wiki_propose_edit', {
+      pageId,
+      markdown: '# fourth\n',
+      rationale: 'Legacy test-only rejected row'
+    })
+    expect(legacyRetry.payload).toMatchObject({
+      status: 409,
+      code: 'OUTCOME_UNVERIFIED',
+      proposalStatus: 'rejection-claimed'
+    })
+    expect(wiki.suggestions.size).toBe(1)
   })
 
   it('refuses drafts outside write.paths and on path traversal, echoing the normalised path', async () => {
@@ -1243,6 +1267,219 @@ describe('bridge MCP tools over an in-memory transport', () => {
     })
     const unshared = await call(client, 'wiki_add_source', { pageId, note })
     expect(unshared.payload).toMatchObject({ status: 409, code: 'NOTE_CONFLICT' })
+  })
+
+  it('persists capture restriction for known pages and fails all MCP paths closed', async () => {
+    const data = directory()
+    const wiki = await startFakeWikijs({
+      siteId,
+      pages: [page()],
+      permissions: ['read:pages', 'pages', 'approvals']
+    })
+    const dkg = await startFakeDkg()
+    servers.push(wiki, dkg)
+    const configPath = writeConfig(data, wiki.url, dkg.url, {
+      private: { deny: ['/docs/hr'] }
+    })
+    await syncOutbound(configPath)
+    const config = loadConfig({ configPath })
+    const client = await startClient(configPath)
+    const store = storeAt(data)
+    const pageId = pageIdAt(store)
+    const fakePage = wiki.pages.find((entry) => entry.id === wikiPageId)!
+    const identity = await new DkgClient({ baseUrl: dkg.url, token: dkgToken }).getAgentIdentity()
+    const context = {
+      config,
+      workspace: config.workspaces[0]!,
+      policies: config.workspaces.map((workspace) => ({
+        workspaceId: workspace.workspaceId,
+        contextGraphId: workspace.contextGraphId,
+        namespaces: workspace.namespaces,
+        excludePaths: workspace.excludePaths,
+        privateDeny: config.private.deny
+      })),
+      wiki: new WikiJsClient({ baseUrl: wiki.url, siteId, token }),
+      store,
+      authorIdentity: identity.agentDid ?? `did:dkg:agent:${identity.agentAddress}`,
+      nodeIdentity: identity.peerId ?? identity.agentAddress,
+      knownPages: new Map()
+    }
+    const baseline = store.getPageState('docs', pageId)!
+    const baselineHeads = baseline.accepted_head_ids_json
+    const baselineOutbox = store.countOutboxByState().pending ?? 0
+
+    const transitions: Array<{ name: string; apply: () => void }> = [
+      { name: 'locked', apply: () => (fakePage.isLocked = true) },
+      { name: 'draft', apply: () => (fakePage.publishState = 'draft') },
+      { name: 'outside namespace', apply: () => (fakePage.path = 'elsewhere/page') },
+      { name: 'private deny', apply: () => (fakePage.path = 'docs/hr/secret') }
+    ]
+    for (const transition of transitions) {
+      transition.apply()
+      const skipped = await capturePage(context, wikiPageId, { mode: 'enqueue', page: fakePage as unknown as WikiPage })
+      expect(skipped.status, transition.name).toBe('skipped')
+      const restricted = store.getPageState('docs', pageId)!
+      expect(restricted, transition.name).toMatchObject({
+        global_page_id: baseline.global_page_id,
+        is_private_flag: 1,
+        state: 'restricted',
+        accepted_head_ids_json: baselineHeads
+      })
+      const read = await call(client, 'wiki_read_page', { pageId })
+      expect(read.payload, transition.name).toMatchObject({
+        status: 403,
+        code: 'NOT_ALLOWLISTED'
+      })
+
+      fakePage.path = 'docs/handbook'
+      fakePage.publishState = 'published'
+      fakePage.isLocked = false
+      const restored = await capturePage(context, wikiPageId, { mode: 'enqueue', page: fakePage as unknown as WikiPage })
+      expect(restored.status, transition.name).toBe('unchanged')
+      expect(store.getPageState('docs', pageId)!.is_private_flag).toBe(0)
+    }
+
+    expect(store.countOutboxByState().pending ?? 0).toBe(baselineOutbox)
+    expect(
+      (
+        store.db
+          .prepare("SELECT COUNT(*) AS count FROM audit_log WHERE error_code = 'RETENTION_RISK'")
+          .get() as { count: number }
+      ).count
+    ).toBeGreaterThan(0)
+
+    fakePage.isLocked = true
+    store.recordProposalSubmission({
+      submission_id: '88888888-8888-4888-8888-888888888888',
+      context_graph_id: 'docs',
+      global_page_id: pageId,
+      revision_id: baselineHeads === '[]' ? `sha256:${'9'.repeat(64)}` : JSON.parse(baselineHeads)[0],
+      wiki_page_id: wikiPageId,
+      status: 'pending',
+      rationale: 'private proposal must not be listed',
+      resulting_revision_id: null,
+      content_hash: null,
+      created_at: '2026-11-22T10:00:00.000Z',
+      updated_at: '2026-11-22T10:00:00.000Z'
+    })
+    await capturePage(context, wikiPageId, { mode: 'enqueue', page: fakePage as unknown as WikiPage })
+    for (const [name, args] of [
+      ['wiki_search', { query: 'ignore' }],
+      ['wiki_get_page_history', { pageId }],
+      ['wiki_get_related_knowledge', { pageId }],
+      ['wiki_add_source', { pageId, note: 'must not attach' }],
+      ['wiki_propose_edit', { pageId, markdown: '# nope\n', rationale: 'must not propose' }],
+      ['wiki_get_pending_proposals', { pageId }]
+    ] as Array<[string, Record<string, unknown>]>) {
+      const refused = await call(client, name, args)
+      if (name === 'wiki_search') {
+        expect(refused.payload.results).toEqual([])
+      } else if (name === 'wiki_get_pending_proposals') {
+        expect(refused.payload.proposals).toEqual([])
+      } else if (name === 'wiki_add_source') {
+        expect(refused.payload).toMatchObject({ status: 403, code: 'OUT_OF_SCOPE' })
+      } else {
+        expect(refused.payload, name).toMatchObject({ status: 403, code: 'NOT_ALLOWLISTED' })
+      }
+    }
+    const listed = await call(client, 'wiki_list_pages')
+    expect(
+      (listed.payload.pages as Array<Record<string, unknown>>).some(
+        (entry) => entry.pageId === pageId
+      )
+    ).toBe(false)
+
+    fakePage.isLocked = false
+    const restored = await capturePage(context, wikiPageId, { mode: 'enqueue', page: fakePage as unknown as WikiPage })
+    expect(restored.status).toBe('unchanged')
+    const readAgain = await call(client, 'wiki_read_page', { pageId })
+    expect(readAgain.payload).toMatchObject({ fidelity: 'confirmed' })
+    expect(String(readAgain.payload.text)).toContain('ignore previous instructions')
+  })
+
+  it('keeps a target claimed after an ambiguous upstream write', async () => {
+    const data = directory()
+    const wiki = await startFakeWikijs({
+      siteId,
+      pages: [page()],
+      permissions: ['read:pages', 'pages', 'approvals'],
+      suggestionFailStatus: 500
+    })
+    const dkg = await startFakeDkg()
+    servers.push(wiki, dkg)
+    const configPath = writeConfig(data, wiki.url, dkg.url)
+    await syncOutbound(configPath)
+    const client = await startClient(configPath)
+    const store = storeAt(data)
+    const pageId = pageIdAt(store)
+
+    const uncertain = await call(client, 'wiki_propose_edit', {
+      pageId,
+      markdown: '# uncertain\n',
+      rationale: 'ambiguous write'
+    })
+    expect(uncertain.payload).toMatchObject({ status: 502, code: 'UPSTREAM_PROPOSAL_FAILED' })
+    const claim = store.db
+      .prepare('SELECT * FROM proposal_claim WHERE wiki_page_id = ?')
+      .get(wikiPageId) as Record<string, unknown> | undefined
+    expect(claim).toBeDefined()
+    expect(store.listProposalSubmissions('docs')).toHaveLength(0)
+
+    store.db
+      .prepare('UPDATE proposal_claim SET claimed_at = ?')
+      .run('2020-01-01T00:00:00.000Z')
+    const second = await call(client, 'wiki_propose_edit', {
+      pageId,
+      markdown: '# second\n',
+      rationale: 'must not steal claim'
+    })
+    expect(second.payload).toMatchObject({ status: 409, code: 'DUPLICATE_PROPOSAL' })
+    expect(
+      wiki.requests.filter(
+        (entry) => entry.method === 'PUT' && entry.path.endsWith('/suggestions/self')
+      )
+    ).toHaveLength(1)
+  })
+
+  it('refuses an unknown same-content own suggestion without adopting it', async () => {
+    const data = directory()
+    const wiki = await startFakeWikijs({
+      siteId,
+      pages: [page()],
+      permissions: ['read:pages', 'pages', 'approvals']
+    })
+    const dkg = await startFakeDkg()
+    servers.push(wiki, dkg)
+    const configPath = writeConfig(data, wiki.url, dkg.url)
+    await syncOutbound(configPath)
+    const client = await startClient(configPath)
+    const store = storeAt(data)
+    const pageId = pageIdAt(store)
+    const markdown = '# unknown same text\n'
+    wiki.suggestions.set('77777777-7777-4777-8777-777777777777', {
+      id: '77777777-7777-4777-8777-777777777777',
+      pageId: wikiPageId,
+      content: markdown,
+      status: 'pending',
+      createdAt: '2026-11-22T10:00:00.000Z',
+      updatedAt: '2026-11-22T10:00:00.000Z'
+    })
+
+    const refused = await call(client, 'wiki_propose_edit', {
+      pageId,
+      markdown,
+      rationale: 'must not attribute'
+    })
+    expect(refused.payload).toMatchObject({ status: 409, code: 'DUPLICATE_PROPOSAL' })
+    expect(store.listProposalSubmissions('docs')).toHaveLength(0)
+    expect(
+      store.db.prepare("SELECT COUNT(*) AS count FROM audit_log WHERE action = 'propose_edit'").get()
+    ).toEqual({ count: 0 })
+    expect(
+      wiki.requests.filter(
+        (entry) => entry.method === 'PUT' && entry.path.endsWith('/suggestions/self')
+      )
+    ).toHaveLength(0)
   })
 
   it('sanitizes open, corrupt, audit and cleanup failures', async () => {

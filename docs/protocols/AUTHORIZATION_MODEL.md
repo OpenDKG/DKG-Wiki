@@ -109,6 +109,12 @@ recovery:
 - A page outside `namespaces`, or inside `private.deny`, or whose privacy signal is
   unknown, is never exported. This is evaluated on **every** capture, not once at
   enrolment.
+- When a known mapping becomes locked, edit-locked, draft, private, body-less or
+  moves outside policy, capture persists `is_private_flag=1` and `state=restricted`
+  without exporting a body or changing the global id/accepted heads. MCP reads,
+  notes and proposals fail closed until a later eligible capture clears it. A
+  previously exported page also gets a content-free `RETENTION_RISK` audit line;
+  this does not revoke copies already delivered to peers.
 - Moving a page into a namespace mapped to another Context Graph is blocked unless
   the page or prefix is listed in `allowCrossGraphMove`. The event is reported as
   `CROSS_GRAPH_MOVE_BLOCKED` and recorded in `audit_log`; it is never "just a
@@ -168,6 +174,17 @@ Rules:
   proof; use the native Wiki.js MCP create tool under the human account instead.
 - No tool returns the PAT, the DKG API key, SQL, filesystem paths, or a raw upstream
   URL that would let a caller bypass policy.
+- Proposal serialization uses one in-process ordered lock plus a durable SQLite claim
+  per Wiki.js target. The claim has no clock-based takeover. Once a PUT may have
+  reached Wiki.js, the claim remains reserved through crash, timeout or local
+  persistence failure until an operator reconciles upstream state. It is released
+  only when no write happened or the local submission and audit rows committed.
+  There is no fencing token, no automatic retry and no exactly-once promise.
+- Capture persists a restriction on a known mapping when the current page is locked,
+  edit-locked, a draft, private, missing content, moved out of policy or denied. It
+  keeps the global id and accepted heads, exports no body, audits `RETENTION_RISK`
+  when previously exported, and fails MCP reads/notes/proposals closed until a later
+  eligible capture clears the restriction.
 - `wiki_get_sync_status` is content-free and distinguishes `local-shared` from
   `peer-delivered`: an agent must not be told knowledge is available to peers when
   only the local node holds it.
@@ -227,11 +244,18 @@ Properties: the agent cannot approve its own suggestion; the diff is visible in 
 wiki UI; the final write is attributed to the reviewer in Wiki.js; the bridge records
 `submission.id` as `submission_id` in the audit log (never in the public envelope).
 A `submission:approve`/`reject` webhook is an **unverified claim**, not approval
-authority. The row is marked `approval-claimed`/`rejection-claimed`; it becomes
-`approved` and gains `resultingRevisionId` only when a captured revision's content
-hash equals the proposal's stored content hash and its parents include the proposal's
-base. A concurrent unrelated human edit therefore cannot be linked, and an async
-capture that never proves the match stays unverified.
+authority. The row is marked `approval-claimed`/`rejection-claimed`, and
+`approvalVerified` stays `false`; the bridge never promotes matching content, a
+matching base or timing into a verified approval, and never exposes a
+`resultingRevisionId`. An independently authored human edit with the same body and
+base, before or after a forged or replayed hint, is therefore never treated as
+verified approval. A reordered approve/reject pair remains two claims.
+
+A rejection hint is not an authoritative rejection. The same-base retry is
+unsupported and reports `OUTCOME_UNVERIFIED`; the target stays occupied until an
+operator verifies the disposition outside the bridge. The bridge does not adopt an
+unknown upstream suggestion, and does not attribute a local rationale, base or
+principal to it.
 
 Inbound graph content follows the same rule in Mode A: a verified revision that
 should change a page is routed to a suggestion (`proposals.routeInbound`), not
@@ -294,3 +318,6 @@ without storing a body or a token. No bodies, no tokens. Retention default 90 da
     `wiki_get_sync_status`.
 17. **A forbidden administrator PAT is refused at MCP startup and before every MCP
     Wiki.js mutation**, not only by declared config scope validation.
+18. **A proposal webhook is never treated as approval.** The status remains a claim
+    and `approvalVerified=false`; a same-base retry after a rejection hint returns
+    `409 OUTCOME_UNVERIFIED` and an unknown existing suggestion is not adopted.

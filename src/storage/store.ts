@@ -101,7 +101,7 @@ export interface ProposalSubmissionRow {
   status: string
   rationale: string | null
   resulting_revision_id: string | null
-  /** Canonical content hash of the proposed text, for approval correlation. */
+  /** Canonical content hash of the proposed text; not proof of approval. */
   content_hash: string | null
   created_at: string
   updated_at: string
@@ -249,8 +249,6 @@ export interface Store {
   listPeerAcksByRevision(revisionId: string): PeerAckRow[]
   countPeerAcks(): number
   recordProposalSubmission(row: ProposalSubmissionRow): boolean
-  /** Reuse a rejected submission row for the same base, so a human rejection can be retried. */
-  reopenRejectedProposal(row: ProposalSubmissionRow): boolean
   getProposalSubmission(
     contextGraphId: string,
     globalPageId: string,
@@ -264,13 +262,12 @@ export interface Store {
     status: string,
     updatedAt: string
   ): void
-  /** Record that a human approved/rejected a submission and which revision resulted. */
+  /** Record a claimed human outcome; never a verified approval or result. */
   linkProposalCapture(
     contextGraphId: string,
     globalPageId: string,
     revisionId: string,
-    status: string,
-    resultingRevisionId?: string | null
+    status: string
   ): void
   findProposalBySubmissionId(submissionId: string): ProposalSubmissionRow | undefined
   /** Any pending proposal already occupies this Wiki.js target, whatever its base. */
@@ -281,7 +278,6 @@ export interface Store {
     contextGraphId: string
     owner: string
     now: string
-    staleBefore: string
   }): boolean
   releaseProposalTarget(wikiPageId: string, owner: string): void
   /** Cooldown check that uses the `proposal_submission_page` index. */
@@ -836,19 +832,6 @@ export function openStore(options: OpenStoreOptions): Store {
         .run(row)
       return result.changes > 0
     },
-    reopenRejectedProposal(row) {
-      const result = db
-        .prepare(
-          `UPDATE proposal_submission
-           SET submission_id = @submission_id, wiki_page_id = @wiki_page_id, status = @status,
-               rationale = @rationale, resulting_revision_id = @resulting_revision_id,
-               content_hash = @content_hash, created_at = @created_at, updated_at = @updated_at
-           WHERE context_graph_id = @context_graph_id AND global_page_id = @global_page_id
-             AND revision_id = @revision_id AND status = 'rejected'`
-        )
-        .run(row)
-      return result.changes > 0
-    },
     getProposalSubmission(contextGraphId, globalPageId, revisionId) {
       return db
         .prepare(
@@ -881,21 +864,13 @@ export function openStore(options: OpenStoreOptions): Store {
       contextGraphId,
       globalPageId,
       revisionId,
-      status,
-      resultingRevisionId = null
+      status
     ) {
       db.prepare(
         `UPDATE proposal_submission
-         SET status = ?, resulting_revision_id = COALESCE(?, resulting_revision_id), updated_at = ?
+         SET status = ?, resulting_revision_id = NULL, updated_at = ?
          WHERE context_graph_id = ? AND global_page_id = ? AND revision_id = ?`
-      ).run(
-        status,
-        resultingRevisionId,
-        new Date().toISOString(),
-        contextGraphId,
-        globalPageId,
-        revisionId
-      )
+      ).run(status, new Date().toISOString(), contextGraphId, globalPageId, revisionId)
     },
     findProposalBySubmissionId(submissionId) {
       return db
@@ -917,11 +892,7 @@ export function openStore(options: OpenStoreOptions): Store {
         .prepare(
           `INSERT INTO proposal_claim (wiki_page_id, context_graph_id, owner, claimed_at)
            VALUES (@wikiPageId, @contextGraphId, @owner, @now)
-           ON CONFLICT(wiki_page_id) DO UPDATE SET
-             context_graph_id = excluded.context_graph_id,
-             owner = excluded.owner,
-             claimed_at = excluded.claimed_at
-           WHERE proposal_claim.claimed_at <= @staleBefore`
+           ON CONFLICT(wiki_page_id) DO NOTHING`
         )
         .run(input)
       return result.changes > 0

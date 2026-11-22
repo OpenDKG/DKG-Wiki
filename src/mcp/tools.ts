@@ -11,7 +11,7 @@ import {
   normalizePath,
   type WorkspacePolicy
 } from '../domain/workspaces/policy.js'
-import { openStore, type PageStateRow, type ProposalSubmissionRow, type RevisionRow, type Store } from '../storage/store.js'
+import { openStore, type PageStateRow, type RevisionRow, type Store } from '../storage/store.js'
 import { workspaceStoreFilename } from '../cli/paths.js'
 import { queueRecoveryRequest } from '../sync/chat.js'
 import { addSourceNote, getRelatedKnowledge } from '../sync/notes.js'
@@ -227,22 +227,11 @@ function currentHead(handle: BridgeHandle, state: PageStateRow): RevisionRow | u
   return handle.store.currentAcceptedRevisions(state.global_page_id, acceptedHeadIds(state))[0]
 }
 
-/** A capture is this proposal's result only when its text and base both match. */
-function matchingCapture(
-  handle: BridgeHandle,
-  row: ProposalSubmissionRow
-): RevisionRow | undefined {
-  if (row.content_hash === null) return undefined
-  return handle.store.listRevisionsByPage(row.global_page_id).find((revision) => {
-    if (revision.acceptance !== 'accepted') return false
-    if (revision.content_hash !== row.content_hash) return false
-    try {
-      const parents = JSON.parse(revision.parents_json) as unknown
-      return Array.isArray(parents) && parents.includes(row.revision_id)
-    } catch {
-      return false
-    }
-  })
+/** Legacy rows from an earlier build are claims, never verified outcomes. */
+function proposalStatus(status: string): string {
+  if (status === 'approved') return 'approval-claimed'
+  if (status === 'rejected') return 'rejection-claimed'
+  return status
 }
 
 function envelope(kind: string, data: Record<string, unknown>): Record<string, unknown> {
@@ -585,7 +574,7 @@ export function registerBridgeTools(server: McpServer, config: Config): void {
     'wiki_get_page_history',
     {
       description:
-        'Read a page revision chain with acceptance states and linked approved proposals. Read-only; no submission ids and no bodies.',
+        'Read a page revision chain with acceptance states and local proposal claims. Read-only; no submission ids and no bodies.',
       inputSchema: {
         pageId: z.string().min(1)
       }
@@ -611,8 +600,8 @@ export function registerBridgeTools(server: McpServer, config: Config): void {
           .listProposalSubmissions(handle.workspace.contextGraphId)
           .filter((row) => row.global_page_id === pageId)
           .map((row) => ({
-            status: row.status,
-            resultingRevisionId: row.resulting_revision_id,
+            status: proposalStatus(row.status),
+            resultingRevisionId: null,
             createdAt: row.created_at,
             updatedAt: row.updated_at
           }))
@@ -716,8 +705,13 @@ export function registerBridgeTools(server: McpServer, config: Config): void {
             pageId,
             base
           )
-          if (existing && existing.status !== 'rejected') {
-            return refusal(409, 'DUPLICATE_PROPOSAL')
+          if (existing) {
+            const status = proposalStatus(existing.status)
+            return refusal(
+              409,
+              status === 'pending' ? 'DUPLICATE_PROPOSAL' : 'OUTCOME_UNVERIFIED',
+              { proposalStatus: status }
+            )
           }
           try {
             await assertBridgeTokenScope(handle.wiki, { requireWrite: true })
@@ -749,9 +743,23 @@ export function registerBridgeTools(server: McpServer, config: Config): void {
                 created_at: timestamp,
                 updated_at: timestamp
               }
-              return existing
-                ? handle.store.reopenRejectedProposal(record)
-                : handle.store.recordProposalSubmission(record)
+              return handle.store.transaction(() => {
+                if (!handle.store.recordProposalSubmission(record)) return false
+                handle.store.writeAudit({
+                  ts: timestamp,
+                  principal: 'agent',
+                  action: 'propose_edit',
+                  context_graph_id: handle.workspace.contextGraphId,
+                  global_page_id: pageId,
+                  revision_id: base,
+                  submission_id: submissionId,
+                  ka_name: null,
+                  idempotency_key: null,
+                  outcome: 'submitted',
+                  error_code: null
+                })
+                return true
+              })
             }
           })
           if (!result.ok) {
@@ -764,24 +772,10 @@ export function registerBridgeTools(server: McpServer, config: Config): void {
             }
             return refusal(409, 'DUPLICATE_PROPOSAL')
           }
-          handle.store.writeAudit({
-            ts: new Date().toISOString(),
-            principal: 'agent',
-            action: 'propose_edit',
-            context_graph_id: handle.workspace.contextGraphId,
-            global_page_id: pageId,
-            revision_id: base,
-            submission_id: result.submissionId,
-            ka_name: null,
-            idempotency_key: null,
-            outcome: 'submitted',
-            error_code: null
-          })
           return envelope('proposal', {
             status: 'proposed',
             submissionId: result.submissionId,
-            pageId,
-            reconciled: result.reconciled
+            pageId
           })
         })
         if (output === undefined) return fail(404, 'UNKNOWN_PAGE')
@@ -795,7 +789,7 @@ export function registerBridgeTools(server: McpServer, config: Config): void {
     'wiki_get_pending_proposals',
     {
       description:
-        'Read proposal status and any resulting revision. Read-only: this tool never approves or rejects a submission.',
+        'Read local proposal claims. Read-only: this tool never approves or rejects a submission and never verifies a reviewer outcome.',
       inputSchema: {
         pageId: z.string().optional(),
         workspaceId: z.string().optional()
@@ -820,27 +814,9 @@ export function registerBridgeTools(server: McpServer, config: Config): void {
                 row.global_page_id
               )
               if (!state || !allowedState(handle, state)) continue
-              let status = row.status
-              let resultingRevisionId = row.resulting_revision_id
-              if (
-                resultingRevisionId === null &&
-                (row.status === 'approved' || row.status === 'approval-claimed')
-              ) {
-                const captured = matchingCapture(handle, row)
-                if (captured) {
-                  resultingRevisionId = captured.revision_id
-                  status = 'approved'
-                  handle.store.linkProposalCapture(
-                    workspace.contextGraphId,
-                    row.global_page_id,
-                    row.revision_id,
-                    'approved',
-                    captured.revision_id
-                  )
-                }
-              }
+              const status = proposalStatus(row.status)
               let upstream: Record<string, unknown> | undefined
-              if (row.status === 'pending' && row.submission_id !== null) {
+              if (status === 'pending' && row.submission_id !== null) {
                 try {
                   const detail = await handle.wiki.getSubmission(row.submission_id)
                   upstream = {
@@ -855,10 +831,10 @@ export function registerBridgeTools(server: McpServer, config: Config): void {
                 submissionId: row.submission_id,
                 pageId: row.global_page_id,
                 status,
-                approvalVerified: status === 'approved' && resultingRevisionId !== null,
+                approvalVerified: false,
                 createdAt: row.created_at,
                 updatedAt: row.updated_at,
-                resultingRevisionId,
+                resultingRevisionId: null,
                 ...(upstream === undefined ? {} : { upstream })
               })
             }

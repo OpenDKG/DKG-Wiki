@@ -23,9 +23,9 @@ boundaries, and mitigations. Summary of what this project treats as non-negotiab
    unauthenticated apart from a static `Authorization` header; DKG SSE events name a
    graph, not a revision. Both are hints: the page is re-read over authenticated
    REST and every revision is re-verified by `revisionId` and `contentHash`. A
-   submission webhook is a *claim*; approval is never inferred from timing, and a
-   captured revision is linked to a proposal only when the text hash and cited base
-   both match.
+   submission webhook is a *claim*, not approval authority: the bridge records
+   `approval-claimed`/`rejection-claimed` and never labels a submission approved or
+   links a resulting revision from matching content, base or timing.
 3. **Least-privilege tokens.** `pages:read` for reading, `pages` for inbound apply,
    `pages` + `approvals` for proposals and drafts, on a dedicated service account.
    Administrator tokens and `manage:pages` (which can clear edit locks) are refused
@@ -64,3 +64,8 @@ updated in the same change that adds a dependency. CI enforces the first two.
 - The bridge never returns `fidelity: restored` without explicit P5 recovery
   evidence. P5 is not implemented, so a foreign-origin revision verified by hash is
   `confirmed` for integrity and is not claimed to be origin-signed.
+- Proposal webhook outcomes are claims. Without an authenticated authoritative
+  upstream outcome, the bridge does not verify approval, does not expose a
+  `resultingRevisionId`, and does not automatically retry a rejection or adopt an
+  unknown existing suggestion. A reserved proposal target claimed before or during
+  an ambiguous upstream write stays reserved until an operator reconciles it.

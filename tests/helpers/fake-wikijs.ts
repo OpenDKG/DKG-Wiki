@@ -42,6 +42,8 @@ export interface FakeWikiOptions {
   pages: FakePage[]
   /** `GET .../suggestions/self` `canSubmit`; false simulates missing approval rules. */
   approvalRulesEnabled?: boolean
+  /** Status returned by PUT suggestions/self, for ambiguous-write tests. */
+  suggestionFailStatus?: number
   /** Page ids the search lists but a direct read answers 404 for. */
   notFoundOnGet?: string[]
   deleted?: Array<{
@@ -258,6 +260,14 @@ export async function startFakeWikijs(options: FakeWikiOptions): Promise<FakeSer
         return
       }
       if (method === 'PUT') {
+        if (options.suggestionFailStatus !== undefined) {
+          send(response, options.suggestionFailStatus, {
+            statusCode: options.suggestionFailStatus,
+            error: 'simulated suggestion failure',
+            message: 'simulated suggestion failure'
+          })
+          return
+        }
         if (page.isEditLocked === true) {
           send(response, 423, {
             statusCode: 423,

@@ -54,3 +54,32 @@ pnpm test
 pnpm build
 git status --short
 ```
+
+## Review round 2 (CHANGES_REQUESTED on 03a7ed8)
+
+1. Approval authenticity: remove content/base inference of approval. Keep webhook
+   outcomes as claims only (`approval-claimed`/`rejection-claimed`), never
+   `approved`/`approvalVerified=true` without an authenticated authoritative
+   upstream outcome. Do not expose a capture as `resultingRevisionId` proof. Update
+   docs/tests; regression: same body/base human edit before/after a forged or
+   replayed hint is never verified approved.
+2. Producer privacy invalidation: capture policy skips (locked, edit-locked, draft,
+   missing content, private, namespace move, denied path) persist observed
+   non-exportable state for known mappings before returning, with no body export and
+   no accepted-head/global-id clobber. MCP reads/search/history/related/addSource/
+   proposals fail closed while restricted; later eligible capture clears it. Audit
+   `RETENTION_RISK` content-free for previously exported rows.
+3. Proposal claims: remove clock-based stale takeover and blind release after an
+   ambiguous PUT. Reserve indefinitely after uncertain write; operator reconciliation
+   required. Release only when definitely no write happened or local
+   submission+audit commit succeeded. Document no automatic retry/fencing.
+4. Rejection-claimed is not authoritative rejection. Do not promote it or reopen a
+   rejected row from it. Same-base retry remains unsupported/unverified until manual
+   verified disposition; keep target occupied.
+5. Unknown same-content own suggestion: refuse occupied target instead of adopting it
+   and attributing rationale/base/principal.
+
+Acceptance: real SDK/fake upstream + SQLite regressions for all five; existing
+tests updated only where they encoded false guarantees.
+
+Proof commands: same four commands above plus `git status --short`.

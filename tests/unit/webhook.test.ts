@@ -245,7 +245,7 @@ describe('webhook ingest', () => {
     ).toMatchObject({ revision_id: base })
   })
 
-  it('does not link an unrelated concurrent edit to a queued approval', async () => {
+  it('does not turn a same-content same-base human edit into verified approval', async () => {
     const wikiPageId = '22222222-2222-4222-8222-222222222222'
     const globalPageId = 'urn:uuid:77777777-7777-4777-8777-777777777777'
     const submissionId = 'submission-unrelated'
@@ -266,8 +266,8 @@ describe('webhook ingest', () => {
           title: 'Handbook',
           operation: 'update',
           deleted: 0,
-          content_hash: computeContentHash('# unrelated human edit\n'),
-          body: Buffer.from('# unrelated human edit\n', 'utf8'),
+          content_hash: proposedHash,
+          body: Buffer.from('# proposed\n', 'utf8'),
           chunk_hashes_json: '[]',
           ka_name: null,
           acceptance: 'accepted',
