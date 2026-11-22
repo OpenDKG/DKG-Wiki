@@ -67,7 +67,7 @@ mitigations → residual risk → test.
 | T23 | **Private page exported after it becomes private** | Per-capture privacy check; stop on change; report `RETENTION_RISK` | Already-shared revisions may persist on peers (R6) | Policy test + documented limit |
 | T24 | **Hostile peer inventory / ACK spoofing** | Chat is signed upstream; dedupe on `messageId`; ACKs are advisory and never gate a write; inventory entries are cross-checked against revisions | A member can lie about what it has, which only affects recovery routing | P4/P5 tests |
 | T25 | **Rehydration forgery** (peer re-shares altered "history") | Rehydrated revision must recompute to the original `revisionId`/`contentHash`; marked `fidelity: restored` | Authorship is not origin-signed (R5) | P5 rehydration test |
-| T26 | **Body leak through chat fallback** | Disabled by default; only to a graph member; E2E encrypted; 64 KiB fragments; audited | Peer storage/logs outside our control | Config test + grep gate |
+| T26 | **Body leak through the encrypted chat transport** | Bodies only in SWM or E2E-encrypted chat; graph members only; 64 KiB fragments; receiver verifies hashes; audited | Peer storage/logs outside our control | P5 transport test + grep gate |
 | T27 | **Path collision** (two global pages, one local path) | `path_conflict` state, human resolves, never overwrite | Operator error | P3 apply test |
 | T28 | **Unbounded local retention** (disk growth) | Explicit retention policy; pruning only with another replica's ACK and past SWM TTL | Disk exhaustion on a small host | P7 ops check |
 

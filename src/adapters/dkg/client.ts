@@ -7,22 +7,120 @@ export class DkgError extends Error {
   readonly status: number
   readonly code: string
   readonly retryable: boolean
+  /** 503 share recovery metadata (`PROMOTE_RETRYABLE_FAILURE`). */
+  readonly recoveryJobId: string | undefined
+  readonly recoveryStatusUrl: string | undefined
+  readonly partial: boolean | undefined
+  readonly failedPhase: string | undefined
+  /** 400 `OVERSIZED_RDF_LITERAL` metadata. */
+  readonly limitBytes: number | undefined
+  readonly actualBytes: number | undefined
 
   constructor(args: {
     message: string
     status: number
     code: string
     retryable?: boolean
+    recoveryJobId?: string
+    recoveryStatusUrl?: string
+    partial?: boolean
+    failedPhase?: string
+    limitBytes?: number
+    actualBytes?: number
   }) {
     super(args.message)
     this.name = 'DkgError'
     this.status = args.status
     this.code = args.code
     this.retryable = args.retryable ?? false
+    this.recoveryJobId = args.recoveryJobId
+    this.recoveryStatusUrl = args.recoveryStatusUrl
+    this.partial = args.partial
+    this.failedPhase = args.failedPhase
+    this.limitBytes = args.limitBytes
+    this.actualBytes = args.actualBytes
   }
 }
 
 const recordSchema = z.record(z.string(), z.unknown())
+const dkgQuadObjectSchema = z.union([
+  z.string(),
+  z
+    .object({
+      value: z.string(),
+      datatype: z.string().optional(),
+      language: z.string().optional()
+    })
+    .passthrough()
+])
+const dkgQuadSchema = z
+  .object({
+    subject: z.string().min(1),
+    predicate: z.string().min(1),
+    object: dkgQuadObjectSchema
+  })
+  .passthrough()
+
+/** `POST /api/knowledge-assets` and `GET /api/knowledge-assets/:name`. */
+const kaStateSchema = z
+  .object({
+    name: z.string().min(1),
+    contextGraphId: z.string().optional(),
+    state: z.string().min(1),
+    wmDraft: z.string().optional(),
+    timestamps: z.record(z.string(), z.string()).optional(),
+    operationIds: z.array(z.string()).optional(),
+    rootEntities: z.array(z.unknown()).optional(),
+    kcUalRefs: z.array(z.unknown()).optional(),
+    /** Echoed by the fake and by owner-conflict lookups; not required from upstream. */
+    revisionId: z.string().optional()
+  })
+  .passthrough()
+
+const kaLayerSchema = kaStateSchema.extend({
+  layer: z.enum(['wm', 'swm', 'vm']).optional(),
+  quads: z.array(dkgQuadSchema).optional()
+})
+
+/** `POST .../wm/finalize` (fixture `wm-finalize.json`). */
+const finalizeSchema = z
+  .object({
+    assertionUri: z.string().min(1),
+    merkleRoot: z.string().min(1),
+    authorAddress: z.string().min(1),
+    schemeVersion: z.number(),
+    chainId: z.string(),
+    kav10Address: z.string(),
+    eip712Digest: z.string(),
+    kaUal: z.string(),
+    assertionVersion: z.number()
+  })
+  .passthrough()
+
+/** `POST .../swm/share` success: `201 swm-shared` or `207 wm-sealed` on 10.0.27. */
+const shareResultSchema = z
+  .object({
+    state: z.string().optional(),
+    status: z.string().optional(),
+    ok: z.boolean().optional(),
+    contextGraphId: z.string().optional(),
+    kaName: z.string().optional(),
+    jobId: z.string().optional(),
+    localOnly: z.boolean().optional()
+  })
+  .passthrough()
+
+/** `GET .../swm/share-jobs/:jobId`. */
+const shareJobSchema = z
+  .object({
+    jobId: z.string().min(1),
+    state: z.string().min(1),
+    contextGraphId: z.string().optional(),
+    kaName: z.string().optional(),
+    failure: z.unknown().optional(),
+    progress: z.unknown().optional()
+  })
+  .passthrough()
 const statusSchema = z.object({ version: z.string().min(1) }).passthrough()
 const identitySchema = z
   .object({
@@ -36,6 +134,11 @@ const listSchema = z.object({ contextGraphs: z.array(recordSchema) }).passthroug
 
 export type DkgStatus = z.infer<typeof statusSchema>
 export type DkgAgentIdentity = z.infer<typeof identitySchema>
+export type DkgKaState = z.infer<typeof kaStateSchema>
+export type DkgKaLayer = z.infer<typeof kaLayerSchema>
+export type DkgFinalizeResult = z.infer<typeof finalizeSchema>
+export type DkgShareResult = z.infer<typeof shareResultSchema>
+export type DkgShareJob = z.infer<typeof shareJobSchema>
 
 export interface DkgContextGraph {
   id: string
@@ -254,18 +357,18 @@ export class DkgClient {
     contextGraphId: string
     name: string
     subGraphName?: string
-  }): Promise<Record<string, unknown>> {
-    return this.#request('POST', '/api/knowledge-assets', recordSchema, compact(input))
+    quads?: DkgQuad[]
+    finalize?: boolean
+    alsoShareSwm?: boolean
+  }): Promise<DkgKaState> {
+    return this.#request('POST', '/api/knowledge-assets', kaStateSchema, compact(input))
   }
 
-  async getKnowledgeAsset(
-    name: string,
-    contextGraphId: string
-  ): Promise<Record<string, unknown>> {
+  async getKnowledgeAsset(name: string, contextGraphId: string): Promise<DkgKaState> {
     return this.#request(
       'GET',
       `/api/knowledge-assets/${encodeURIComponent(name)}`,
-      recordSchema,
+      kaStateSchema,
       undefined,
       { contextGraphId }
     )
@@ -275,11 +378,11 @@ export class DkgClient {
     name: string,
     layer: 'wm' | 'swm' | 'vm',
     contextGraphId: string
-  ): Promise<Record<string, unknown>> {
+  ): Promise<DkgKaLayer> {
     return this.#request(
       'GET',
       `/api/knowledge-assets/${encodeURIComponent(name)}/${layer}`,
-      recordSchema,
+      kaLayerSchema,
       undefined,
       { contextGraphId }
     )
@@ -300,11 +403,11 @@ export class DkgClient {
   async finalizeWm(
     name: string,
     input: { contextGraphId: string; subGraphName?: string }
-  ): Promise<Record<string, unknown>> {
+  ): Promise<DkgFinalizeResult> {
     return this.#request(
       'POST',
       `/api/knowledge-assets/${encodeURIComponent(name)}/wm/finalize`,
-      recordSchema,
+      finalizeSchema,
       compact(input)
     )
   }
@@ -341,20 +444,20 @@ export class DkgClient {
   async shareSwm(
     name: string,
     input: { contextGraphId: string; subGraphName?: string }
-  ): Promise<Record<string, unknown>> {
+  ): Promise<DkgShareResult> {
     return this.#request(
       'POST',
       `/api/knowledge-assets/${encodeURIComponent(name)}/swm/share`,
-      recordSchema,
+      shareResultSchema,
       compact(input)
     )
   }
 
-  async getShareJob(jobId: string): Promise<Record<string, unknown>> {
+  async getShareJob(jobId: string): Promise<DkgShareJob> {
     return this.#request(
       'GET',
       `/api/knowledge-assets/swm/share-jobs/${encodeURIComponent(jobId)}`,
-      recordSchema
+      shareJobSchema
     )
   }
 
@@ -457,7 +560,13 @@ export class DkgClient {
         message: typeof raw.error === 'string' ? raw.error : `DKG answered ${response.status}`,
         status: response.status,
         code: typeof raw.code === 'string' ? raw.code : 'HTTP_ERROR',
-        retryable: raw.retryable === true || response.status === 429 || response.status >= 500
+        retryable: raw.retryable === true || response.status === 429 || response.status >= 500,
+        ...optional('recoveryJobId', stringField(raw, 'recoveryJobId')),
+        ...optional('recoveryStatusUrl', stringField(raw, 'recoveryStatusUrl')),
+        ...optional('partial', booleanField(raw, 'partial')),
+        ...optional('failedPhase', stringField(raw, 'failedPhase')),
+        ...optional('limitBytes', numberField(raw, 'limitBytes')),
+        ...optional('actualBytes', numberField(raw, 'actualBytes'))
       })
     }
 
@@ -505,6 +614,25 @@ function parseSseBlock(block: string): DkgEvent | undefined {
 
 function compact<T extends object>(input: T): Record<string, unknown> {
   return Object.fromEntries(Object.entries(input).filter(([, value]) => value !== undefined))
+}
+
+function optional<K extends string, V>(key: K, value: V | undefined): { [P in K]?: V } {
+  return (value === undefined ? {} : { [key]: value }) as { [P in K]?: V }
+}
+
+function stringField(raw: Record<string, unknown>, key: string): string | undefined {
+  const value = raw[key]
+  return typeof value === 'string' ? value : undefined
+}
+
+function numberField(raw: Record<string, unknown>, key: string): number | undefined {
+  const value = raw[key]
+  return typeof value === 'number' && Number.isFinite(value) ? value : undefined
+}
+
+function booleanField(raw: Record<string, unknown>, key: string): boolean | undefined {
+  const value = raw[key]
+  return typeof value === 'boolean' ? value : undefined
 }
 
 function parseJson(text: string): unknown {

@@ -11,9 +11,10 @@ site being "the authoritative one". The bridge is an external service: it speaks
 Wiki.js REST and webhooks, and the DKG node's Knowledge Asset lifecycle. It is not a
 Wiki.js storage module, not a fork, and not a database integration.
 
-Status: **P1 read-only foundation implemented**: config validation, revision
-envelopes, SQLite store, typed Wiki.js/DKG clients and the `wikijs-dkg` CLI
-(`doctor`, `init`, `workspace list`, `sync --dry-run`). No DKG write path yet.
+Status: **P2 Wiki.js → DKG write path implemented**: config validation, revision
+envelopes, SQLite store and outbox, RDF quad builder with oversized-KA splitting,
+typed Wiki.js/DKG clients, advisory head repair, webhook ingest, and the
+`wikijs-dkg` CLI (`doctor`, `init`, `workspace list`, `sync [--dry-run]`).
 See `ROADMAP.md`.
 
 ## Pinned baselines
@@ -68,7 +69,7 @@ src/config/     Zod multi-workspace configuration
 src/domain/     revision envelopes, DAG decisions, namespace policy
 src/storage/    SQLite bridge state (one database per workspace)
 src/adapters/   typed Wiki.js 3.x and DKG V10 HTTP clients
-src/cli/        doctor, init, workspace list, sync --dry-run
+src/cli/        doctor, init, workspace list, sync [--dry-run]
 tests/unit/     Vitest suites; no network
 tests/contract/ recorded fixture replays
 tests/integration/ fake Wiki.js + DKG over real SQLite

@@ -57,6 +57,15 @@ export const dkgConfigSchema = z.object({
   shareToSwm: z.boolean().default(true)
 })
 
+/**
+ * The E2E-encrypted `/api/chat` channel is always available alongside per-node SWM
+ * (FEASIBILITY_REPORT §3.1). `peers` names graph members for body-free manifests;
+ * an empty list simply emits nothing.
+ */
+export const recoveryConfigSchema = z.object({
+  peers: z.array(z.string().min(1)).default([])
+})
+
 export const workspaceConfigSchema = z.object({
   workspaceId: urnUuid,
   contextGraphId: z.string().min(1),
@@ -76,9 +85,16 @@ export const configSchema = z
     /** Serialized RDF literal budget; 48 KiB keeps room under the 60,000-byte ceiling. */
     chunkBudgetBytes: z.number().int().min(1_024).max(60_000).default(48 * 1024),
     maxKaBytes: z.number().int().min(65_536).default(3 * 1024 * 1024),
+    /** Per-scan page cap; a stopped scan resumes from the persisted cursor. */
+    maxScanPages: z.number().int().min(1).default(5_000),
+    /** Outbox depth cap; above it captures are skipped and the poller takes over. */
+    maxOutboxDepth: z.number().int().min(1).default(5_000),
+    /** DKG share is the slowest step; the global drain concurrency cap. */
+    outboxConcurrency: z.number().int().min(1).max(16).default(4),
+    recovery: recoveryConfigSchema.default({ peers: [] }),
     /** Off by default: a DKG node on a network interface is an operator decision. */
     allowRemote: z.boolean().default(false),
-    /** P1 is read-only; scans never write to DKG even when this is false. */
+    /** When true (the default), `sync` only plans and never writes to DKG. */
     dryRun: z.boolean().default(true),
     workspaces: z.array(workspaceConfigSchema).min(1)
   })

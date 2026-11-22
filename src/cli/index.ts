@@ -18,9 +18,11 @@ Usage:
       [--namespace <prefix>]... [--exclude <prefix>]... [--data-dir <dir>] \\
       [--workspace-id <urn:uuid>] [--allow-remote] [--force] [--json]
   wikijs-dkg workspace list [--config <path>] [--json]
-  wikijs-dkg sync --dry-run [--config <path>] [--json]
+  wikijs-dkg sync [--dry-run] [--config <path>] [--json]
 
-P1 is read-only: sync only produces a local dry-run plan and never writes to DKG.
+\`sync --dry-run\` plans revisions and prints deterministic quad summaries; live
+\`sync\` captures, drains the outbox and repairs advisory heads. VM publishing is
+never called.
 Configuration defaults to $WIKIJS_DKG_CONFIG or ./wikijs-dkg.config.json.`
 
 interface Parsed {

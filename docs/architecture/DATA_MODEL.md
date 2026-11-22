@@ -15,9 +15,15 @@ ADR-0009).
 ```
 globalPageId = "urn:uuid:<uuidv4>"        # immutable, assigned once, never derived
 pageKey      = sha256(globalPageId)[0:16] # names KA names and IRIs only
+workspaceShort = sha256(workspaceId)[0:8] # names the per-workspace head KA
 revisionId   = "sha256:" + hex(sha256(JCS(revisionDocument)))
 contentHash  = "sha256:" + hex(sha256(markdown utf-8 bytes))
 ```
+
+- `workspaceShort` is derived only from this workspace's `workspaceId`; it never
+  appears in a revision id and never changes when the workspace is renamed.
+- `revisionId` and `contentHash` are lowercase hex. Any display shortening is
+  presentation only.
 
 - **`globalPageId` is independent of every local identifier.** It does not change
   when the page is renamed, moved between locales or namespaces, deleted, restored,
@@ -70,63 +76,99 @@ Rules, asserted by tests:
 ### KA and IRI naming
 
 ```
-KA    wj-rev-<pageKey>-<revIdShort>        immutable, content-addressed
-KA    wj-head-<pageKey>-<workspaceShort>   advisory, per workspace
+KA    wj-rev-<pageKey>-<revIdShort>          immutable, content-addressed
+KA    wj-rev-<pageKey>-<revIdShort>-p<N>     part N when one KA exceeds maxKaBytes
+KA    wj-head-<pageKey>-<workspaceShort>     advisory, per workspace
 IRI   wjd:rev/<pageKey>/<revIdShort>
 IRI   wjd:chunk/<pageKey>/<revIdShort>/<index>
 IRI   wjd:head/<pageKey>/<workspaceShort>
 ```
 
-`revIdShort` is the first 16 hex characters of the digest — collision-checked
-against the local `revisions` table before write. The head is per workspace because
-**acceptance is local** (§4); it is a cache, never the conflict resolver.
+`revIdShort` is the first **16** hex characters of the digest by default. Before
+write it is checked against the local `revisions.ka_name` values; on a genuine
+collision (same KA name, different `revisionId`) it widens deterministically to
+24, 32, 48, then 64 hex characters. A widened name covers every part of that
+revision. `SHARE_OWNER_CONFLICT` whose KA carries the same `wjd:revisionId` is a
+duplicate export, not a collision. The head is per workspace because **acceptance
+is local** (§4); it is a cache, never the conflict resolver.
 
 ## 2. Revision envelope (revision KA content)
+
+P2 writes exactly these predicates; P3 parses the same set. Every object is a
+literal unless the table says IRI. Order below is the serialization order used by
+the quad builder and the dry-run digest.
 
 ```
 @prefix wjd: <https://wikijs-dkg.opendkg.org/ns#> .
 
 wjd:rev/1a2b3c4d5e6f7788/9f3c2a1b4d5e6f70
-  a wjd:Revision ;
-  wjd:schemaVersion 2 ;
+  a wjd:Revision ;                                         # IRI object
+  wjd:schemaVersion 2 ;                                    # xsd:integer, always 2
   wjd:revisionId "sha256:9f3c…" ;
   wjd:pageId "urn:uuid:5b0e…" ;
-  wjd:parentRevisionId "sha256:7a11…" ;      # 0..n
+  wjd:parentRevisionId "sha256:7a11…" ;                    # 0..n, input order
   wjd:authorIdentity "did:dkg:agent:0xabc…" ;
-  wjd:originWorkspace "urn:uuid:…" ;          # informational, never authoritative
+  wjd:authorType "agent" ;                                 # human | agent | service
+  wjd:originWorkspace "urn:uuid:…" ;                       # informational
+  wjd:originNodeIdentity "12D3Koo…" ;                      # informational
+  wjd:operation "update" ;                                 # create|update|rename|delete|restore|merge
   wjd:path "/docs/onboarding" ;
   wjd:locale "en" ;
   wjd:title "Onboarding" ;
   wjd:contentHash "sha256:4d2e…" ;
-  wjd:byteLength 84213 ;
-  wjd:chunkCount 3 ;
-  wjd:deleted false ;
+  wjd:byteLength 84213 ;                                   # xsd:integer, UTF-8 bytes
+  wjd:chunkCount 3 ;                                       # xsd:integer
+  wjd:deleted false ;                                      # xsd:boolean
+  wjd:format "markdown" ;
+  wjd:policyVersion 1 ;                                    # xsd:integer
   wjd:createdAt "2026-11-21T10:04:05.000Z"^^xsd:dateTime ;
-  wjd:presentation "{…JCS of title/path/locale…}" .
+  wjd:presentation "{\"description\":\"…\",\"links\":[],\"sources\":[],\"tags\":[]}" .
 ```
 
-- `wjd:presentation` is the canonical JSON of the human-facing fields, so a reader
-  can parse one literal without a graph walk. It is not part of `revisionId`.
-- `originWorkspace` and `createdAt` are advisory provenance. A rehydrated copy
-  preserves every other field byte for byte (ADR-0006, recovery §5).
+- `wjd:presentation` is **exactly** RFC 8785 JCS of
+  `{description, links, sources, tags}` — keys in that canonical (sorted) order,
+  no whitespace. It is the only place those fields appear, and it is not part of
+  `revisionId`.
+- `wjd:schemaVersion` is the literal integer `2` (`REVISION_SCHEMA_VERSION`).
+- `wjd:deleted` is `true` iff `operation = "delete"`; a tombstone keeps
+  `wjd:contentHash` over the empty string and has no chunk.
+- `originWorkspace`, `originNodeIdentity` and `createdAt` are advisory provenance.
+  A rehydrated copy preserves every other field byte for byte (ADR-0006,
+  recovery §5).
 - The envelope and its chunks live in one KA, so a revision is one unit of
-  replication (ADR-0005).
+  replication (ADR-0005). When split (§2.1), each part repeats the full envelope.
 
 Chunk triples (same KA):
 
 ```
 wjd:chunk/1a2b3c4d5e6f7788/9f3c2a1b4d5e6f70/0
   a wjd:Chunk ;
-  wjd:of wjd:rev/1a2b3c4d5e6f7788/9f3c2a1b4d5e6f70 ;
-  wjd:index 0 ;
-  wjd:total 3 ;
-  wjd:sha256 "…" ;                 # sha256 of this chunk's UTF-8 bytes
+  wjd:of wjd:rev/1a2b3c4d5e6f7788/9f3c2a1b4d5e6f70 ;  # IRI object
+  wjd:index 0 ;                                      # xsd:integer
+  wjd:total 3 ;                                      # xsd:integer
+  wjd:sha256 "…" ;                                   # lowercase hex, no prefix
   wjd:body "# Onboarding\n\n…" .
 ```
 
 Reassembly is `chunks.sort(index).map(body).join('')`; the result must hash to
-`contentHash`. A chunk whose `sha256` does not match its body is corruption, not
-"close enough".
+`contentHash`. `wjd:sha256` is the SHA-256 of that chunk's UTF-8 bytes as lowercase
+hex (no `sha256:` prefix, unlike `contentHash`). A chunk whose `sha256` does not
+match its body is corruption, not "close enough".
+
+### 2.1 Oversized revisions
+
+| Part | KA name | Contents |
+| --- | --- | --- |
+| 1 | `wj-rev-<pageKey>-<revIdShort>` | full envelope + `wjd:partName "<name>"` per later part + first chunk group |
+| N ≥ 2 | `wj-rev-<pageKey>-<revIdShort>-p<N>` | full envelope + its chunk group |
+
+- Split threshold is `maxKaBytes` (default 3 MiB) measured as the UTF-8 byte
+  length of the JSON quad array the node receives, with 1 KiB reserved for the
+  manifest.
+- Chunk indices are global to the revision (`wjd:index` 0..n-1 across all parts);
+  no body byte is truncated. P3 reads the base KA, follows every `wjd:partName`
+  literal, and concatenates by `wjd:index`.
+- A single part is the normal case and has no `wjd:partName` triples.
 
 ### Budgets
 
@@ -136,11 +178,8 @@ Reassembly is `chunks.sort(index).map(body).join('')`; the result must hash to
 | Bridge chunk budget | 48 KiB serialized (`chunkBudgetBytes`) | conservative, this project |
 | Envelope + chunks per KA | 3 MiB (`maxKaBytes`) | this project |
 | Chunk size measurement | escaped body + quotes + `^^xsd:string` | DKG `large-content.md` |
-| Chat fallback fragment | 64 KiB raw per message (≈85 KiB base64) | derived from the confirmed 256 KiB body cap |
+| Chat fragment | 64 KiB raw per message (≈85 KiB base64) | derived from the confirmed 256 KiB body cap |
 
-A page whose envelope can never fit is written as multiple revision KAs with a
-suffix (`…-p2`) and a manifest revision linking them. This path is planned, not
-implemented; it is a P2 task with a test.
 
 ## 3. Head KA (advisory)
 
@@ -152,11 +191,21 @@ wjd:head/1a2b3c4d5e6f7788/0a1b2c3d
   wjd:acceptedHead "sha256:9f3c…" ;     # 0..n — the local acceptance set
   wjd:proposedTip "sha256:aa01…" ;      # 0..n — retained divergent branches
   wjd:updatedAt "…"^^xsd:dateTime ;
-  wjd:generation 7 .
+  wjd:generation 7 .                    # xsd:integer, monotonic per workspace
 ```
 
+- The head IRI suffix is `workspaceShort = sha256(workspaceId)[0:8]`, so two
+  workspaces never write the same head subject.
+- `generation` increases by one on every successful head write for that
+  `(workspace, page)`; a reader ignores a lower generation than one it already
+  holds. There is no `selectedHead` yet: conflict resolution is a merge revision
+  (§4), not a head flag.
 - Written by the exporting/accepting workspace after the revision is shared, never
   before, so a reader following the head never sees a dangling pointer.
+- WM writes append, so a head KA may retain older `wjd:acceptedHead`,
+  `wjd:proposedTip`, `wjd:updatedAt` and `wjd:generation` literals. The greatest
+  `generation` is the current snapshot marker; a head is always advisory and is
+  never used to resolve a conflict.
 - **Not authoritative.** Acceptance is per workspace, so two workspaces can
   legitimately disagree about the head. Readers reconstruct tips from `revisions`
   when the head is older than the newest revision they know, and must never resolve

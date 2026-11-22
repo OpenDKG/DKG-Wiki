@@ -123,10 +123,12 @@ If no peer holds the revision and SWM has expired, the history is genuinely gone
 from the network. The bridge reports `UNRECOVERABLE` naming the page and revision
 rather than reconstructing from a page title or a partial body.
 
-### 5.3 Chunked chat fallback
+### 5.3 Chunked chat transport
 
-Only when a peer can neither share to SWM (share failure, or it is not a member of
-the target graph) **and** the operator enabled `recovery.chatFallback`:
+The E2E-encrypted `/api/chat` channel is always available alongside per-node SWM
+(`FEASIBILITY_REPORT.md` §3.1); it is not gated behind an operator flag, because on
+a zero-chain graph the graph transport does not deliver to peers. It is used when a
+peer cannot obtain a revision from its own SWM and no direct re-share is reachable:
 
 - the retained body is split into fragments of 64 KiB raw (≈85 KiB base64) to stay
   well inside the confirmed 256 KiB chat body limit;
@@ -134,9 +136,9 @@ the target graph) **and** the operator enabled `recovery.chatFallback`:
   fragment}`, E2E encrypted to that peer;
 - the receiver reassembles, verifies `contentHash` and the recomputed `revisionId`,
   and only then stores the revision;
-- the fallback is audited once per revision (`recovery_via_chat`), never used for a
-  page outside the allowlist, and disabled by default. It does not change the
-  default rule that bodies live in SWM, not in chat (ADR-0006).
+- the transport is audited once per revision (`recovery_via_chat`), never used for a
+  page outside the allowlist, and carries no body outside the encrypted channel. It
+  does not change the rule that bodies live in SWM, not in chat storage (ADR-0006).
 
 The 24 h outbox means a chat fragment is best-effort; a fragment set incomplete
 after 24 h is retried once, then reported as `RECOVERY_INCOMPLETE` with the missing

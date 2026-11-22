@@ -1,0 +1,174 @@
+import { createServer, type Server } from 'node:http'
+import { afterEach, describe, expect, it } from 'vitest'
+import { parseConfig, type WorkspaceConfig } from '../../src/config/index.js'
+import { openStore, type Store } from '../../src/storage/store.js'
+import {
+  createWebhookHandler,
+  type WebhookHandlerOptions,
+  type WebhookPayload
+} from '../../src/sync/webhook.js'
+
+const siteId = '0f8fad5b-d9cb-469f-a165-70867728950e'
+const webhookToken = 'webhook-token-1234567890'
+
+interface Harness {
+  url: string
+  events: WebhookPayload[]
+  store: Store
+  close(): Promise<void>
+}
+
+const harnesses: Harness[] = []
+
+afterEach(async () => {
+  for (const harness of harnesses.splice(0)) {
+    await harness.close()
+    harness.store.close()
+  }
+})
+
+async function start(
+  overrides: Partial<WebhookHandlerOptions> = {}
+): Promise<Harness> {
+  const config = parseConfig({
+    workspaces: [
+      {
+        workspaceId: 'urn:uuid:33333333-3333-4333-8333-333333333333',
+        contextGraphId: 'docs',
+        namespaces: ['/docs'],
+        wikijs: { baseUrl: 'http://127.0.0.1:9000', siteId, token: 'x'.repeat(40) },
+        dkg: { baseUrl: 'http://127.0.0.1:9200', token: 'dkg-token' }
+      }
+    ]
+  })
+  const workspace: WorkspaceConfig = config.workspaces[0]!
+  const store = openStore({ dataDir: ':memory:' })
+  const events: WebhookPayload[] = []
+  const handler = createWebhookHandler({
+    webhookToken,
+    workspaces: config.workspaces,
+    storeFor: () => store,
+    onEvent: (payload) => {
+      events.push(payload)
+    },
+    ...overrides
+  })
+
+  const server: Server = createServer((request, response) => {
+    void handler(request, response)
+  })
+  const url = await new Promise<string>((resolve, reject) => {
+    server.once('error', reject)
+    server.listen(0, '127.0.0.1', () => {
+      const address = server.address()
+      if (address === null || typeof address === 'string') reject(new Error('no port'))
+      else resolve(`http://127.0.0.1:${address.port}`)
+    })
+  })
+
+  const harness: Harness = {
+    url,
+    events,
+    store,
+    close: () =>
+      new Promise<void>((resolve, reject) =>
+        server.close((error) => (error ? reject(error) : resolve()))
+      )
+  }
+  harnesses.push(harness)
+  expect(workspace.workspaceId).toBeTruthy()
+  return harness
+}
+
+function post(
+  url: string,
+  body: unknown,
+  headers: Record<string, string> = {}
+): Promise<Response> {
+  return fetch(url, {
+    method: 'POST',
+    headers: {
+      Authorization: `Bearer ${webhookToken}`,
+      'Content-Type': 'application/json',
+      ...headers
+    },
+    body: JSON.stringify(body)
+  })
+}
+
+describe('webhook ingest', () => {
+  it('accepts an authenticated lifecycle event and dedupes the delivery', async () => {
+    const harness = await start()
+    const payload = { event: 'page:edit', siteId, pageId: '11111111-1111-4111-8111-111111111111' }
+
+    const first = await post(harness.url, payload, { 'X-Webhook-Delivery': 'delivery-1' })
+    expect(first.status).toBe(202)
+    expect(await first.json()).toMatchObject({ accepted: true, duplicate: false, triggered: 1 })
+    expect(harness.events).toHaveLength(1)
+    expect(harness.events[0]).toMatchObject({ event: 'page:edit', pageId: payload.pageId })
+
+    const replay = await post(harness.url, payload, { 'X-Webhook-Delivery': 'delivery-1' })
+    expect(replay.status).toBe(200)
+    expect(await replay.json()).toMatchObject({ accepted: true, duplicate: true, triggered: 0 })
+    for (let attempt = 0; attempt < 99; attempt += 1) {
+      const duplicate = await post(harness.url, payload, { 'X-Webhook-Delivery': 'delivery-1' })
+      expect(duplicate.status).toBe(200)
+    }
+    expect(harness.events).toHaveLength(1)
+  })
+
+  it('accepts delete and rename events', async () => {
+    const harness = await start()
+    for (const event of ['page:delete', 'page:rename']) {
+      const response = await post(
+        harness.url,
+        { event, siteId, pageId: '11111111-1111-4111-8111-111111111111' },
+        { 'X-Webhook-Delivery': `delivery-${event}` }
+      )
+      expect(response.status).toBe(202)
+    }
+    expect(harness.events.map((entry) => entry.event)).toEqual(['page:delete', 'page:rename'])
+  })
+
+  it('refuses a wrong bearer token and an unknown event', async () => {
+    const harness = await start()
+    const unauthorized = await fetch(harness.url, {
+      method: 'POST',
+      headers: { Authorization: 'Bearer wrong-token', 'Content-Type': 'application/json' },
+      body: '{}'
+    })
+    expect(unauthorized.status).toBe(401)
+
+    const unknown = await post(harness.url, {
+      event: 'page:explode',
+      siteId,
+      pageId: '11111111-1111-4111-8111-111111111111'
+    })
+    expect(unknown.status).toBe(400)
+    expect(harness.events).toHaveLength(0)
+  })
+
+  it('caps the body and never triggers on an oversized payload', async () => {
+    const harness = await start({ maxBodyBytes: 512 })
+    const response = await post(harness.url, {
+      event: 'page:edit',
+      siteId,
+      pageId: '11111111-1111-4111-8111-111111111111',
+      padding: 'x'.repeat(2_000)
+    })
+    expect(response.status).toBe(413)
+    expect(harness.events).toHaveLength(0)
+  })
+
+  it('ignores a delivery for another site', async () => {
+    const harness = await start()
+    const response = await post(harness.url, {
+      event: 'page:edit',
+      siteId: 'ffffffff-ffff-4fff-8fff-ffffffffffff',
+      pageId: '11111111-1111-4111-8111-111111111111'
+    })
+    expect(response.status).toBe(200)
+    expect(await response.json()).toMatchObject({ duplicate: true, triggered: 0 })
+    expect(harness.events).toHaveLength(0)
+  })
+})

@@ -152,16 +152,16 @@ re-reads the page, so ordering, replay, and body tampering cannot corrupt state
 Limits that shape the protocol (confirmed):
 
 - a chat request body is capped at **256 KiB** (`SMALL_BODY_BYTES`), so any
-  body-carrying fallback must chunk well below that;
+  any body-carrying transport must chunk well below that;
 - the durable outbox retries for **24 h** before dropping a message, so a queued
   chat is not a guaranteed delivery channel;
 - chat is a signed peer-to-peer channel, **not** a broadcast: replica
-  acknowledgements and inventory manifests may be sent body-free by default, and
-  body fragments only in the operator-gated recovery fallback.
+  acknowledgements and inventory manifests are sent body-free, and body fragments
+  travel only over the always-enabled E2E-encrypted chunked transport.
 
 Bridge use: pointers, hashes, acknowledgements, inventories and recovery notices.
-Page bodies travel in SWM Knowledge Assets; the chat fallback is encrypted but is
-opt-in, chunked, and audited (ADR-0006).
+Page bodies travel in SWM Knowledge Assets; body-bearing chat is encrypted,
+chunked (≤64 KiB), hash-verified and audited (ADR-0006, FEASIBILITY §3.1).
 
 ### Version floor `>=10.0.23`
 

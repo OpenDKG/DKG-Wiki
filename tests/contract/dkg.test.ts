@@ -72,11 +72,18 @@ describe('DKG v10.0.27 contract', () => {
     expect((await dkg.listParticipants('docs')).allowedAgents).toHaveLength(1)
   })
 
-  it('sends the lifecycle routes with contextGraphId and quads', async () => {
+  it('sends the lifecycle routes with quads, finalize and share options', async () => {
     const calls = stub((request) => {
-      if (request.url.pathname === '/api/knowledge-assets') return jsonResponse(fixture('dkg-10.0.27', 'ka-create.json'))
-      if (request.url.pathname.endsWith('/wm/finalize')) return jsonResponse(fixture('dkg-10.0.27', 'wm-finalize.json'))
+      if (request.url.pathname === '/api/knowledge-assets') {
+        return jsonResponse(fixture('dkg-10.0.27', 'ka-create.json'), 201)
+      }
+      if (request.url.pathname.endsWith('/wm/finalize')) {
+        return jsonResponse(fixture('dkg-10.0.27', 'wm-finalize.json'))
+      }
       if (request.url.pathname.endsWith('/wm/write')) return jsonResponse({ ok: true })
+      if (request.url.pathname.endsWith('/swm/share')) {
+        return jsonResponse({ state: 'swm-shared', kaName: 'wj-rev-1', localOnly: true }, 201)
+      }
       if (request.url.pathname === '/api/knowledge-assets/swm/share-jobs/job-123') {
         return jsonResponse(fixture('dkg-10.0.27', 'share-job.json'))
       }
@@ -85,12 +92,22 @@ describe('DKG v10.0.27 contract', () => {
     })
 
     const dkg = client()
-    await dkg.createKnowledgeAsset({ contextGraphId: 'docs', name: 'wj-rev-1' })
+    const created = await dkg.createKnowledgeAsset({
+      contextGraphId: 'docs',
+      name: 'wj-rev-1',
+      quads: [{ subject: 's', predicate: 'p', object: 'o' }],
+      finalize: false,
+      alsoShareSwm: false
+    })
+    expect(created).toMatchObject({ name: 'wj-rev-1a2b3c4d5e6f7788-9f3c2a1b4d5e6f70' })
     await dkg.writeWm('wj-rev-1', {
       contextGraphId: 'docs',
       quads: [{ subject: 's', predicate: 'p', object: 'o' }]
     })
-    await dkg.finalizeWm('wj-rev-1', { contextGraphId: 'docs' })
+    const finalized = await dkg.finalizeWm('wj-rev-1', { contextGraphId: 'docs' })
+    expect(finalized.kaUal).toBe('did:dkg:ka:docs:1')
+    const shared = await dkg.shareSwm('wj-rev-1', { contextGraphId: 'docs' })
+    expect(shared).toMatchObject({ state: 'swm-shared', localOnly: true })
     expect((await dkg.getShareJob('job-123')).state).toBe('succeeded')
     await dkg.querySparql({
       sparql: 'SELECT * WHERE { ?s ?p ?o }',
@@ -98,15 +115,49 @@ describe('DKG v10.0.27 contract', () => {
       view: 'shared-working-memory'
     })
 
-    expect(calls[0]!.body).toMatchObject({ contextGraphId: 'docs', name: 'wj-rev-1' })
+    expect(calls[0]!.body).toMatchObject({
+      contextGraphId: 'docs',
+      name: 'wj-rev-1',
+      quads: [{ subject: 's', predicate: 'p', object: 'o' }],
+      finalize: false,
+      alsoShareSwm: false
+    })
     expect(calls[1]!.body).toMatchObject({
       contextGraphId: 'docs',
       quads: [{ subject: 's', predicate: 'p', object: 'o' }]
     })
-    expect(calls[4]!.body).toMatchObject({
+    expect(calls[5]!.body).toMatchObject({
       contextGraphId: 'docs',
       view: 'shared-working-memory'
     })
+  })
+
+  it('reads KA state and per-layer quads with typed schemas', async () => {
+    stub((request) => {
+      if (request.url.pathname === '/api/knowledge-assets/wj-rev-1') {
+        return jsonResponse(fixture('dkg-10.0.27', 'ka-state.json'))
+      }
+      if (request.url.pathname === '/api/knowledge-assets/wj-rev-1/swm') {
+        return jsonResponse({
+          ...(fixture('dkg-10.0.27', 'ka-state.json') as Record<string, unknown>),
+          layer: 'swm',
+          revisionId: 'sha256:9f3c',
+          quads: [
+            {
+              subject: 's',
+              predicate: 'https://wikijs-dkg.opendkg.org/ns#revisionId',
+              object: { value: 'sha256:9f3c' }
+            }
+          ]
+        })
+      }
+      return jsonResponse({ error: 'unexpected' }, 404)
+    })
+
+    expect((await client().getKnowledgeAsset('wj-rev-1', 'docs')).state).toBe('finalized')
+    const layer = await client().getKnowledgeAssetLayer('wj-rev-1', 'swm', 'docs')
+    expect(layer).toMatchObject({ layer: 'swm', revisionId: 'sha256:9f3c' })
+    expect(layer.quads?.[0]?.predicate).toMatch(/#revisionId$/)
   })
 
   it('maps share recovery and oversized-literal failures to typed errors', async () => {
@@ -127,13 +178,37 @@ describe('DKG v10.0.27 contract', () => {
     expect(shareError).toMatchObject({
       status: 503,
       code: 'PROMOTE_RETRYABLE_FAILURE',
-      retryable: true
+      retryable: true,
+      recoveryJobId: 'job-123',
+      recoveryStatusUrl: '/api/knowledge-assets/swm/share-jobs/job-123',
+      partial: true,
+      failedPhase: 'gossip'
     })
 
     const literalError = await client()
       .createKnowledgeAsset({ contextGraphId: 'docs', name: 'too-big' })
       .catch((caught: unknown) => caught)
-    expect(literalError).toMatchObject({ status: 400, code: 'OVERSIZED_RDF_LITERAL' })
+    expect(literalError).toMatchObject({
+      status: 400,
+      code: 'OVERSIZED_RDF_LITERAL',
+      limitBytes: 60_000,
+      actualBytes: 70_000
+    })
+  })
+
+  it('types SHARE_OWNER_CONFLICT without inventing recovery metadata', async () => {
+    stub(() => jsonResponse({ error: 'Owner conflict', code: 'SHARE_OWNER_CONFLICT' }, 409))
+
+    const error = await client()
+      .shareSwm('wj-rev-1', { contextGraphId: 'docs' })
+      .catch((caught: unknown) => caught)
+    expect(error).toBeInstanceOf(DkgError)
+    expect(error).toMatchObject({
+      status: 409,
+      code: 'SHARE_OWNER_CONFLICT',
+      retryable: false,
+      recoveryJobId: undefined
+    })
   })
 
   it('parses SSE frames and ignores heartbeats', async () => {

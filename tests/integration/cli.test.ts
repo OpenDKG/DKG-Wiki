@@ -7,7 +7,7 @@ import { openStore } from '../../src/storage/store.js'
 import { workspaceStoreFilename } from '../../src/cli/paths.js'
 import { runCli } from '../../src/cli/index.js'
 import { startFakeWikijs, type FakePage, type FakeServer } from '../helpers/fake-wikijs.js'
-import { startFakeDkg } from '../helpers/fake-dkg.js'
+import { startFakeDkg, type FakeDkgServer } from '../helpers/fake-dkg.js'
 
 const siteId = '0f8fad5b-d9cb-469f-a165-70867728950e'
 const workspaceId = 'urn:uuid:44444444-4444-4444-8444-444444444444'
@@ -51,7 +51,7 @@ const pages: FakePage[] = [
 ]
 
 let wiki: FakeServer
-let dkg: FakeServer
+let dkg: FakeDkgServer
 const directories: string[] = []
 
 beforeAll(async () => {
@@ -285,14 +285,57 @@ describe('CLI integration against fake Wiki.js and DKG', () => {
     }
   })
 
-  it('refuses a sync without --dry-run and writes nothing', async () => {
+  it('runs a live sync, writes the KA lifecycle, and replays as a no-op', async () => {
     const directory = temporaryDirectory()
     const configPath = writeConfig(directory)
     dkg.requests.length = 0
-    const result = await cli(['sync', '--config', configPath])
-    expect(result.code).toBe(1)
-    expect(result.err).toContain('--dry-run')
-    expect(dkg.requests).toHaveLength(0)
+    dkg.state.kas.clear()
+
+    const result = await cli(['sync', '--config', configPath, '--json'])
+    expect(result.err).toBe('')
+    expect(result.code).toBe(0)
+    const report = JSON.parse(result.out) as {
+      dryRun: boolean
+      totals: { captured: number; exported: number; failed: number; heads: number }
+      workspaces: Array<{ captured: Array<{ pageId: string }> }>
+    }
+    expect(report.dryRun).toBe(false)
+    expect(report.totals.captured).toBe(1)
+    expect(report.totals.exported).toBe(1)
+    expect(report.totals.heads).toBe(1)
+    expect(report.totals.failed).toBe(0)
+    expect(result.out).not.toContain(bodySentinel)
+
+    const calls = dkg.requests.map((request) => `${request.method} ${request.path}`)
+    expect(calls).toContain('POST /api/knowledge-assets')
+    expect(calls.some((call) => call.endsWith('/wm/finalize'))).toBe(true)
+    expect(calls.some((call) => call.endsWith('/swm/share'))).toBe(true)
+    expect(forbiddenDkgRequests()).toEqual([])
+
+    const store = openStore({
+      dataDir: join(directory, 'data'),
+      filename: workspaceStoreFilename(workspaceId)
+    })
+    const done = store.db
+      .prepare("SELECT COUNT(*) AS count FROM outbox WHERE state = 'done'")
+      .get() as { count: number }
+    expect(done.count).toBe(2)
+    const revision = store.db
+      .prepare('SELECT ka_name, deleted FROM revisions WHERE global_page_id = ?')
+      .get(report.workspaces[0]!.captured[0]!.pageId ?? '') as
+      | { ka_name: string; deleted: number }
+      | undefined
+    expect(revision?.ka_name).toMatch(/^wj-rev-/)
+    expect(revision?.deleted).toBe(0)
+    store.close()
+
+    dkg.requests.length = 0
+    const second = await cli(['sync', '--config', configPath, '--json'])
+    expect(second.code).toBe(0)
+    const secondReport = JSON.parse(second.out) as { totals: { captured: number; exported: number } }
+    expect(secondReport.totals.captured).toBe(0)
+    expect(secondReport.totals.exported).toBe(0)
+    expect(dkg.requests.every((request) => request.method === 'GET')).toBe(true)
   })
 
   it('keeps the urn:uuid identity across a path rename', async () => {

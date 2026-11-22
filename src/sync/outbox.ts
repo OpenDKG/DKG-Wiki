@@ -1,0 +1,787 @@
+import { randomUUID } from 'node:crypto'
+import { sha256Hex } from '../canonical/chunker.js'
+import type { Chunk } from '../canonical/chunker.js'
+import type { WorkspaceConfig } from '../config/index.js'
+import {
+  DkgClient,
+  DkgError,
+  type DkgQuad
+} from '../adapters/dkg/client.js'
+import {
+  REV_SHORT_LENGTHS,
+  buildHeadQuads,
+  buildRevisionParts,
+  headKaName,
+  pageKeyFor,
+  revisionIri,
+  revisionKaName,
+  revisionShort,
+  workspaceShortFor,
+  WJD_NS
+} from '../adapters/dkg/quads.js'
+import type { RevisionEnvelope } from '../domain/revisions/envelope.js'
+import type { OutboxRow, PageStateRow, RevisionRow, Store } from '../storage/store.js'
+
+export type RevisionOutboxKind = 'revision' | 'tombstone'
+
+export interface RevisionOutboxPayload {
+  kind: RevisionOutboxKind
+  workspaceId: string
+  contextGraphId: string
+  pageId: string
+  pageKey: string
+  revShort: string
+  kaName: string
+  envelope: RevisionEnvelope
+  chunks: Chunk[]
+}
+
+export interface HeadOutboxPayload {
+  kind: 'head'
+  workspaceId: string
+  contextGraphId: string
+  pageId: string
+  kaName: string
+  acceptedHead: string[]
+  proposedTip: string[]
+  updatedAt: string
+  generation: number
+}
+
+export type OutboxPayload = RevisionOutboxPayload | HeadOutboxPayload
+
+export interface HeadState {
+  kaName: string
+  acceptedHead: string[]
+  proposedTip: string[]
+  generation: number
+  updatedAt: string
+}
+
+export interface DrainReport {
+  processed: number
+  exported: number
+  heads: number
+  failed: number
+  retried: number
+  awaitingRecovery: number
+  polls: number
+}
+
+export interface OutboxWorkerOptions {
+  dkg: DkgClient
+  store: Store
+  workspace: Pick<WorkspaceConfig, 'workspaceId' | 'contextGraphId'>
+  peers?: readonly string[]
+  concurrency?: number
+  maxAttempts?: number
+  maxKaBytes?: number
+  now?: () => Date
+  jitter?: () => number
+  maxIterations?: number
+}
+
+/** `sha256(workspaceId|pageId|revisionId|kind)` from DATA_MODEL §5. */
+export function revisionOutboxKey(
+  workspaceId: string,
+  pageId: string,
+  revisionId: string,
+  kind: RevisionOutboxKind
+): string {
+  return sha256Hex(`${workspaceId}|${pageId}|${revisionId}|${kind}`)
+}
+
+export function headCursorKey(contextGraphId: string, pageId: string): string {
+  return `head:${contextGraphId}:${pageId}`
+}
+
+export function readHeadState(
+  store: Store,
+  contextGraphId: string,
+  pageId: string
+): HeadState | undefined {
+  const raw = store.getCursor(headCursorKey(contextGraphId, pageId))
+  if (!raw) return undefined
+  try {
+    return JSON.parse(raw) as HeadState
+  } catch {
+    return undefined
+  }
+}
+
+export function enqueueRevisionExport(
+  store: Store,
+  args: {
+    workspaceId: string
+    contextGraphId: string
+    pageId: string
+    pageKey: string
+    revShort: string
+    kaName: string
+    envelope: RevisionEnvelope
+    chunks: Chunk[]
+    now?: string
+  }
+): { created: boolean; row: OutboxRow } {
+  const kind: RevisionOutboxKind = args.envelope.operation === 'delete' ? 'tombstone' : 'revision'
+  const idempotencyKey = revisionOutboxKey(
+    args.workspaceId,
+    args.pageId,
+    args.envelope.revisionId,
+    kind
+  )
+  const existing = store.getOutboxByKey(idempotencyKey)
+  if (existing) return { created: false, row: existing }
+
+  const timestamp = args.now ?? new Date().toISOString()
+  const payload: RevisionOutboxPayload = {
+    kind,
+    workspaceId: args.workspaceId,
+    contextGraphId: args.contextGraphId,
+    pageId: args.pageId,
+    pageKey: args.pageKey,
+    revShort: args.revShort,
+    kaName: args.kaName,
+    envelope: args.envelope,
+    chunks: args.chunks
+  }
+  const row: OutboxRow = {
+    id: `out-${randomUUID()}`,
+    idempotency_key: idempotencyKey,
+    context_graph_id: args.contextGraphId,
+    global_page_id: args.pageId,
+    kind,
+    payload_json: JSON.stringify(payload),
+    state: 'pending',
+    attempts: 0,
+    next_attempt_at: null,
+    recovery_job_id: null,
+    last_error: null,
+    created_at: timestamp,
+    updated_at: timestamp
+  }
+  const created = store.enqueueOutbox(row)
+  return { created, row: created ? row : (store.getOutboxByKey(idempotencyKey) ?? row) }
+}
+
+export function enqueueHeadUpdate(
+  store: Store,
+  args: {
+    workspaceId: string
+    contextGraphId: string
+    pageId: string
+    kaName: string
+    acceptedHead: readonly string[]
+    proposedTip: readonly string[]
+    updatedAt: string
+    generation: number
+    force?: boolean
+  }
+): { created: boolean; row: OutboxRow } {
+  const idempotencyKey = sha256Hex(
+    `${args.workspaceId}|${args.pageId}|head|${args.generation}`
+  )
+  const existing = store.getOutboxByKey(idempotencyKey)
+  if (existing) {
+    const settled =
+      existing.state === 'failed' || existing.state === 'done' || existing.state === 'cancelled'
+    if (args.force === true && settled) {
+      store.updateOutbox(existing.id, {
+        state: 'pending',
+        attempts: 0,
+        next_attempt_at: null,
+        recovery_job_id: null,
+        last_error: null,
+        updated_at: args.updatedAt
+      })
+      return {
+        created: true,
+        row: {
+          ...existing,
+          state: 'pending',
+          attempts: 0,
+          next_attempt_at: null,
+          recovery_job_id: null,
+          last_error: null,
+          updated_at: args.updatedAt
+        }
+      }
+    }
+    return { created: false, row: existing }
+  }
+
+  const payload: HeadOutboxPayload = {
+    kind: 'head',
+    workspaceId: args.workspaceId,
+    contextGraphId: args.contextGraphId,
+    pageId: args.pageId,
+    kaName: args.kaName,
+    acceptedHead: [...args.acceptedHead],
+    proposedTip: [...args.proposedTip],
+    updatedAt: args.updatedAt,
+    generation: args.generation
+  }
+  const row: OutboxRow = {
+    id: `out-${randomUUID()}`,
+    idempotency_key: idempotencyKey,
+    context_graph_id: args.contextGraphId,
+    global_page_id: args.pageId,
+    kind: 'head',
+    payload_json: JSON.stringify(payload),
+    state: 'pending',
+    attempts: 0,
+    next_attempt_at: null,
+    recovery_job_id: null,
+    last_error: null,
+    created_at: args.updatedAt,
+    updated_at: args.updatedAt
+  }
+  const created = store.enqueueOutbox(row)
+  return { created, row: created ? row : (store.getOutboxByKey(idempotencyKey) ?? row) }
+}
+
+function parsePayload(row: OutboxRow): OutboxPayload {
+  return JSON.parse(row.payload_json) as OutboxPayload
+}
+
+function isConflict(error: DkgError): boolean {
+  return (
+    error.code === 'SHARE_OWNER_CONFLICT' ||
+    error.code === 'KA_ALREADY_EXISTS' ||
+    error.code === 'DUPLICATE_KA' ||
+    (error.code === 'PROMOTE_RETRYABLE_FAILURE' && /owner/i.test(error.message))
+  )
+}
+
+function nextShortLength(current: number): number | undefined {
+  return REV_SHORT_LENGTHS.find((length) => length > current)
+}
+
+function backoffMs(attempts: number, jitter: () => number): number {
+  const base = Math.min(15 * 60_000, 1_000 * 2 ** Math.max(0, attempts - 1))
+  return Math.round(base * (0.5 + jitter() * 0.5))
+}
+
+export async function drainOutbox(options: OutboxWorkerOptions): Promise<DrainReport> {
+  const report: DrainReport = {
+    processed: 0,
+    exported: 0,
+    heads: 0,
+    failed: 0,
+    retried: 0,
+    awaitingRecovery: 0,
+    polls: 0
+  }
+  const concurrency = options.concurrency ?? 4
+  const maxIterations = options.maxIterations ?? 1_000
+
+  await pollRecovery(options, report)
+
+  for (let iteration = 0; iteration < maxIterations; iteration += 1) {
+    const rows = options.store.claimOutboxBatch(concurrency, nowIso(options))
+    if (rows.length === 0) break
+    const groups = new Map<string, OutboxRow[]>()
+    for (const row of rows) {
+      const key = `${row.context_graph_id}\u0000${row.global_page_id}`
+      const group = groups.get(key)
+      if (group) group.push(row)
+      else groups.set(key, [row])
+    }
+    const outcomes = await Promise.all(
+      [...groups.values()].map(async (group) => {
+        const groupOutcomes: Array<'done' | 'awaiting' | 'failed'> = []
+        for (const row of group) groupOutcomes.push(await processRow(options, row, report))
+        return groupOutcomes
+      })
+    )
+    for (const outcome of outcomes.flat()) {
+      if (outcome === 'awaiting') report.awaitingRecovery += 1
+    }
+  }
+
+  return report
+}
+
+async function pollRecovery(
+  options: OutboxWorkerOptions,
+  report: DrainReport
+): Promise<void> {
+  for (const row of options.store.listAwaitingRecoveryOutbox()) {
+    const jobId = row.recovery_job_id
+    if (!jobId || row.context_graph_id !== options.workspace.contextGraphId) continue
+    report.polls += 1
+    try {
+      const job = await options.dkg.getShareJob(jobId)
+      options.store.upsertDkgJob({
+        job_id: jobId,
+        kind: 'swm-share',
+        ka_name: job.kaName ?? null,
+        state: job.state,
+        last_seen_at: nowIso(options)
+      })
+      if (job.state === 'succeeded' || job.state === 'complete' || job.state === 'done') {
+        const payload = parsePayload(row)
+        if (payload.kind === 'head') {
+          await processHeadPayload(options, row, payload, report)
+        } else {
+          await completeRevision(options, row, payload, report)
+        }
+      } else if (job.state === 'failed' || job.state === 'error') {
+        options.store.updateOutbox(row.id, {
+          state: 'pending',
+          last_error: `share job ${job.state}`,
+          updated_at: nowIso(options)
+        })
+      }
+    } catch (error) {
+      // A vanished job is not a permanent failure: the KA may already be sealed.
+      options.store.updateOutbox(row.id, {
+        state: 'pending',
+        last_error: (error as Error).message,
+        updated_at: nowIso(options)
+      })
+    }
+  }
+}
+
+async function processRow(
+  options: OutboxWorkerOptions,
+  row: OutboxRow,
+  report: DrainReport
+): Promise<'done' | 'awaiting' | 'failed'> {
+  report.processed += 1
+  const payload = parsePayload(row)
+  try {
+    if (payload.kind === 'head') {
+      const outcome = await processHeadPayload(options, row, payload, report)
+      return outcome
+    }
+    const outcome = await processRevisionPayload(options, row, payload, report)
+    return outcome
+  } catch (error) {
+    return retryOrFail(options, row, error, report)
+  }
+}
+
+async function processRevisionPayload(
+  options: OutboxWorkerOptions,
+  row: OutboxRow,
+  payload: RevisionOutboxPayload,
+  report: DrainReport
+): Promise<'done' | 'awaiting' | 'failed'> {
+  const listed = REV_SHORT_LENGTHS.indexOf(
+    payload.revShort.length as (typeof REV_SHORT_LENGTHS)[number]
+  )
+  let length = payload.revShort.length
+  let widening = listed >= 0 ? listed : 0
+
+  while (true) {
+    try {
+      const exported = await exportRevision(options, payload, length)
+      await completeRevision(options, row, payload, report, exported.kaName)
+      return 'done'
+    } catch (error) {
+      if (!(error instanceof DkgError)) throw error
+      if (error.status === 503 && error.recoveryJobId) {
+        options.store.updateOutbox(row.id, {
+          state: 'awaiting_recovery',
+          recovery_job_id: error.recoveryJobId,
+          last_error: error.message,
+          updated_at: nowIso(options)
+        })
+        options.store.upsertDkgJob({
+          job_id: error.recoveryJobId,
+          kind: 'swm-share',
+          ka_name: payload.kaName,
+          state: 'queued',
+          last_seen_at: nowIso(options)
+        })
+        return 'awaiting'
+      }
+      if (!isConflict(error)) throw error
+
+      const short = revisionShort(payload.envelope.revisionId, length)
+      const name = revisionKaName(payload.pageKey, short)
+      const ownerRevisionId = await readKaRevisionId(options.dkg, name, payload.contextGraphId, payload.pageKey, short)
+      if (ownerRevisionId === payload.envelope.revisionId) {
+        await completeRevision(options, row, payload, report, name)
+        return 'done'
+      }
+      const widened = nextShortLength(length)
+      if (widened === undefined || widening >= REV_SHORT_LENGTHS.length - 1) {
+        throw new DkgError({
+          message: `KA name collision persisted to 64 hex characters for ${payload.envelope.revisionId}`,
+          status: 409,
+          code: 'SHARE_OWNER_CONFLICT'
+        })
+      }
+      length = widened
+      widening += 1
+    }
+  }
+}
+
+async function exportRevision(
+  options: OutboxWorkerOptions,
+  payload: RevisionOutboxPayload,
+  shortLength: number
+): Promise<{ kaName: string }> {
+  const contextGraphId = payload.contextGraphId
+  const short = revisionShort(payload.envelope.revisionId, shortLength)
+  const parts = buildRevisionParts({
+    revision: payload.envelope,
+    pageKey: payload.pageKey,
+    revShort: short,
+    chunks: payload.chunks,
+    ...(options.maxKaBytes === undefined ? {} : { maxKaBytes: options.maxKaBytes })
+  })
+
+  for (const part of parts) {
+    const exists = await createPart(options.dkg, contextGraphId, part.name, part.quads)
+    if (exists) {
+      const ownerRevisionId = await readKaRevisionId(
+        options.dkg,
+        part.name,
+        contextGraphId,
+        payload.pageKey,
+        short
+      )
+      if (ownerRevisionId !== payload.envelope.revisionId) {
+        throw new DkgError({
+          message: `KA ${part.name} belongs to a different revision`,
+          status: 409,
+          code: 'SHARE_OWNER_CONFLICT'
+        })
+      }
+      try {
+        const ka = await options.dkg.getKnowledgeAsset(part.name, contextGraphId)
+        if (ka.state === 'finalized' || ka.state === 'swm' || ka.state === 'swm-shared') continue
+      } catch {
+        // A KA that cannot be read is re-finalized below.
+      }
+    }
+    await options.dkg.finalizeWm(part.name, { contextGraphId })
+    await options.dkg.shareSwm(part.name, { contextGraphId })
+  }
+
+  return { kaName: parts[0]!.name }
+}
+
+async function createPart(
+  dkg: DkgClient,
+  contextGraphId: string,
+  name: string,
+  quads: DkgQuad[]
+): Promise<boolean> {
+  try {
+    await dkg.createKnowledgeAsset({ contextGraphId, name, quads, finalize: false })
+    return false
+  } catch (error) {
+    if (error instanceof DkgError && (error.status === 409 || isConflict(error))) return true
+    throw error
+  }
+}
+
+async function readKaRevisionId(
+  dkg: DkgClient,
+  name: string,
+  contextGraphId: string,
+  pageKey: string,
+  short: string
+): Promise<string | undefined> {
+  try {
+    let ka: { revisionId?: string | undefined; quads?: unknown }
+    try {
+      ka = await dkg.getKnowledgeAssetLayer(name, 'swm', contextGraphId)
+    } catch {
+      ka = await dkg.getKnowledgeAsset(name, contextGraphId)
+    }
+    if (ka.revisionId) return ka.revisionId
+    const quads = Array.isArray(ka.quads) ? (ka.quads as DkgQuad[]) : []
+    const match = quads.find((entry) => entry.predicate === `${WJD_NS}revisionId`)
+    const value = match?.object
+    if (typeof value === 'string') return value
+    if (value && typeof value === 'object' && 'value' in value) return value.value
+  } catch {
+    // Fall through to the SPARQL read.
+  }
+
+  try {
+    const result = await dkg.querySparql({
+      sparql: `SELECT ?revisionId WHERE { <${revisionIri(pageKey, short)}> <${WJD_NS}revisionId> ?revisionId } LIMIT 1`,
+      contextGraphId,
+      view: 'shared-working-memory'
+    })
+    return firstBindingValue(result, 'revisionId')
+  } catch {
+    return undefined
+  }
+}
+
+function firstBindingValue(result: Record<string, unknown>, key: string): string | undefined {
+  const bindings = result.bindings
+  if (!Array.isArray(bindings) || bindings.length === 0) return undefined
+  const first = bindings[0]
+  if (!first || typeof first !== 'object') return undefined
+  const raw = (first as Record<string, unknown>)[key] ?? (first as Record<string, unknown>)[`?${key}`]
+  if (typeof raw === 'string') return raw
+  if (raw && typeof raw === 'object' && 'value' in raw) {
+    const value = (raw as { value: unknown }).value
+    return typeof value === 'string' ? value : undefined
+  }
+  return undefined
+}
+
+async function completeRevision(
+  options: OutboxWorkerOptions,
+  row: OutboxRow,
+  payload: RevisionOutboxPayload,
+  report: DrainReport,
+  kaNameOverride?: string
+): Promise<void> {
+  const store = options.store
+  const state = store.getPageState(payload.contextGraphId, payload.pageId)
+  if (!state) throw new Error(`page_state missing for ${payload.pageId}`)
+
+  const revision = payload.envelope
+  const deleted = revision.operation === 'delete'
+  const timestamp = nowIso(options)
+  const revisionRow: RevisionRow = {
+    revision_id: revision.revisionId,
+    global_page_id: revision.pageId,
+    parents_json: JSON.stringify(revision.parentRevisionIds),
+    author_identity: revision.authorIdentity,
+    origin_workspace_id: revision.workspaceId,
+    schema_version: revision.schemaVersion,
+    path: revision.path,
+    locale: revision.locale,
+    title: revision.title,
+    deleted: deleted ? 1 : 0,
+    content_hash: revision.contentHash,
+    body: deleted ? null : Buffer.from(revision.content, 'utf8'),
+    chunk_hashes_json: JSON.stringify(payload.chunks.map((chunk) => chunk.sha256)),
+    ka_name: kaNameOverride ?? payload.kaName,
+    acceptance: 'accepted',
+    received_at: timestamp,
+    applied_at: null
+  }
+  const pageState: PageStateRow = {
+    ...state,
+    last_exported_rev_id: revision.revisionId,
+    accepted_head_ids_json: JSON.stringify([revision.revisionId]),
+    wiki_version_id: state.wiki_version_id,
+    state: deleted ? 'tombstoned' : 'synced',
+    last_error: null,
+    updated_at: timestamp
+  }
+  store.recordRevisionExport({
+    revision: revisionRow,
+    kaName: kaNameOverride ?? payload.kaName,
+    pageState,
+    outboxId: row.id,
+    updatedAt: timestamp
+  })
+  report.exported += 1
+
+  const previous = readHeadState(store, payload.contextGraphId, payload.pageId)
+  const generation = (previous?.generation ?? 0) + 1
+  enqueueHeadUpdate(store, {
+    workspaceId: payload.workspaceId,
+    contextGraphId: payload.contextGraphId,
+    pageId: payload.pageId,
+    kaName: headKaName(pageKeyFor(payload.pageId), workspaceShortFor(payload.workspaceId)),
+    acceptedHead: [revision.revisionId],
+    proposedTip: [],
+    updatedAt: timestamp,
+    generation
+  })
+
+  await announce(options, {
+    kind: 'revision-available',
+    contextGraphId: payload.contextGraphId,
+    workspaceId: payload.workspaceId,
+    pageId: payload.pageId,
+    revisionId: revision.revisionId,
+    kaName: kaNameOverride ?? payload.kaName
+  })
+}
+
+async function processHeadPayload(
+  options: OutboxWorkerOptions,
+  row: OutboxRow,
+  payload: HeadOutboxPayload,
+  report: DrainReport
+): Promise<'done' | 'awaiting' | 'failed'> {
+  const store = options.store
+  const previous = readHeadState(store, payload.contextGraphId, payload.pageId)
+  if (previous && previous.generation >= payload.generation) {
+    store.updateOutbox(row.id, { state: 'done', updated_at: nowIso(options) })
+    return 'done'
+  }
+
+  const quads = buildHeadQuads({
+    pageId: payload.pageId,
+    workspace: payload.workspaceId,
+    workspaceShort: workspaceShortFor(payload.workspaceId),
+    acceptedHead: payload.acceptedHead,
+    proposedTip: payload.proposedTip,
+    updatedAt: payload.updatedAt,
+    generation: payload.generation
+  })
+
+  let seeded = true
+  try {
+    await options.dkg.pullFromWm(payload.kaName, {
+      contextGraphId: payload.contextGraphId,
+      layer: 'swm',
+      onConflict: 'replace'
+    })
+  } catch (error) {
+    if (error instanceof DkgError && error.status === 404) seeded = false
+    else throw error
+  }
+
+  if (!seeded) {
+    try {
+      await options.dkg.createKnowledgeAsset({
+        contextGraphId: payload.contextGraphId,
+        name: payload.kaName,
+        quads,
+        finalize: true
+      })
+    } catch (error) {
+      if (!(error instanceof DkgError) || !(error.status === 409 || isConflict(error))) throw error
+      await options.dkg.writeWm(payload.kaName, { contextGraphId: payload.contextGraphId, quads })
+      await options.dkg.finalizeWm(payload.kaName, { contextGraphId: payload.contextGraphId })
+    }
+  } else {
+    await options.dkg.writeWm(payload.kaName, { contextGraphId: payload.contextGraphId, quads })
+    await options.dkg.finalizeWm(payload.kaName, { contextGraphId: payload.contextGraphId })
+  }
+  await options.dkg.shareSwm(payload.kaName, { contextGraphId: payload.contextGraphId })
+
+  const state: HeadState = {
+    kaName: payload.kaName,
+    acceptedHead: payload.acceptedHead,
+    proposedTip: payload.proposedTip,
+    generation: payload.generation,
+    updatedAt: payload.updatedAt
+  }
+  store.setCursor(headCursorKey(payload.contextGraphId, payload.pageId), JSON.stringify(state))
+  store.updateOutbox(row.id, { state: 'done', updated_at: nowIso(options) })
+  report.heads += 1
+  return 'done'
+}
+
+function retryOrFail(
+  options: OutboxWorkerOptions,
+  row: OutboxRow,
+  error: unknown,
+  report: DrainReport
+): 'failed' {
+  const timestamp = nowIso(options)
+  const maxAttempts = options.maxAttempts ?? 8
+  const dkgError = error instanceof DkgError ? error : undefined
+  const permanent =
+    dkgError !== undefined &&
+    (dkgError.status === 400 ||
+      dkgError.status === 401 ||
+      dkgError.status === 403 ||
+      dkgError.status === 422 ||
+      dkgError.code === 'OVERSIZED_RDF_LITERAL')
+  const exhausted = row.attempts >= maxAttempts
+  const message = (error as Error).message
+
+  if (permanent || exhausted) {
+    options.store.updateOutbox(row.id, {
+      state: 'failed',
+      last_error: message,
+      updated_at: timestamp
+    })
+    report.failed += 1
+    return 'failed'
+  }
+
+  const next = new Date(
+    Date.parse(timestamp) + backoffMs(row.attempts, options.jitter ?? Math.random)
+  ).toISOString()
+  options.store.updateOutbox(row.id, {
+    state: 'pending',
+    next_attempt_at: next,
+    last_error: message,
+    updated_at: timestamp
+  })
+  report.retried += 1
+  return 'failed'
+}
+
+async function announce(
+  options: OutboxWorkerOptions,
+  message: Record<string, unknown>
+): Promise<void> {
+  const peers = options.peers ?? []
+  if (peers.length === 0) return
+  const text = JSON.stringify(message)
+  await Promise.all(
+    peers.map((peer) =>
+      options.dkg.sendChat({ to: peer, text }).catch(() => undefined)
+    )
+  )
+}
+
+function nowIso(options: { now?: () => Date }): string {
+  return (options.now?.() ?? new Date()).toISOString()
+}
+
+/**
+ * Rebuild advisory heads from local `revisions` after a failed head update. Rows
+ * are enqueued; the caller drains them.
+ */
+export function repairHeads(options: OutboxWorkerOptions): number {
+  const store = options.store
+  const workspaceShort = workspaceShortFor(options.workspace.workspaceId)
+  let queued = 0
+
+  for (const state of store.listPageStates()) {
+    if (state.context_graph_id !== options.workspace.contextGraphId) continue
+    const revisions = store.listRevisionsByPage(state.global_page_id)
+    const accepted = revisions.filter((revision) => revision.acceptance === 'accepted')
+    const proposed = revisions.filter((revision) => revision.acceptance === 'proposed')
+    if (accepted.length === 0) continue
+
+    const acceptedHead = [
+      state.last_exported_rev_id ?? accepted[accepted.length - 1]!.revision_id
+    ]
+    const proposedTip = proposed.map((revision) => revision.revision_id)
+    const kaName = headKaName(pageKeyFor(state.global_page_id), workspaceShort)
+    const previous = readHeadState(store, state.context_graph_id, state.global_page_id)
+    if (
+      previous &&
+      previous.kaName === kaName &&
+      sameIds(previous.acceptedHead, acceptedHead) &&
+      sameIds(previous.proposedTip, proposedTip)
+    ) {
+      continue
+    }
+
+    enqueueHeadUpdate(store, {
+      workspaceId: options.workspace.workspaceId,
+      contextGraphId: state.context_graph_id,
+      pageId: state.global_page_id,
+      kaName,
+      acceptedHead,
+      proposedTip,
+      updatedAt: nowIso(options),
+      generation: (previous?.generation ?? 0) + 1,
+      force: true
+    })
+    queued += 1
+  }
+  return queued
+}
+
+function sameIds(left: readonly string[], right: readonly string[]): boolean {
+  if (left.length !== right.length) return false
+  const set = new Set(left)
+  return right.every((id) => set.has(id))
+}

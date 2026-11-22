@@ -21,6 +21,7 @@ host, not in CI.
 
 | Area | Cases |
 | --- | --- |
+| Quad builder | Deterministic predicate set; exact `wjd:Revision`/`wjd:presentation` fields; `…-p2` split round-trips every chunk; head fields (exists: `tests/unit/quads.test.ts`) |
 | `chunker` | ASCII/emoji/NUL byte accounting; round-trip equality; never over budget; paragraph backoff; invalid budget (exists: `tests/unit/chunker.test.ts`) |
 | JCS canonicalizer | Key ordering by UTF-16 code unit; no whitespace; UTF-8; stable across runs; emoji and control characters |
 | Revision identity | Reordering `parentRevisionIds` changes the id; whitespace-only body change changes `contentHash`; a metadata-only rename changes `revisionId`; chunk budget change does **not** change `revisionId` |
@@ -35,17 +36,17 @@ host, not in CI.
 
 Recorded once from the pinned versions, committed as JSON, replayed in CI:
 
-- `fixtures/wikijs/page-get.json` — page response (P1, gate G4; no `versionId`)
-- `fixtures/wikijs/page-patch-200.json` — update response (`{ ok, message, page }`)
-- `fixtures/wikijs/page-patch-423.json` — `pageEditLocked`
-- `fixtures/wikijs/page-create-200.json`
-- `fixtures/wikijs/page-search.json` — `{ results, totalHits }`
-- `fixtures/wikijs/page-deleted.json` — recycle-bin entry with `pageId`, `icon`, `editor`, `deletedBy`
-- `fixtures/wikijs/suggestion-create.json` (P6, gate G3; `{ ok, submission: { id, updatedAt } }`)
-- `fixtures/dkg/ka-create.json`, `ka-swm-share-503.json`, `ka-state.json`
-- `fixtures/dkg/oversized-literal-400.json`
-- `fixtures/dkg/sse-memory-graph-changed.txt`, `sse-project-synced.txt`
-- `fixtures/dkg/chat-body-limit-413.json`
+- `tests/fixtures/wikijs-3.5.0/page-get.json` — page response (P1, gate G4; no `versionId`)
+- `tests/fixtures/wikijs-3.5.0/page-patch-200.json` — update response (`{ ok, message, page }`)
+- `tests/fixtures/wikijs-3.5.0/page-patch-423.json` — `pageEditLocked`
+- `tests/fixtures/wikijs-3.5.0/page-create-200.json`
+- `tests/fixtures/wikijs-3.5.0/page-search.json` — `{ results, totalHits }`
+- `tests/fixtures/wikijs-3.5.0/page-deleted.json` — recycle-bin entry with `pageId`, `icon`, `editor`, `deletedBy`
+- `tests/fixtures/wikijs-3.5.0/suggestion-create.json` (P6, gate G3; `{ ok, submission: { id, updatedAt } }`)
+- `tests/fixtures/dkg-10.0.27/ka-create.json`, `swm-share-503.json`, `ka-state.json`
+- `tests/fixtures/dkg-10.0.27/oversized-literal-400.json`
+- `tests/fixtures/dkg-10.0.27/sse-memory-graph-changed.txt`, `sse-project-synced.txt`
+- `tests/fixtures/dkg-10.0.27/chat-body-limit-413.json`
 
 Fixture rule: a fixture without the pinned revision in its filename or header is
 rejected in review. If upstream changes a shape, the contract test fails before the
@@ -81,7 +82,9 @@ integration test does.
     receives it; both converge.
 21. **Rehydration** — author offline, SWM expired, peer re-shares from `revisions`;
     `revisionId` and `contentHash` match; `fidelity: restored`.
-22. **Chat fallback off** — no page body appears in any chat payload.
+22. **Chat coordination** — manifests (`revision-available`, ACK, inventory,
+    recovery-request) contain no body; a body-bearing message is a ≤64 KiB
+    encrypted fragment that verifies before storage.
 23. **Token scope** — read-only token cannot apply; `manage:*` refused at boot.
 24. **Concurrent builders** — two capture workers for one page serialise; two
     applies for one page serialise.
@@ -133,8 +136,9 @@ Pass criterion: 4/4 kill points, 3/3 replication checks, 2/2 recovery outcomes.
 - Fuzz the JCS canonicalizer with key-order permutations and lone surrogates.
 - Config fuzz: non-loopback DKG URL, short tokens, missing site id, empty namespace
   list, `manage:*` token.
-- Assert that `recovery.chatFallback=false` means no `wjd:body`-like content in any
-  outbound chat payload.
+- Assert that coordination manifests contain no `wjd:body`-like content, and that
+  any body-bearing chat message is chunked (≤64 KiB), E2E encrypted and audited
+  (`FEASIBILITY_REPORT.md` §3.1).
 
 ## 8. Performance
 
@@ -168,6 +172,6 @@ three-node demo.
 | P2 | Happy outbound + replay + dry-run quad diff + head repair |
 | P3 | Inbound fast-forward/create, loop prevention, `423`, `path_conflict`, SSE reconnect |
 | P4 | Divergence retained, merge validation, ACK/inventory exchange, gap request |
-| P5 | Post-TTL rehydration from a peer, chat fallback gating, drill 4/4, `UNRECOVERABLE` |
+| P5 | Post-TTL rehydration from a peer, chunked encrypted chat transport, drill 4/4, `UNRECOVERABLE` |
 | P6 | Twelve §21 tools, untrusted envelopes, proposal → approval → capture trace |
 | P7 | Security + fuzz + licence + perf, three-node demo, pilot sign-off |

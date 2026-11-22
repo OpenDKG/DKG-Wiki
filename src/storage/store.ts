@@ -81,6 +81,41 @@ export interface AuditEntry {
   error_code: string | null
 }
 
+export interface DkgJobRow {
+  job_id: string
+  kind: string
+  ka_name: string | null
+  state: string
+  last_seen_at: string
+}
+
+export interface WebhookDeliveryRow {
+  id: string
+  received_at: string
+  event: string
+  site_id: string | null
+  page_id: string | null
+  remote_addr: string | null
+  accepted: number
+}
+
+export interface OutboxUpdate {
+  state?: string
+  attempts?: number
+  next_attempt_at?: string | null
+  recovery_job_id?: string | null
+  last_error?: string | null
+  updated_at?: string
+}
+
+export interface RecordRevisionExportInput {
+  revision: RevisionRow
+  kaName: string
+  pageState: PageStateRow
+  outboxId: string
+  updatedAt: string
+}
+
 export interface OpenStoreOptions {
   dataDir: string
   filename?: string
@@ -111,8 +146,20 @@ export interface Store {
   appendRevision(row: RevisionRow): boolean
   getRevision(revisionId: string): RevisionRow | undefined
   setAcceptance(revisionId: string, acceptance: RevisionRow['acceptance']): void
+  findRevisionByKaName(kaName: string): RevisionRow | undefined
+  hasKaName(kaName: string): boolean
+  listRevisionsByPage(globalPageId: string): RevisionRow[]
   enqueueOutbox(row: OutboxRow): boolean
   getOutboxByKey(idempotencyKey: string): OutboxRow | undefined
+  claimOutboxBatch(limit: number, now: string): OutboxRow[]
+  updateOutbox(id: string, patch: OutboxUpdate): void
+  recoverInflightOutbox(now: string): number
+  listAwaitingRecoveryOutbox(): OutboxRow[]
+  countOutboxByState(): Record<string, number>
+  upsertDkgJob(row: DkgJobRow): void
+  getDkgJob(jobId: string): DkgJobRow | undefined
+  recordRevisionExport(input: RecordRevisionExportInput): void
+  recordWebhookDelivery(row: WebhookDeliveryRow): boolean
   getCursor(id: string): string | undefined
   setCursor(id: string, value: string): void
   writeAudit(entry: AuditEntry): void
@@ -124,8 +171,57 @@ export function ensureDataDir(dataDir: string): void {
   chmodSync(dataDir, 0o700)
 }
 
-function initialize(db: Database.Database): void {
-  const existing = db
+function insertRevision(db: Database.Database, row: RevisionRow): boolean {
+  const result = db
+    .prepare(
+      `INSERT OR IGNORE INTO revisions
+         (revision_id, global_page_id, parents_json, author_identity, origin_workspace_id,
+          schema_version, path, locale, title, deleted, content_hash, body,
+          chunk_hashes_json, ka_name, acceptance, received_at, applied_at)
+       VALUES
+         (@revision_id, @global_page_id, @parents_json, @author_identity, @origin_workspace_id,
+          @schema_version, @path, @locale, @title, @deleted, @content_hash, @body,
+          @chunk_hashes_json, @ka_name, @acceptance, @received_at, @applied_at)`
+    )
+    .run({
+      ...row,
+      // Store the durable body compressed; tombstones keep NULL.
+      body: row.body === null ? null : deflateSync(row.body)
+    })
+  return result.changes > 0
+}
+
+function inflateRevision(row: RevisionRow): RevisionRow {
+  return { ...row, body: row.body === null ? null : inflateSync(row.body) }
+}
+
+function upsertPageStateRow(db: Database.Database, row: PageStateRow): void {
+  db.prepare(
+    `INSERT INTO page_state
+       (context_graph_id, global_page_id, wiki_site_id, wiki_page_id, path, locale,
+        is_private_flag, accepted_head_ids_json, last_applied_rev_id, last_exported_rev_id,
+        wiki_version_id, state, last_error, updated_at)
+     VALUES
+       (@context_graph_id, @global_page_id, @wiki_site_id, @wiki_page_id, @path, @locale,
+        @is_private_flag, @accepted_head_ids_json, @last_applied_rev_id, @last_exported_rev_id,
+        @wiki_version_id, @state, @last_error, @updated_at)
+     ON CONFLICT(context_graph_id, global_page_id) DO UPDATE SET
+       wiki_site_id = excluded.wiki_site_id,
+       wiki_page_id = excluded.wiki_page_id,
+       path = excluded.path,
+       locale = excluded.locale,
+       is_private_flag = excluded.is_private_flag,
+       accepted_head_ids_json = excluded.accepted_head_ids_json,
+       last_applied_rev_id = excluded.last_applied_rev_id,
+       last_exported_rev_id = excluded.last_exported_rev_id,
+       wiki_version_id = excluded.wiki_version_id,
+       state = excluded.state,
+       last_error = excluded.last_error,
+       updated_at = excluded.updated_at`
+  ).run(row)
+}
+
+function initialize(db: Database.Database): void {  const existing = db
     .prepare(`SELECT name FROM sqlite_master WHERE type = 'table' AND name = 'schema_meta'`)
     .get() as { name: string } | undefined
 
@@ -221,61 +317,42 @@ export function openStore(options: OpenStoreOptions): Store {
       return db.prepare('SELECT * FROM page_state').all() as PageStateRow[]
     },
     upsertPageState(row) {
-      db.prepare(
-        `INSERT INTO page_state
-           (context_graph_id, global_page_id, wiki_site_id, wiki_page_id, path, locale,
-            is_private_flag, accepted_head_ids_json, last_applied_rev_id, last_exported_rev_id,
-            wiki_version_id, state, last_error, updated_at)
-         VALUES
-           (@context_graph_id, @global_page_id, @wiki_site_id, @wiki_page_id, @path, @locale,
-            @is_private_flag, @accepted_head_ids_json, @last_applied_rev_id, @last_exported_rev_id,
-            @wiki_version_id, @state, @last_error, @updated_at)
-         ON CONFLICT(context_graph_id, global_page_id) DO UPDATE SET
-           wiki_site_id = excluded.wiki_site_id,
-           wiki_page_id = excluded.wiki_page_id,
-           path = excluded.path,
-           locale = excluded.locale,
-           is_private_flag = excluded.is_private_flag,
-           accepted_head_ids_json = excluded.accepted_head_ids_json,
-           last_applied_rev_id = excluded.last_applied_rev_id,
-           last_exported_rev_id = excluded.last_exported_rev_id,
-           wiki_version_id = excluded.wiki_version_id,
-           state = excluded.state,
-           last_error = excluded.last_error,
-           updated_at = excluded.updated_at`
-      ).run(row)
+      upsertPageStateRow(db, row)
     },
     appendRevision(row) {
-      const result = db
-        .prepare(
-          `INSERT OR IGNORE INTO revisions
-             (revision_id, global_page_id, parents_json, author_identity, origin_workspace_id,
-              schema_version, path, locale, title, deleted, content_hash, body,
-              chunk_hashes_json, ka_name, acceptance, received_at, applied_at)
-           VALUES
-             (@revision_id, @global_page_id, @parents_json, @author_identity, @origin_workspace_id,
-              @schema_version, @path, @locale, @title, @deleted, @content_hash, @body,
-              @chunk_hashes_json, @ka_name, @acceptance, @received_at, @applied_at)`
-        )
-        .run({
-          ...row,
-          // Store the durable body compressed; tombstones keep NULL.
-          body: row.body === null ? null : deflateSync(row.body)
-        })
-      return result.changes > 0
+      return insertRevision(db, row)
     },
     getRevision(revisionId) {
       const row = db.prepare('SELECT * FROM revisions WHERE revision_id = ?').get(revisionId) as
         | RevisionRow
         | undefined
-      if (!row) return undefined
-      return { ...row, body: row.body === null ? null : inflateSync(row.body) }
+      return row ? inflateRevision(row) : undefined
     },
     setAcceptance(revisionId, acceptance) {
       db.prepare('UPDATE revisions SET acceptance = ? WHERE revision_id = ?').run(
         acceptance,
         revisionId
       )
+    },
+    findRevisionByKaName(kaName) {
+      const row = db.prepare('SELECT * FROM revisions WHERE ka_name = ?').get(kaName) as
+        | RevisionRow
+        | undefined
+      return row ? inflateRevision(row) : undefined
+    },
+    hasKaName(kaName) {
+      return (
+        db.prepare('SELECT 1 AS hit FROM revisions WHERE ka_name = ? LIMIT 1').get(kaName) !==
+        undefined
+      )
+    },
+    listRevisionsByPage(globalPageId) {
+      const rows = db
+        .prepare(
+          'SELECT * FROM revisions WHERE global_page_id = ? ORDER BY received_at, revision_id'
+        )
+        .all(globalPageId) as RevisionRow[]
+      return rows.map(inflateRevision)
     },
     enqueueOutbox(row) {
       const result = db
@@ -296,6 +373,113 @@ export function openStore(options: OpenStoreOptions): Store {
       return db
         .prepare('SELECT * FROM outbox WHERE idempotency_key = ?')
         .get(idempotencyKey) as OutboxRow | undefined
+    },
+    claimOutboxBatch(limit, now) {
+      return db.transaction(() => {
+        const rows = db
+          .prepare(
+            `SELECT * FROM outbox
+             WHERE state = 'pending'
+               AND (next_attempt_at IS NULL OR next_attempt_at <= ?)
+             ORDER BY created_at, id
+             LIMIT ?`
+          )
+          .all(now, limit) as OutboxRow[]
+        const update = db.prepare(
+          `UPDATE outbox
+           SET state = 'inflight', attempts = attempts + 1, updated_at = ?
+           WHERE id = ? AND state = 'pending'`
+        )
+        const claimed: OutboxRow[] = []
+        for (const row of rows) {
+          if (update.run(now, row.id).changes === 0) continue
+          claimed.push({ ...row, state: 'inflight', attempts: row.attempts + 1, updated_at: now })
+        }
+        return claimed
+      })()
+    },
+    updateOutbox(id, patch) {
+      const columns: string[] = []
+      const values: unknown[] = []
+      const assign = (column: string, value: unknown): void => {
+        columns.push(`${column} = ?`)
+        values.push(value)
+      }
+      if (patch.state !== undefined) assign('state', patch.state)
+      if (patch.attempts !== undefined) assign('attempts', patch.attempts)
+      if (patch.next_attempt_at !== undefined) assign('next_attempt_at', patch.next_attempt_at)
+      if (patch.recovery_job_id !== undefined) assign('recovery_job_id', patch.recovery_job_id)
+      if (patch.last_error !== undefined) assign('last_error', patch.last_error)
+      if (patch.updated_at !== undefined) assign('updated_at', patch.updated_at)
+      if (columns.length === 0) return
+      db.prepare(`UPDATE outbox SET ${columns.join(', ')} WHERE id = ?`).run(...values, id)
+    },
+    recoverInflightOutbox(now) {
+      return db.transaction(() => {
+        const pending = db
+          .prepare(
+            `UPDATE outbox SET state = 'pending', updated_at = ?
+             WHERE state = 'inflight' AND recovery_job_id IS NULL`
+          )
+          .run(now).changes
+        const awaiting = db
+          .prepare(
+            `UPDATE outbox SET state = 'awaiting_recovery', updated_at = ?
+             WHERE state = 'inflight' AND recovery_job_id IS NOT NULL`
+          )
+          .run(now).changes
+        return pending + awaiting
+      })()
+    },
+    listAwaitingRecoveryOutbox() {
+      return db
+        .prepare(`SELECT * FROM outbox WHERE state = 'awaiting_recovery' ORDER BY created_at, id`)
+        .all() as OutboxRow[]
+    },
+    countOutboxByState() {
+      const rows = db
+        .prepare('SELECT state, COUNT(*) AS count FROM outbox GROUP BY state')
+        .all() as Array<{ state: string; count: number }>
+      return Object.fromEntries(rows.map((row) => [row.state, row.count]))
+    },
+    upsertDkgJob(row) {
+      db.prepare(
+        `INSERT INTO dkg_job (job_id, kind, ka_name, state, last_seen_at)
+         VALUES (@job_id, @kind, @ka_name, @state, @last_seen_at)
+         ON CONFLICT(job_id) DO UPDATE SET
+           kind = excluded.kind,
+           ka_name = excluded.ka_name,
+           state = excluded.state,
+           last_seen_at = excluded.last_seen_at`
+      ).run(row)
+    },
+    getDkgJob(jobId) {
+      return db.prepare('SELECT * FROM dkg_job WHERE job_id = ?').get(jobId) as
+        | DkgJobRow
+        | undefined
+    },
+    recordRevisionExport(input) {
+      db.transaction(() => {
+        insertRevision(db, { ...input.revision, ka_name: input.kaName })
+        upsertPageStateRow(db, input.pageState)
+        db.prepare(
+          `UPDATE outbox
+           SET state = 'done', recovery_job_id = NULL, last_error = NULL, updated_at = ?
+           WHERE id = ?`
+        ).run(input.updatedAt, input.outboxId)
+      })()
+    },
+    recordWebhookDelivery(row) {
+      const result = db
+        .prepare(
+          `INSERT INTO webhook_delivery
+             (id, received_at, event, site_id, page_id, remote_addr, accepted)
+           VALUES
+             (@id, @received_at, @event, @site_id, @page_id, @remote_addr, @accepted)
+           ON CONFLICT(id) DO NOTHING`
+        )
+        .run(row)
+      return result.changes > 0
     },
     getCursor(id) {
       const row = db.prepare('SELECT value FROM sync_cursor WHERE id = ?').get(id) as

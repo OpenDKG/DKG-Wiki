@@ -3,6 +3,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import Database from 'better-sqlite3'
 import { afterEach, describe, expect, it } from 'vitest'
+import { REVISION_SCHEMA_VERSION } from '../../src/domain/revisions/envelope.js'
 import { openStore, type RevisionRow, type WorkspaceRow } from '../../src/storage/store.js'
 
 const directories: string[] = []
@@ -32,7 +33,7 @@ const revision = (id: string): RevisionRow => ({
   parents_json: '[]',
   author_identity: 'did:dkg:agent:0xabc',
   origin_workspace_id: workspace.workspace_id,
-  schema_version: 1,
+  schema_version: REVISION_SCHEMA_VERSION,
   path: '/docs/guide',
   locale: 'en',
   title: 'Guide',
@@ -206,6 +207,115 @@ describe('sqlite store', () => {
       idempotency_key: 'key-1',
       error_code: 'CROSS_GRAPH_MOVE_BLOCKED'
     })
+    store.close()
+  })
+
+  it('drives the outbox state machine and commits exports atomically', () => {
+    const store = openStore({ dataDir: dataDir() })
+    const globalPageId = 'urn:uuid:11111111-1111-4111-8111-111111111111'
+    const pageState = {
+      context_graph_id: 'docs',
+      global_page_id: globalPageId,
+      wiki_site_id: workspace.site_id,
+      wiki_page_id: '22222222-2222-4222-8222-222222222222',
+      path: '/docs/guide',
+      locale: 'en',
+      is_private_flag: 0,
+      accepted_head_ids_json: '[]',
+      last_applied_rev_id: null,
+      last_exported_rev_id: null,
+      wiki_version_id: null,
+      state: 'pending',
+      last_error: null,
+      updated_at: '2026-11-21T10:00:00.000Z'
+    }
+    store.upsertPageState(pageState)
+
+    const outboxRow = (id: string, key: string, state = 'pending') => ({
+      id,
+      idempotency_key: key,
+      context_graph_id: 'docs',
+      global_page_id: globalPageId,
+      kind: 'revision',
+      payload_json: '{}',
+      state,
+      attempts: 0,
+      next_attempt_at: null,
+      recovery_job_id: null,
+      last_error: null,
+      created_at: '2026-11-21T10:00:00.000Z',
+      updated_at: '2026-11-21T10:00:00.000Z'
+    })
+    store.enqueueOutbox(outboxRow('out-1', 'key-1'))
+    store.enqueueOutbox(outboxRow('out-2', 'key-2'))
+    store.enqueueOutbox({
+      ...outboxRow('out-3', 'key-3'),
+      next_attempt_at: '2026-11-21T11:00:00.000Z'
+    })
+
+    const claimed = store.claimOutboxBatch(2, '2026-11-21T10:01:00.000Z')
+    expect(claimed.map((row) => row.id)).toEqual(['out-1', 'out-2'])
+    expect(claimed[0]!.attempts).toBe(1)
+    expect(claimed.every((row) => row.state === 'inflight')).toBe(true)
+    expect(store.claimOutboxBatch(2, '2026-11-21T10:01:00.000Z')).toHaveLength(0)
+
+    store.updateOutbox('out-1', {
+      state: 'awaiting_recovery',
+      recovery_job_id: 'job-1',
+      updated_at: '2026-11-21T10:02:00.000Z'
+    })
+    expect(store.recoverInflightOutbox('2026-11-21T10:03:00.000Z')).toBe(1)
+    expect(store.getOutboxByKey('key-2')?.state).toBe('pending')
+    expect(store.listAwaitingRecoveryOutbox().map((row) => row.id)).toEqual(['out-1'])
+    expect(store.countOutboxByState()).toMatchObject({ pending: 2, awaiting_recovery: 1 })
+
+    store.upsertDkgJob({
+      job_id: 'job-1',
+      kind: 'swm-share',
+      ka_name: 'wj-rev-1',
+      state: 'running',
+      last_seen_at: '2026-11-21T10:03:00.000Z'
+    })
+    store.upsertDkgJob({
+      job_id: 'job-1',
+      kind: 'swm-share',
+      ka_name: 'wj-rev-1',
+      state: 'succeeded',
+      last_seen_at: '2026-11-21T10:04:00.000Z'
+    })
+    expect(store.getDkgJob('job-1')?.state).toBe('succeeded')
+
+    const row = revision('5')
+    store.recordRevisionExport({
+      revision: { ...row, global_page_id: globalPageId },
+      kaName: 'wj-rev-test',
+      pageState: {
+        ...pageState,
+        last_exported_rev_id: row.revision_id,
+        accepted_head_ids_json: JSON.stringify([row.revision_id]),
+        state: 'synced',
+        updated_at: '2026-11-21T10:05:00.000Z'
+      },
+      outboxId: 'out-1',
+      updatedAt: '2026-11-21T10:05:00.000Z'
+    })
+    expect(store.getOutboxByKey('key-1')?.state).toBe('done')
+    expect(store.getPageState('docs', globalPageId)?.last_exported_rev_id).toBe(row.revision_id)
+    expect(store.hasKaName('wj-rev-test')).toBe(true)
+    expect(store.findRevisionByKaName('wj-rev-test')?.revision_id).toBe(row.revision_id)
+    expect(store.listRevisionsByPage(globalPageId)).toHaveLength(1)
+
+    const delivery = {
+      id: 'delivery-1',
+      received_at: '2026-11-21T10:06:00.000Z',
+      event: 'page:edit',
+      site_id: workspace.site_id,
+      page_id: '22222222-2222-4222-8222-222222222222',
+      remote_addr: '127.0.0.1',
+      accepted: 1
+    }
+    expect(store.recordWebhookDelivery(delivery)).toBe(true)
+    expect(store.recordWebhookDelivery(delivery)).toBe(false)
     store.close()
   })
 

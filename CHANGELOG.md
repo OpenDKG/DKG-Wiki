@@ -7,6 +7,13 @@ All notable changes are recorded here. Format follows
 
 ### Added
 
+- P2 Wiki.js → DKG write path: deterministic `wjd:Revision`/`wjd:Chunk` quads,
+  content-addressed revision KAs with `revIdShort` collision widening and
+  `…-p2` splitting, outbox worker (create → finalize → share, 503 recovery jobs,
+  backoff, owner-conflict dedupe), advisory `wjd:Head` repair, REST re-read
+  capture with tombstones, and a deduplicating webhook handler.
+- `sync --dry-run` now emits a deterministic quad digest and per-workspace diff;
+  live `sync` captures, drains the outbox and repairs heads without `vm/publish`.
 - P1 read-only foundation: multi-workspace Zod configuration (loopback-only DKG,
   forbidden admin scopes refused), JCS revision envelopes and chunking, namespace
   and cross-graph policy, revision-DAG decisions, the SQLite store from

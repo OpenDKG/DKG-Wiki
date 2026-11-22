@@ -46,15 +46,16 @@ the Knowledge Asset.
 capture(siteId, wikiPageId):
   page := GET /_api/sites/{siteId}/pages/{wikiPageId}
   if page.isEditLocked: return                      # locked pages are local policy
+  if page.isLocked: return                          # unknown privacy stays local
+  if publishState != 'published': return            # drafts never export
   if not allowlisted(page.path, page.locale): return # unmapped namespace stays local
-  if isPrivate(page): return                        # safe default is "do not export"
 
   content := page.content
   h       := contentHash(content)                   # sha256 over UTF-8 bytes
 
   ps := page_state[contextGraphId, globalPageId]    # mint globalPageId on first export
   if ps.state == divergent: return                  # resolve explicitly first (§5)
-  if h == contentHash(revisions[ps.last_exported_rev_id]): return   # no-op
+  if unchanged(ps, page, h): return                 # same content, path, title, locale
 
   parents := ps.accepted_head_ids                   # what THIS workspace has accepted
   rev := buildRevision(globalPageId, parents, h, authorIdentity)
@@ -65,6 +66,24 @@ capture(siteId, wikiPageId):
   ps.accepted_head_ids := [rev.id]                  # local fast-forward
 ```
 
+- `unchanged` compares `contentHash`, `deleted`, `path`, `locale` and `title` with
+  the last exported revision. Parent movement does not re-export identical text: a
+  long-lived page whose parent list changes must not mint a revision on every poll.
+- **Tombstones.** A page in the recycle bin (`GET .../pages/deleted`) or a tracked
+  page that answers `404` twice in a row becomes `deleted: true` with
+  `contentHash("")` and `body: null`. Earlier revisions are never removed. A page
+  that reappears after a tombstone exports with `operation: "restore"`.
+- Every outbox row is keyed by
+  `idempotency_key = sha256(workspaceId|pageId|revisionId|kind)` where `kind` is
+  `revision`, `tombstone` or `head`. Replay of the same capture hits `UNIQUE` and
+  writes nothing.
+- Capture is serialised per `(contextGraphId, globalPageId)`; a webhook burst for
+  one page produces at most one in-flight export. A per-scan cap
+  (`maxScanPages`, default 5,000) and an outbox depth cap (`maxOutboxDepth`,
+  default 5,000) bound work; above the cap a capture is skipped and the poller
+  takes over.
+- `createdAt` for a captured revision is the page's `updatedAt` (falling back to
+  export time), so a dry run over an unchanged site is byte-for-byte repeatable.
 - Revision assignment is **not** monotonic-per-site and not clock-derived. It is
   content-addressed and parent-linked, so a clock skew or a restore cannot reorder
   history.
@@ -81,17 +100,30 @@ capture(siteId, wikiPageId):
 
 ```
 POST /api/knowledge-assets            { contextGraphId, name: "wj-rev-<pageKey>-<revIdShort>",
-                                        quads: envelopeQuads + chunkQuads, finalize: true }
+                                        quads: envelopeQuads + chunkQuads, finalize: false }
+POST /api/knowledge-assets/<name>/wm/finalize { contextGraphId }
 POST /api/knowledge-assets/<name>/swm/share   { contextGraphId }
 ```
 
+- The envelope and its chunks are one KA (`create` → `finalize` → `share`) unless
+  the payload exceeds `maxKaBytes`; then part KAs `…-p2`, `…-p3` follow and the base
+  KA carries `wjd:partName` links (DATA_MODEL §2.1).
 - Content addressing makes a duplicate export a **no-op**: retrying the same
   revision, or a peer re-sending it, yields the same KA name. An owner conflict on an
-  identical `revisionId` is success, not failure (verified by comparing the id).
-  Identical content from a *different* author is a content-equal sibling, handled in
-  §5.
+  identical `revisionId` is success, not failure (verified by comparing the id). A
+  conflict with a *different* `revisionId` widens `revIdShort` from 16 to 24/32/48/64
+  hex characters; it never overwrites the existing KA.
 - Chunks are written before the head points at them, so a reader following the head
   never observes a partial revision.
+- **A `201 swm-shared` / `207 wm-sealed` answer means this node's SWM holds the KA;
+  it is not proof any peer received it.** On a zero-chain graph peers may answer
+  `503 CONTEXT_GRAPH_AUTHORITY_UNAVAILABLE` and read zero bindings
+  (`FEASIBILITY_REPORT.md` §3.1). Peer ACK is the only replication success
+  condition (§8); the local response drives only outbox retry.
+- After a successful local share, and when `recovery.peers` is non-empty, the bridge
+  may send a body-free manifest over the always-enabled E2E-encrypted `/api/chat`:
+  `{kind:"revision-available", contextGraphId, workspaceId, pageId, revisionId,
+  kaName}`. Failure to send is advisory and never blocks the export.
 - `swm/share` is the only write to Shared Working Memory and the node encrypts it
   to current graph members.
 - No `vm/publish` in MVP (ADR-0006).
@@ -264,8 +296,10 @@ outbound revisions, and zero when no human edits happened.**
 
 ## 8. Replica acknowledgements and inventories
 
-Revisions replicate through SWM; coordination rides `POST /api/chat`, which is
-E2E encrypted and signed (confirmed). Three message kinds, all body-free:
+Revisions replicate through per-node SWM **and** the always-enabled encrypted
+`/api/chat` transport (`FEASIBILITY_REPORT.md` §3.1); coordination also rides
+`POST /api/chat`, which is E2E encrypted and signed (confirmed). Three coordination
+kinds are body-free:
 
 ```json
 {"kind":"replica-ack","workspaceId":"urn:uuid:…","pageId":"urn:uuid:…",
@@ -281,10 +315,17 @@ E2E encrypted and signed (confirmed). Three message kinds, all body-free:
 
 - ACKs are **advisory**. Their absence never blocks an export; it is reported by
   `wiki_get_sync_status` and retried on the next inventory cycle.
+- A successful local share also emits the body-free `revision-available` manifest
+  above when peers are configured. Peer ACKs, not the share response, confirm
+  replication.
 - Inventories are bounded by the confirmed 256 KiB chat body limit: a large
   workspace pages its inventory, and each page carries a `digest` over the
   canonical JSON so a receiver can detect truncation.
 - Dedupe on `messageId` in `peer_message`; a duplicate is a no-op.
+
+Body-carrying chat messages exist only as the chunked transport in
+`RECOVERY_PROTOCOL.md` §5.3: ≤64 KiB fragments, E2E encrypted by the node,
+integrity-verified on receipt and audited once per revision.
 - A missing revision found by comparing inventories becomes a `recovery-request`,
   never a re-share of an unrelated KA and never a silent gap.
 

@@ -73,8 +73,14 @@ proposals:
   enabled: true
   maxBytes: 262144
 recovery:
-  chatFallback: false       # bodies over /api/chat, encrypted, opt-in (ADR-0006)
+  peers: []                 # graph members for the always-enabled encrypted /api/chat channel
 ```
+
+- The encrypted `/api/chat` transport is not an opt-in flag: on a zero-chain graph
+  per-node SWM does not replicate across peers, so coordination and (chunked,
+  verified) revision transport use `/api/chat` alongside SWM by default
+  (`FEASIBILITY_REPORT.md` §3.1, ADR-0006). `peers` only names who to notify;
+  an empty list sends nothing.
 
 - Path matching is prefix-based on the canonical page path after normalisation; no
   glob, no regex.
@@ -205,5 +211,6 @@ without storing a body or a token. No bodies, no tokens. Retention default 90 da
 11. Inbound revision whose `revisionId` or `contentHash` does not verify → rejected
     and reported, never applied.
 12. `wiki_request_recovery` for a non-allowlisted page → `403`, nothing queued.
-13. `recovery.chatFallback=false` (default) → no page body ever leaves in a chat
-    message.
+13. No page body in any unencrypted surface. Coordination manifests are body-free;
+    a body-bearing `/api/chat` message is a ≤64 KiB fragment, E2E encrypted by the
+    node, `contentHash`-verified on receipt, and audited once per revision.

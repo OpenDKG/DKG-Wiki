@@ -1,0 +1,517 @@
+import { randomUUID } from 'node:crypto'
+import type { WikiPage } from '../adapters/wikijs/client.js'
+import { WikiJsClient, WikiJsError } from '../adapters/wikijs/client.js'
+import type { Chunk } from '../canonical/chunker.js'
+import type { Config, WorkspaceConfig } from '../config/index.js'
+import {
+  REVISION_SCHEMA_VERSION,
+  chunkRevision,
+  computeContentHash,
+  createRevisionEnvelope,
+  type RevisionEnvelope
+} from '../domain/revisions/envelope.js'
+import {
+  detectCrossGraphMove,
+  evaluatePageForExport,
+  matchWorkspace,
+  normalizePath,
+  type PolicyReason,
+  type WorkspacePolicy
+} from '../domain/workspaces/policy.js'
+import {
+  REV_SHORT_LENGTHS,
+  buildRevisionParts,
+  pageKeyFor,
+  quadDigest,
+  revisionKaName,
+  revisionShort,
+  type RevisionPart
+} from '../adapters/dkg/quads.js'
+import type { PageStateRow, Store } from '../storage/store.js'
+import { enqueueRevisionExport } from './outbox.js'
+
+export interface KnownPage {
+  globalPageId: string
+  path: string
+}
+
+export type CaptureSkipReason =
+  | PolicyReason
+  | 'CROSS_GRAPH_MOVE_BLOCKED'
+  | 'DIVERGENT'
+  | 'OUTBOX_FULL'
+  | 'MISSING_PAGE'
+  | 'TOMBSTONED'
+
+export interface CaptureContext {
+  config: Config
+  workspace: WorkspaceConfig
+  policies: readonly WorkspacePolicy[]
+  wiki: WikiJsClient
+  store: Store
+  authorIdentity: string
+  nodeIdentity: string
+  knownPages: ReadonlyMap<string, KnownPage>
+  now?: () => Date
+}
+
+export interface CapturedRevision {
+  page: WikiPage | undefined
+  globalPageId: string
+  revision: RevisionEnvelope
+  chunks: Chunk[]
+  parts: RevisionPart[]
+  quadCount: number
+  quadDigest: string
+  changed: boolean
+  newGlobalId: boolean
+}
+
+export type CaptureResult =
+  | { status: 'planned'; capture: CapturedRevision }
+  | { status: 'queued'; capture: CapturedRevision; outboxId: string }
+  | { status: 'unchanged'; capture: CapturedRevision }
+  | {
+      status: 'skipped'
+      reason: CaptureSkipReason
+      path?: string
+      fromContextGraphId?: string
+      toContextGraphId?: string
+    }
+  | { status: 'error'; path?: string; message: string }
+
+export interface CaptureOptions {
+  mode: 'plan' | 'enqueue'
+  page?: WikiPage
+  locale?: string
+}
+
+const locks = new Map<string, Promise<void>>()
+
+/** One in-flight capture per page; the same helper guards webhook bursts. */
+export async function withPageLock<T>(key: string, fn: () => Promise<T>): Promise<T> {
+  const previous = locks.get(key) ?? Promise.resolve()
+  const run = previous.then(fn, fn)
+  const tail = run.then(
+    () => undefined,
+    () => undefined
+  )
+  locks.set(key, tail)
+  try {
+    return await run
+  } finally {
+    if (locks.get(key) === tail) locks.delete(key)
+  }
+}
+
+export async function capturePage(
+  context: CaptureContext,
+  wikiPageId: string,
+  options: CaptureOptions
+): Promise<CaptureResult> {
+  let page = options.page
+  if (!page) {
+    try {
+      page = await context.wiki.getPageById(
+        wikiPageId,
+        options.locale === undefined ? {} : { locale: options.locale }
+      )
+    } catch (error) {
+      if (error instanceof WikiJsError && error.status === 404) {
+        return handleMissingPage(context, wikiPageId, options.mode)
+      }
+      return { status: 'error', message: (error as Error).message }
+    }
+  }
+
+  clearMissingMarker(context, wikiPageId)
+  const existing = context.store.getPageStateByWikiPage(
+    context.workspace.contextGraphId,
+    context.workspace.wikijs.siteId,
+    page.id
+  )
+  const lockKey = `${context.workspace.contextGraphId}\u0000${
+    existing?.global_page_id ?? `wiki:${context.workspace.wikijs.siteId}:${page.id}`
+  }`
+  return withPageLock(lockKey, () => capturePageObject(context, page!, existing, options.mode))
+}
+
+async function capturePageObject(
+  context: CaptureContext,
+  page: WikiPage,
+  existing: PageStateRow | undefined,
+  mode: 'plan' | 'enqueue'
+): Promise<CaptureResult> {
+  const { workspace, store, policies } = context
+  const known = context.knownPages.get(`${workspace.wikijs.siteId}\u0000${page.id}`)
+  const previousPath = known?.path ?? existing?.path
+
+  if (previousPath) {
+    const move = detectCrossGraphMove(previousPath, page.path, policies)
+    if (!move.allowed) {
+      writeAudit(
+        context,
+        existing?.global_page_id ?? null,
+        move.code,
+        move.fromContextGraphId,
+        move.toContextGraphId
+      )
+      return {
+        status: 'skipped',
+        reason: move.code,
+        path: page.path,
+        fromContextGraphId: move.fromContextGraphId,
+        toContextGraphId: move.toContextGraphId
+      }
+    }
+  }
+
+  const decision = evaluatePageForExport(
+    {
+      path: page.path,
+      locale: page.locale,
+      ...(page.isLocked === undefined ? {} : { isLocked: page.isLocked }),
+      ...(page.isEditLocked === undefined ? {} : { isEditLocked: page.isEditLocked }),
+      ...(page.publishState === undefined ? {} : { publishState: page.publishState })
+    },
+    policies
+  )
+  if (!decision.allowed) {
+    const owner = matchWorkspace(page.path, policies)
+    if (owner?.workspaceId === workspace.workspaceId || existing) {
+      return { status: 'skipped', reason: decision.reason, path: page.path }
+    }
+    return { status: 'skipped', reason: decision.reason }
+  }
+  if (decision.workspace.workspaceId !== workspace.workspaceId) {
+    return { status: 'skipped', reason: 'OUTSIDE_NAMESPACE', path: page.path }
+  }
+  if (page.content === undefined) {
+    return { status: 'skipped', reason: 'PRIVATE_PAGE', path: page.path }
+  }
+
+  const path = normalizePath(page.path)
+  const pathConflict = store.getPageStateByPath(workspace.wikijs.siteId, path, page.locale)
+  if (pathConflict && pathConflict.wiki_page_id !== page.id) {
+    writeAudit(context, pathConflict.global_page_id, 'PATH_CONFLICT')
+    return { status: 'skipped', reason: 'PATH_CONFLICT', path }
+  }
+  if (existing?.state === 'divergent') {
+    return { status: 'skipped', reason: 'DIVERGENT', path }
+  }
+
+  const now = nowIso(context)
+  const globalPageId = existing?.global_page_id ?? `urn:uuid:${randomUUID()}`
+  const parents = existing ? (JSON.parse(existing.accepted_head_ids_json) as string[]) : []
+  const lastExported = existing?.last_exported_rev_id
+    ? store.getRevision(existing.last_exported_rev_id)
+    : undefined
+  const operation = !lastExported
+    ? 'create'
+    : lastExported.deleted === 1
+      ? 'restore'
+      : normalizePath(existing!.path) === path
+        ? 'update'
+        : 'rename'
+
+  const revision = createRevisionEnvelope({
+    schemaVersion: REVISION_SCHEMA_VERSION,
+    workspaceId: workspace.workspaceId,
+    contextGraphId: workspace.contextGraphId,
+    pageId: globalPageId,
+    parentRevisionIds: parents,
+    operation,
+    path,
+    locale: page.locale,
+    title: page.title,
+    description: page.description ?? '',
+    format: 'markdown',
+    content: page.content,
+    authorIdentity: context.authorIdentity,
+    authorType: 'agent',
+    originNodeIdentity: context.nodeIdentity,
+    createdAt: page.updatedAt ?? now,
+    tags: page.tags ?? [],
+    links: [],
+    sources: [],
+    policyVersion: 1
+  })
+
+  const chunks = chunkRevision(revision, context.config.chunkBudgetBytes)
+  const pageKey = pageKeyFor(globalPageId)
+  const short = chooseRevShort(store, pageKey, revision.revisionId)
+  const parts = buildRevisionParts({
+    revision,
+    pageKey,
+    revShort: short,
+    chunks,
+    maxKaBytes: context.config.maxKaBytes
+  })
+  const changed = !(
+    lastExported &&
+    lastExported.content_hash === revision.contentHash &&
+    lastExported.deleted === 0 &&
+    lastExported.path === revision.path &&
+    lastExported.locale === revision.locale &&
+    lastExported.title === revision.title
+  )
+  const capture: CapturedRevision = {
+    page,
+    globalPageId,
+    revision,
+    chunks,
+    parts,
+    quadCount: parts.reduce((sum, part) => sum + part.quads.length, 0),
+    quadDigest: quadDigest(parts.flatMap((part) => part.quads)),
+    changed,
+    newGlobalId: existing === undefined
+  }
+
+  if (mode === 'plan') {
+    upsertMapping(context, page, path, globalPageId, existing, now)
+    return { status: 'planned', capture }
+  }
+  if (!changed) return { status: 'unchanged', capture }
+  if (outboxDepth(store) >= context.config.maxOutboxDepth) {
+    return { status: 'skipped', reason: 'OUTBOX_FULL', path }
+  }
+
+  upsertMapping(context, page, path, globalPageId, existing, now)
+  const queued = enqueueRevisionExport(store, {
+    workspaceId: workspace.workspaceId,
+    contextGraphId: workspace.contextGraphId,
+    pageId: globalPageId,
+    pageKey,
+    revShort: short,
+    kaName: revisionKaName(pageKey, short),
+    envelope: revision,
+    chunks,
+    now
+  })
+  return { status: 'queued', capture, outboxId: queued.row.id }
+}
+
+async function handleMissingPage(
+  context: CaptureContext,
+  wikiPageId: string,
+  mode: 'plan' | 'enqueue'
+): Promise<CaptureResult> {
+  const existing = context.store.getPageStateByWikiPage(
+    context.workspace.contextGraphId,
+    context.workspace.wikijs.siteId,
+    wikiPageId
+  )
+  if (!existing) return { status: 'skipped', reason: 'MISSING_PAGE' }
+  if (existing.state === 'tombstoned') return { status: 'skipped', reason: 'TOMBSTONED' }
+
+  const key = missingCursorKey(context, wikiPageId)
+  const misses = Number.parseInt(context.store.getCursor(key) ?? '0', 10) + 1
+  context.store.setCursor(key, String(misses))
+  if (misses < 2) return { status: 'skipped', reason: 'MISSING_PAGE' }
+
+  return captureTombstone(context, existing, mode)
+}
+
+/** `deleted: true` revision over the empty body (DATA_MODEL §1). */
+export async function captureTombstone(
+  context: CaptureContext,
+  state: PageStateRow,
+  mode: 'plan' | 'enqueue'
+): Promise<CaptureResult> {
+  const lockKey = `${context.workspace.contextGraphId}\u0000${state.global_page_id}`
+  return withPageLock(lockKey, () => captureTombstoneLocked(context, state, mode))
+}
+
+async function captureTombstoneLocked(
+  context: CaptureContext,
+  state: PageStateRow,
+  mode: 'plan' | 'enqueue'
+): Promise<CaptureResult> {
+  const { store, workspace } = context
+  if (state.state === 'tombstoned') return { status: 'skipped', reason: 'TOMBSTONED' }
+  if (state.last_exported_rev_id) {
+    const last = store.getRevision(state.last_exported_rev_id)
+    if (last?.deleted === 1) return { status: 'skipped', reason: 'TOMBSTONED' }
+  }
+
+  const now = nowIso(context)
+  const parents = JSON.parse(state.accepted_head_ids_json) as string[]
+  const last = state.last_exported_rev_id
+    ? store.getRevision(state.last_exported_rev_id)
+    : undefined
+  const revision = createRevisionEnvelope({
+    schemaVersion: REVISION_SCHEMA_VERSION,
+    workspaceId: workspace.workspaceId,
+    contextGraphId: workspace.contextGraphId,
+    pageId: state.global_page_id,
+    parentRevisionIds: parents,
+    operation: 'delete',
+    path: state.path,
+    locale: state.locale,
+    title: last?.title ?? state.path,
+    description: '',
+    format: 'markdown',
+    content: '',
+    authorIdentity: context.authorIdentity,
+    authorType: 'service',
+    originNodeIdentity: context.nodeIdentity,
+    createdAt: now,
+    tags: [],
+    links: [],
+    sources: [],
+    policyVersion: 1
+  })
+
+  const chunks = chunkRevision(revision, context.config.chunkBudgetBytes)
+  const pageKey = pageKeyFor(state.global_page_id)
+  const short = chooseRevShort(store, pageKey, revision.revisionId)
+  const parts = buildRevisionParts({
+    revision,
+    pageKey,
+    revShort: short,
+    chunks,
+    maxKaBytes: context.config.maxKaBytes
+  })
+  const capture: CapturedRevision = {
+    page: undefined,
+    globalPageId: state.global_page_id,
+    revision,
+    chunks,
+    parts,
+    quadCount: parts.reduce((sum, part) => sum + part.quads.length, 0),
+    quadDigest: quadDigest(parts.flatMap((part) => part.quads)),
+    changed: true,
+    newGlobalId: false
+  }
+
+  if (mode === 'plan') return { status: 'planned', capture }
+  if (outboxDepth(store) >= context.config.maxOutboxDepth) {
+    return { status: 'skipped', reason: 'OUTBOX_FULL', path: state.path }
+  }
+  const queued = enqueueRevisionExport(store, {
+    workspaceId: workspace.workspaceId,
+    contextGraphId: workspace.contextGraphId,
+    pageId: state.global_page_id,
+    pageKey,
+    revShort: short,
+    kaName: revisionKaName(pageKey, short),
+    envelope: revision,
+    chunks,
+    now
+  })
+  return { status: 'queued', capture, outboxId: queued.row.id }
+}
+
+/** Recycle-bin scan: every previously exported page now in the bin gets a tombstone. */
+export async function captureDeletedPages(
+  context: CaptureContext,
+  mode: 'plan' | 'enqueue'
+): Promise<CaptureResult[]> {
+  const locales = new Set(
+    context.store
+      .listPageStates()
+      .filter((state) => state.context_graph_id === context.workspace.contextGraphId)
+      .map((state) => state.locale)
+  )
+  if (locales.size === 0) locales.add('en')
+
+  const results: CaptureResult[] = []
+  for (const locale of locales) {
+    let deleted
+    try {
+      deleted = await context.wiki.getDeletedPages(locale)
+    } catch {
+      continue
+    }
+    for (const entry of deleted) {
+      const state = context.store.getPageStateByWikiPage(
+        context.workspace.contextGraphId,
+        context.workspace.wikijs.siteId,
+        entry.pageId
+      )
+      if (!state) continue
+      context.store.setCursor(missingCursorKey(context, entry.pageId), '2')
+      results.push(await captureTombstone(context, state, mode))
+    }
+  }
+  return results
+}
+
+function chooseRevShort(store: Store, pageKey: string, revisionId: string): string {
+  for (const length of REV_SHORT_LENGTHS) {
+    const short = revisionShort(revisionId, length)
+    const existing = store.findRevisionByKaName(revisionKaName(pageKey, short))
+    if (!existing || existing.revision_id === revisionId) return short
+  }
+  throw new Error(`revision short id collided to 64 hex characters for ${revisionId}`)
+}
+
+function upsertMapping(
+  context: CaptureContext,
+  page: WikiPage,
+  path: string,
+  globalPageId: string,
+  existing: PageStateRow | undefined,
+  now: string
+): void {
+  context.store.upsertPageState({
+    context_graph_id: context.workspace.contextGraphId,
+    global_page_id: globalPageId,
+    wiki_site_id: context.workspace.wikijs.siteId,
+    wiki_page_id: page.id,
+    path,
+    locale: page.locale,
+    is_private_flag: 0,
+    accepted_head_ids_json: existing?.accepted_head_ids_json ?? '[]',
+    last_applied_rev_id: existing?.last_applied_rev_id ?? null,
+    last_exported_rev_id: existing?.last_exported_rev_id ?? null,
+    wiki_version_id: null,
+    state: existing?.state ?? 'pending',
+    last_error: existing?.last_error ?? null,
+    updated_at: now
+  })
+}
+
+function outboxDepth(store: Store): number {
+  const counts = store.countOutboxByState()
+  return (counts.pending ?? 0) + (counts.inflight ?? 0) + (counts.awaiting_recovery ?? 0)
+}
+
+function missingCursorKey(context: CaptureContext, wikiPageId: string): string {
+  return `missing:${context.workspace.wikijs.siteId}:${wikiPageId}`
+}
+
+function clearMissingMarker(context: CaptureContext, wikiPageId: string): void {
+  const key = missingCursorKey(context, wikiPageId)
+  if (context.store.getCursor(key) !== undefined) context.store.setCursor(key, '0')
+}
+
+function writeAudit(
+  context: CaptureContext,
+  globalPageId: string | null,
+  errorCode: string,
+  contextGraphId = context.workspace.contextGraphId,
+  targetContextGraphId: string | null = null
+): void {
+  context.store.writeAudit({
+    ts: nowIso(context),
+    principal: 'bridge',
+    action: 'capture',
+    context_graph_id: contextGraphId,
+    target_context_graph_id: targetContextGraphId,
+    global_page_id: globalPageId,
+    revision_id: null,
+    submission_id: null,
+    ka_name: null,
+    idempotency_key: null,
+    outcome: 'blocked',
+    error_code: errorCode
+  })
+}
+
+function nowIso(context: { now?: () => Date }): string {
+  return (context.now?.() ?? new Date()).toISOString()
+}
+
+/** Exported for tests: the empty-body hash a tombstone must carry. */
+export const TOMBSTONE_CONTENT_HASH = computeContentHash('')

@@ -1,28 +1,23 @@
-import { randomUUID } from 'node:crypto'
 import { isForbiddenWikiJsScope, type Config, type WorkspaceConfig } from '../config/index.js'
 import { DkgClient } from '../adapters/dkg/client.js'
-import {
-  WikiJsClient,
-  type PageSearchResult,
-  type WikiPage
-} from '../adapters/wikijs/client.js'
-import {
-  REVISION_SCHEMA_VERSION,
-  chunkRevision,
-  createRevisionEnvelope,
-  type RevisionOperation
-} from '../domain/revisions/envelope.js'
+import { WikiJsClient } from '../adapters/wikijs/client.js'
 import {
   detectCrossGraphMove,
-  evaluatePageForExport,
   isExcludedPath,
   matchPagePath,
   matchWorkspace,
-  normalizePath,
-  type PolicyReason,
   type WorkspacePolicy
 } from '../domain/workspaces/policy.js'
-import { openStore } from '../storage/store.js'
+import { openStore, type Store } from '../storage/store.js'
+import {
+  captureDeletedPages,
+  capturePage,
+  type CaptureContext,
+  type CaptureResult,
+  type CaptureSkipReason,
+  type KnownPage
+} from '../sync/capture.js'
+import { drainOutbox, repairHeads, type DrainReport } from '../sync/outbox.js'
 import { workspaceStoreFilename } from './paths.js'
 import { table, type CliIo } from './io.js'
 
@@ -39,20 +34,31 @@ interface PlannedPage {
   path: string
   locale: string
   title: string
-  operation: RevisionOperation
+  operation: string
   revisionId: string
   contentHash: string
   chunks: number
   contentBytes: number
+  parts: number
+  kaNames: string[]
+  quads: number
+  quadDigest: string
+  changed: boolean
   exceedsMaxKa: boolean
 }
 
 interface SkippedPage {
   workspaceId: string
   path: string
-  reason: PolicyReason | 'CROSS_GRAPH_MOVE_BLOCKED'
+  reason: CaptureSkipReason
   fromContextGraphId?: string
   toContextGraphId?: string
+}
+
+interface WorkspaceDiff {
+  added: string[]
+  changed: string[]
+  removed: string[]
 }
 
 interface WorkspacePlan {
@@ -61,6 +67,7 @@ interface WorkspacePlan {
   pages: PlannedPage[]
   skipped: SkippedPage[]
   errors: Array<{ path: string; message: string }>
+  diff: WorkspaceDiff
 }
 
 export interface SyncPlan {
@@ -76,11 +83,44 @@ export interface SyncPlan {
   workspaces: WorkspacePlan[]
 }
 
-export async function runSync(config: Config, args: SyncArgs, io: CliIo): Promise<number> {
-  if (!args.dryRun) {
-    throw new Error('P1 is read-only: sync requires --dry-run')
-  }
+interface LiveWorkspaceReport {
+  workspaceId: string
+  contextGraphId: string
+  captured: Array<{
+    pageId: string
+    path: string
+    revisionId: string
+    operation: string
+    parts: number
+    kaNames: string[]
+  }>
+  unchanged: number
+  skipped: SkippedPage[]
+  errors: Array<{ path: string; message: string }>
+  outbox: Record<string, number>
+  drain: DrainReport
+  headsRepaired: number
+}
 
+interface LiveReport {
+  dryRun: false
+  generatedAt: string
+  totals: {
+    workspaces: number
+    captured: number
+    unchanged: number
+    skipped: number
+    errors: number
+    exported: number
+    failed: number
+    awaitingRecovery: number
+    heads: number
+    headsRepaired: number
+  }
+  workspaces: LiveWorkspaceReport[]
+}
+
+export async function runSync(config: Config, args: SyncArgs, io: CliIo): Promise<number> {
   const policies: WorkspacePolicy[] = config.workspaces.map((workspace) => ({
     workspaceId: workspace.workspaceId,
     contextGraphId: workspace.contextGraphId,
@@ -88,121 +128,223 @@ export async function runSync(config: Config, args: SyncArgs, io: CliIo): Promis
     excludePaths: workspace.excludePaths,
     allowCrossGraphMove: workspace.allowCrossGraphMove
   }))
-
-  const plans: WorkspacePlan[] = []
   const identities = new Map<string, { authorIdentity: string; nodeIdentity: string }>()
   const knownPages = collectKnownPages(config)
 
-  for (const workspace of config.workspaces) {
-    const plan = await scanWorkspace(workspace, config, policies, identities, knownPages)
-    plans.push(plan)
+  if (args.dryRun) {
+    const plans: WorkspacePlan[] = []
+    for (const workspace of config.workspaces) {
+      plans.push(await planWorkspace(workspace, config, policies, identities, knownPages))
+    }
+    const report: SyncPlan = {
+      dryRun: true,
+      generatedAt: new Date().toISOString(),
+      totals: {
+        workspaces: plans.length,
+        planned: plans.reduce((sum, plan) => sum + plan.pages.length, 0),
+        skipped: plans.reduce((sum, plan) => sum + plan.skipped.length, 0),
+        errors: plans.reduce((sum, plan) => sum + plan.errors.length, 0),
+        chunks: plans.reduce(
+          (sum, plan) => sum + plan.pages.reduce((pageSum, page) => pageSum + page.chunks, 0),
+          0
+        )
+      },
+      workspaces: plans
+    }
+    printPlan(report, io, args.json)
+    return report.totals.errors > 0 ? 1 : 0
   }
 
-  const report: SyncPlan = {
-    dryRun: true,
+  const reports: LiveWorkspaceReport[] = []
+  for (const workspace of config.workspaces) {
+    reports.push(await liveWorkspace(workspace, config, policies, identities, knownPages))
+  }
+  const report: LiveReport = {
+    dryRun: false,
     generatedAt: new Date().toISOString(),
     totals: {
-      workspaces: plans.length,
-      planned: plans.reduce((sum, plan) => sum + plan.pages.length, 0),
-      skipped: plans.reduce((sum, plan) => sum + plan.skipped.length, 0),
-      errors: plans.reduce((sum, plan) => sum + plan.errors.length, 0),
-      chunks: plans.reduce(
-        (sum, plan) => sum + plan.pages.reduce((pageSum, page) => pageSum + page.chunks, 0),
-        0
-      )
+      workspaces: reports.length,
+      captured: reports.reduce((sum, entry) => sum + entry.captured.length, 0),
+      unchanged: reports.reduce((sum, entry) => sum + entry.unchanged, 0),
+      skipped: reports.reduce((sum, entry) => sum + entry.skipped.length, 0),
+      errors: reports.reduce((sum, entry) => sum + entry.errors.length, 0),
+      exported: reports.reduce((sum, entry) => sum + entry.drain.exported, 0),
+      failed: reports.reduce((sum, entry) => sum + entry.drain.failed, 0),
+      awaitingRecovery: reports.reduce((sum, entry) => sum + entry.drain.awaitingRecovery, 0),
+      heads: reports.reduce((sum, entry) => sum + entry.drain.heads, 0),
+      headsRepaired: reports.reduce((sum, entry) => sum + entry.headsRepaired, 0)
     },
-    workspaces: plans
+    workspaces: reports
   }
+  printLive(report, io, args.json)
+  return report.totals.errors > 0 || report.totals.failed > 0 ? 1 : 0
+}
 
-  if (args.json) {
+function printPlan(report: SyncPlan, io: CliIo, json: boolean): void {
+  if (json) {
     io.out(JSON.stringify(report, null, 2))
+    return
+  }
+  io.out('wikijs-dkg sync --dry-run (no DKG writes)')
+  const rows: string[][] = [['CONTEXT GRAPH', 'PAGE', 'OP', 'REVISION', 'CHUNKS', 'PARTS']]
+  for (const plan of report.workspaces) {
+    for (const page of plan.pages) {
+      rows.push([
+        plan.contextGraphId,
+        page.path,
+        page.operation,
+        page.revisionId.slice(7, 23),
+        String(page.chunks),
+        String(page.parts)
+      ])
+    }
+  }
+  if (rows.length > 1) {
+    for (const line of table(rows)) io.out(line)
   } else {
-    io.out('wikijs-dkg sync --dry-run (no DKG writes)')
-    const rows: string[][] = [['CONTEXT GRAPH', 'PAGE', 'OP', 'REVISION', 'CHUNKS']]
-    for (const plan of report.workspaces) {
-      for (const page of plan.pages) {
-        rows.push([
-          plan.contextGraphId,
-          page.path,
-          page.operation,
-          page.revisionId.slice(7, 23),
-          String(page.chunks)
-        ])
-      }
+    io.out('no pages matched the configured namespaces')
+  }
+  for (const plan of report.workspaces) {
+    for (const skipped of plan.skipped) io.out(`skip ${skipped.path} (${skipped.reason})`)
+    for (const error of plan.errors) io.out(`error ${error.path}: ${error.message}`)
+    const diff = plan.diff
+    if (diff.added.length + diff.changed.length + diff.removed.length > 0) {
+      io.out(
+        `diff ${plan.contextGraphId}: +${diff.added.length} ~${diff.changed.length} -${diff.removed.length}`
+      )
     }
-    if (rows.length > 1) {
-      for (const line of table(rows)) io.out(line)
-    } else {
-      io.out('no pages matched the configured namespaces')
+  }
+  io.out(
+    `\nplanned ${report.totals.planned}, skipped ${report.totals.skipped}, errors ${report.totals.errors}, chunks ${report.totals.chunks}`
+  )
+}
+
+function printLive(report: LiveReport, io: CliIo, json: boolean): void {
+  if (json) {
+    io.out(JSON.stringify(report, null, 2))
+    return
+  }
+  io.out('wikijs-dkg sync (live: Wiki.js -> DKG)')
+  for (const workspace of report.workspaces) {
+    for (const page of workspace.captured) {
+      io.out(
+        `captured ${page.path} ${page.operation} ${page.revisionId.slice(7, 23)} (${page.parts} KA)`
+      )
     }
-    for (const plan of report.workspaces) {
-      for (const skipped of plan.skipped) {
-        io.out(`skip ${skipped.path} (${skipped.reason})`)
-      }
-      for (const error of plan.errors) {
-        io.out(`error ${error.path}: ${error.message}`)
-      }
-    }
+    for (const skipped of workspace.skipped) io.out(`skip ${skipped.path} (${skipped.reason})`)
+    for (const error of workspace.errors) io.out(`error ${error.path}: ${error.message}`)
+    const counts = Object.entries(workspace.outbox)
+      .map(([state, count]) => `${state}=${count}`)
+      .join(', ')
     io.out(
-      `\nplanned ${report.totals.planned}, skipped ${report.totals.skipped}, errors ${report.totals.errors}, chunks ${report.totals.chunks}`
+      `outbox ${workspace.contextGraphId}: ${counts || 'empty'}; heads repaired ${workspace.headsRepaired}`
     )
   }
-
-  return report.totals.errors > 0 ? 1 : 0
+  io.out(
+    `\ncaptured ${report.totals.captured}, unchanged ${report.totals.unchanged}, exported ${report.totals.exported}, failed ${report.totals.failed}, awaiting recovery ${report.totals.awaitingRecovery}`
+  )
 }
 
-interface KnownPage {
-  globalPageId: string
-  path: string
-}
-
-function pageKey(siteId: string, wikiPageId: string): string {
-  return `${siteId}\u0000${wikiPageId}`
-}
-
-/** Existing local identities across every workspace, for cross-graph move refusal. */
-function collectKnownPages(config: Config): Map<string, KnownPage> {
-  const pages = new Map<string, KnownPage>()
-  for (const workspace of config.workspaces) {
-    const store = openStore({
-      dataDir: config.dataDir,
-      filename: workspaceStoreFilename(workspace.workspaceId)
-    })
-    try {
-      for (const row of store.listPageStates()) {
-        if (!row.wiki_page_id) continue
-        pages.set(pageKey(row.wiki_site_id, row.wiki_page_id), {
-          globalPageId: row.global_page_id,
-          path: row.path
-        })
-      }
-    } finally {
-      store.close()
-    }
-  }
-  return pages
-}
-
-async function scanWorkspace(
+async function planWorkspace(
   workspace: WorkspaceConfig,
   config: Config,
   policies: WorkspacePolicy[],
   identities: Map<string, { authorIdentity: string; nodeIdentity: string }>,
   knownPages: Map<string, KnownPage>
 ): Promise<WorkspacePlan> {
-  const plan: WorkspacePlan = {
-    workspaceId: workspace.workspaceId,
-    contextGraphId: workspace.contextGraphId,
-    pages: [],
-    skipped: [],
-    errors: []
+  const context = await openCaptureContext(workspace, config, policies, identities, knownPages)
+  try {
+    const results = await scanWorkspacePages(context, 'plan')
+    results.push(...(await captureDeletedPages(context, 'plan')))
+    const plan = aggregatePlan(workspace, results)
+    plan.diff = recordDryRunDiff(context.store, workspace.workspaceId, plan.pages)
+    return plan
+  } finally {
+    context.store.close()
   }
+}
+
+async function liveWorkspace(
+  workspace: WorkspaceConfig,
+  config: Config,
+  policies: WorkspacePolicy[],
+  identities: Map<string, { authorIdentity: string; nodeIdentity: string }>,
+  knownPages: Map<string, KnownPage>
+): Promise<LiveWorkspaceReport> {
+  const context = await openCaptureContext(workspace, config, policies, identities, knownPages)
+  const dkg = new DkgClient({ baseUrl: workspace.dkg.baseUrl, token: workspace.dkg.token })
+  const now = new Date().toISOString()
+  context.store.recoverInflightOutbox(now)
+
+  const captured: LiveWorkspaceReport['captured'] = []
+  const skipped: SkippedPage[] = []
+  const errors: Array<{ path: string; message: string }> = []
+  let unchanged = 0
+
+  try {
+    const results = await scanWorkspacePages(context, 'enqueue')
+    results.push(...(await captureDeletedPages(context, 'enqueue')))
+    for (const result of results) {
+      if (result.status === 'queued') {
+        captured.push({
+          pageId: result.capture.globalPageId,
+          path: result.capture.revision.path,
+          revisionId: result.capture.revision.revisionId,
+          operation: result.capture.revision.operation,
+          parts: result.capture.parts.length,
+          kaNames: result.capture.parts.map((part) => part.name)
+        })
+      } else if (result.status === 'unchanged') {
+        unchanged += 1
+      } else if (result.status === 'skipped') {
+        skipped.push(toSkipped(workspace, result))
+      } else if (result.status === 'error') {
+        errors.push({ path: result.path ?? '(unknown)', message: result.message })
+      }
+    }
+
+    const worker = {
+      dkg,
+      store: context.store,
+      workspace: {
+        workspaceId: workspace.workspaceId,
+        contextGraphId: workspace.contextGraphId
+      },
+      concurrency: config.outboxConcurrency,
+      maxKaBytes: config.maxKaBytes,
+      ...(config.recovery.peers.length === 0 ? {} : { peers: config.recovery.peers })
+    }
+    const headsRepaired = repairHeads(worker)
+    const drain = await drainOutbox(worker)
+
+    return {
+      workspaceId: workspace.workspaceId,
+      contextGraphId: workspace.contextGraphId,
+      captured,
+      unchanged,
+      skipped,
+      errors,
+      outbox: context.store.countOutboxByState(),
+      drain,
+      headsRepaired
+    }
+  } finally {
+    context.store.close()
+  }
+}
+
+async function openCaptureContext(
+  workspace: WorkspaceConfig,
+  config: Config,
+  policies: WorkspacePolicy[],
+  identities: Map<string, { authorIdentity: string; nodeIdentity: string }>,
+  knownPages: Map<string, KnownPage>
+): Promise<CaptureContext> {
   const wiki = new WikiJsClient({
     baseUrl: workspace.wikijs.baseUrl,
     siteId: workspace.wikijs.siteId,
     token: workspace.wikijs.token
   })
-
   const bootstrap = await wiki.getBootstrap()
   const forbidden = (bootstrap.user?.permissions ?? []).filter(isForbiddenWikiJsScope)
   if (forbidden.length > 0) {
@@ -212,16 +354,14 @@ async function scanWorkspace(
   }
 
   const identityKey = `${workspace.dkg.baseUrl}\u0000${workspace.dkg.token}`
-  const cachedIdentity = identities.get(identityKey)
-  const identity = cachedIdentity ?? {
-    authorIdentity: 'did:dkg:agent:pending',
-    nodeIdentity: 'pending'
-  }
-  if (!cachedIdentity) {
+  let identity = identities.get(identityKey)
+  if (!identity) {
     const dkg = new DkgClient({ baseUrl: workspace.dkg.baseUrl, token: workspace.dkg.token })
     const agent = await dkg.getAgentIdentity()
-    identity.authorIdentity = agent.agentDid ?? `did:dkg:agent:${agent.agentAddress}`
-    identity.nodeIdentity = agent.peerId ?? agent.agentAddress
+    identity = {
+      authorIdentity: agent.agentDid ?? `did:dkg:agent:${agent.agentAddress}`,
+      nodeIdentity: agent.peerId ?? agent.agentAddress
+    }
     identities.set(identityKey, identity)
   }
 
@@ -229,71 +369,80 @@ async function scanWorkspace(
     dataDir: config.dataDir,
     filename: workspaceStoreFilename(workspace.workspaceId)
   })
+  store.upsertWorkspace({
+    workspace_id: workspace.workspaceId,
+    site_id: workspace.wikijs.siteId,
+    context_graph_id: workspace.contextGraphId,
+    namespaces_json: JSON.stringify(workspace.namespaces),
+    role: 'primary',
+    created_at: new Date().toISOString()
+  })
 
-  try {
-    store.upsertWorkspace({
-      workspace_id: workspace.workspaceId,
-      site_id: workspace.wikijs.siteId,
-      context_graph_id: workspace.contextGraphId,
-      namespaces_json: JSON.stringify(workspace.namespaces),
-      role: 'primary',
-      created_at: new Date().toISOString()
+  return {
+    config,
+    workspace,
+    policies,
+    wiki,
+    store,
+    authorIdentity: identity.authorIdentity,
+    nodeIdentity: identity.nodeIdentity,
+    knownPages
+  }
+}
+
+async function scanWorkspacePages(
+  context: CaptureContext,
+  mode: 'plan' | 'enqueue'
+): Promise<CaptureResult[]> {
+  const { wiki, store, workspace, config } = context
+  const results: CaptureResult[] = []
+  const seen = new Set<string>()
+  const limit = 50
+  const cursorKey = `scan:${workspace.workspaceId}`
+  const savedOffset = Number.parseInt(store.getCursor(cursorKey) ?? '0', 10)
+  let offset = Number.isFinite(savedOffset) && savedOffset >= 0 ? savedOffset : 0
+  let processed = 0
+
+  while (processed < config.maxScanPages) {
+    const batch = await wiki.searchPages({
+      limit,
+      offset,
+      orderBy: 'updatedAt',
+      orderByDirection: 'desc'
     })
-
-    const seen = new Set<string>()
-    const limit = 50
-    const scanCursorKey = `scan:${workspace.workspaceId}`
-    const savedOffset = Number.parseInt(store.getCursor(scanCursorKey) ?? '0', 10)
-    let offset = Number.isFinite(savedOffset) && savedOffset >= 0 ? savedOffset : 0
-
-    while (true) {
-      const batch = await wiki.searchPages({
-        limit,
-        offset,
-        orderBy: 'updatedAt',
-        orderByDirection: 'desc'
-      })
-      if (batch.length === 0) {
-        store.setCursor(scanCursorKey, '0')
-        break
-      }
-      offset += batch.length
-      store.setCursor(scanCursorKey, String(offset))
-
-      for (const result of batch) {
-        if (seen.has(result.id)) continue
-        seen.add(result.id)
-        await planPage(result)
-      }
-      if (batch.length < limit) {
-        store.setCursor(scanCursorKey, '0')
-        break
-      }
+    if (batch.length === 0) {
+      store.setCursor(cursorKey, '0')
+      break
     }
 
-    async function planPage(result: PageSearchResult): Promise<void> {
-      const prefilter = matchPagePath(result.path, policies)
+    let consumed = 0
+    for (const result of batch) {
+      consumed += 1
+      processed += 1
+      const prefilter = matchPagePath(result.path, context.policies)
       if (!prefilter.allowed) {
         if (prefilter.reason === 'EXCLUDED_PATH') {
-          const owner = matchWorkspace(result.path, policies)
-          if (
-            owner?.workspaceId === workspace.workspaceId &&
-            isExcludedPath(result.path, owner)
-          ) {
-            plan.skipped.push({
-              workspaceId: workspace.workspaceId,
-              path: result.path,
-              reason: prefilter.reason
-            })
+          const owner = matchWorkspace(result.path, context.policies)
+          if (owner?.workspaceId === workspace.workspaceId && isExcludedPath(result.path, owner)) {
+            results.push({ status: 'skipped', reason: prefilter.reason, path: result.path })
           }
         }
-        return
+        if (processed >= config.maxScanPages) break
+        continue
       }
-      if (prefilter.workspace.workspaceId !== workspace.workspaceId) return
+      if (prefilter.workspace.workspaceId !== workspace.workspaceId) {
+        if (processed >= config.maxScanPages) break
+        continue
+      }
+      if (seen.has(result.id)) {
+        if (processed >= config.maxScanPages) break
+        continue
+      }
+      seen.add(result.id)
 
-      const known = knownPages.get(pageKey(workspace.wikijs.siteId, result.id))
+      const known = context.knownPages.get(`${workspace.wikijs.siteId}\u0000${result.id}`)
       if (known) {
-        const move = detectCrossGraphMove(known.path, result.path, policies)
+        const move = detectCrossGraphMove(known.path, result.path, context.policies)
         if (!move.allowed) {
           store.writeAudit({
             ts: new Date().toISOString(),
@@ -309,189 +458,149 @@ async function scanWorkspace(
             outcome: 'blocked',
             error_code: move.code
           })
-          plan.skipped.push({
-            workspaceId: workspace.workspaceId,
+          results.push({
+            status: 'skipped',
+            reason: move.code,
             path: result.path,
-            reason: move.code,
             fromContextGraphId: move.fromContextGraphId,
             toContextGraphId: move.toContextGraphId
           })
-          return
+          if (processed >= config.maxScanPages) break
+          continue
         }
       }
 
-      let page: WikiPage
-      try {
-        page = await wiki.getPageById(result.id, { locale: result.locale })
-      } catch (error) {
-        plan.errors.push({ path: result.path, message: (error as Error).message })
-        return
-      }
-
-      const decision = evaluatePageForExport(
-        {
-          path: page.path,
-          locale: page.locale,
-          ...(page.isLocked === undefined ? {} : { isLocked: page.isLocked }),
-          ...(page.isEditLocked === undefined ? {} : { isEditLocked: page.isEditLocked }),
-          ...(page.publishState === undefined ? {} : { publishState: page.publishState })
-        },
-        policies
-      )
-      if (!decision.allowed) {
-        if (matchWorkspace(page.path, policies)?.workspaceId === workspace.workspaceId) {
-          plan.skipped.push({
-            workspaceId: workspace.workspaceId,
-            path: page.path,
-            reason: decision.reason
-          })
-        }
-        return
-      }
-      if (decision.workspace.workspaceId !== workspace.workspaceId) return
-      if (page.content === undefined) {
-        plan.skipped.push({
-          workspaceId: workspace.workspaceId,
-          path: page.path,
-          reason: 'PRIVATE_PAGE'
+      results.push(
+        await capturePage(context, result.id, {
+          mode,
+          locale: result.locale
         })
-        return
-      }
-
-      const existing = store.getPageStateByWikiPage(
-        workspace.contextGraphId,
-        workspace.wikijs.siteId,
-        page.id
       )
-      if (existing) {
-        const move = detectCrossGraphMove(existing.path, page.path, policies)
-        if (!move.allowed) {
-          store.writeAudit({
-            ts: new Date().toISOString(),
-            principal: 'bridge',
-            action: 'capture',
-            context_graph_id: move.fromContextGraphId,
-            target_context_graph_id: move.toContextGraphId,
-            global_page_id: existing.global_page_id,
-            revision_id: null,
-            submission_id: null,
-            ka_name: null,
-            idempotency_key: null,
-            outcome: 'blocked',
-            error_code: move.code
-          })
-          plan.skipped.push({
-            workspaceId: workspace.workspaceId,
-            path: page.path,
-            reason: move.code,
-            fromContextGraphId: move.fromContextGraphId,
-            toContextGraphId: move.toContextGraphId
-          })
-          return
-        }
-      }
+      if (processed >= config.maxScanPages) break
+    }
 
-      const path = normalizePath(page.path)
-      const pathConflict = store.getPageStateByPath(
-        workspace.wikijs.siteId,
-        path,
-        page.locale
-      )
-      if (pathConflict && pathConflict.wiki_page_id !== page.id) {
-        store.writeAudit({
-          ts: new Date().toISOString(),
-          principal: 'bridge',
-          action: 'capture',
-          context_graph_id: workspace.contextGraphId,
-          global_page_id: pathConflict.global_page_id,
-          revision_id: null,
-          submission_id: null,
-          ka_name: null,
-          idempotency_key: null,
-          outcome: 'blocked',
-          error_code: 'PATH_CONFLICT'
-        })
-        plan.skipped.push({
-          workspaceId: workspace.workspaceId,
-          path,
-          reason: 'PATH_CONFLICT'
-        })
-        return
-      }
+    offset += consumed
+    store.setCursor(cursorKey, String(offset))
+    if (processed >= config.maxScanPages) break
+    if (batch.length < limit || consumed < batch.length) {
+      store.setCursor(cursorKey, '0')
+      break
+    }
+  }
 
-      const now = new Date().toISOString()
-      const globalPageId = existing?.global_page_id ?? `urn:uuid:${randomUUID()}`
-      const parents = existing
-        ? (JSON.parse(existing.accepted_head_ids_json) as string[])
-        : []
-      const operation: RevisionOperation = existing?.last_exported_rev_id
-        ? normalizePath(existing.path) === path
-          ? 'update'
-          : 'rename'
-        : 'create'
+  return results
+}
 
-      const revision = createRevisionEnvelope({
-        schemaVersion: REVISION_SCHEMA_VERSION,
-        workspaceId: workspace.workspaceId,
-        contextGraphId: workspace.contextGraphId,
-        pageId: globalPageId,
-        parentRevisionIds: parents,
-        operation,
-        path,
-        locale: page.locale,
-        title: page.title,
-        description: page.description ?? '',
-        format: 'markdown',
-        content: page.content,
-        authorIdentity: identity.authorIdentity,
-        authorType: 'agent',
-        originNodeIdentity: identity.nodeIdentity,
-        createdAt: now,
-        tags: page.tags ?? [],
-        links: [],
-        sources: [],
-        policyVersion: 1
-      })
+function aggregatePlan(workspace: WorkspaceConfig, results: CaptureResult[]): WorkspacePlan {
+  const plan: WorkspacePlan = {
+    workspaceId: workspace.workspaceId,
+    contextGraphId: workspace.contextGraphId,
+    pages: [],
+    skipped: [],
+    errors: [],
+    diff: { added: [], changed: [], removed: [] }
+  }
 
-      const chunks = chunkRevision(revision, config.chunkBudgetBytes)
-      const contentBytes = Buffer.byteLength(revision.content, 'utf8')
-
-      store.upsertPageState({
-        context_graph_id: workspace.contextGraphId,
-        global_page_id: globalPageId,
-        wiki_site_id: workspace.wikijs.siteId,
-        wiki_page_id: page.id,
-        path,
-        locale: page.locale,
-        is_private_flag: 0,
-        accepted_head_ids_json: existing?.accepted_head_ids_json ?? '[]',
-        last_applied_rev_id: existing?.last_applied_rev_id ?? null,
-        last_exported_rev_id: existing?.last_exported_rev_id ?? null,
-        wiki_version_id: null,
-        state: existing?.state ?? 'pending',
-        last_error: null,
-        updated_at: now
-      })
-
+  for (const result of results) {
+    if (result.status === 'planned') {
+      const { capture } = result
       plan.pages.push({
         workspaceId: workspace.workspaceId,
         contextGraphId: workspace.contextGraphId,
-        pageId: globalPageId,
-        wikiPageId: page.id,
-        path: revision.path,
-        locale: revision.locale,
-        title: revision.title,
-        operation,
-        revisionId: revision.revisionId,
-        contentHash: revision.contentHash,
-        chunks: chunks.length,
-        contentBytes,
-        exceedsMaxKa: contentBytes > config.maxKaBytes
+        pageId: capture.globalPageId,
+        wikiPageId: capture.page?.id ?? '',
+        path: capture.revision.path,
+        locale: capture.revision.locale,
+        title: capture.revision.title,
+        operation: capture.revision.operation,
+        revisionId: capture.revision.revisionId,
+        contentHash: capture.revision.contentHash,
+        chunks: capture.chunks.length,
+        contentBytes: Buffer.byteLength(capture.revision.content, 'utf8'),
+        parts: capture.parts.length,
+        kaNames: capture.parts.map((part) => part.name),
+        quads: capture.quadCount,
+        quadDigest: capture.quadDigest,
+        changed: capture.changed,
+        exceedsMaxKa: capture.parts.length > 1
       })
+    } else if (result.status === 'skipped') {
+      plan.skipped.push(toSkipped(workspace, result))
+    } else if (result.status === 'error') {
+      plan.errors.push({ path: result.path ?? '(unknown)', message: result.message })
     }
-  } finally {
-    store.close()
   }
-
   return plan
+}
+
+function toSkipped(
+  workspace: WorkspaceConfig,
+  result: Extract<CaptureResult, { status: 'skipped' }>
+): SkippedPage {
+  return {
+    workspaceId: workspace.workspaceId,
+    path: result.path ?? '',
+    reason: result.reason,
+    ...(result.fromContextGraphId === undefined
+      ? {}
+      : { fromContextGraphId: result.fromContextGraphId }),
+    ...(result.toContextGraphId === undefined ? {} : { toContextGraphId: result.toContextGraphId })
+  }
+}
+
+function recordDryRunDiff(
+  store: Store,
+  workspaceId: string,
+  pages: readonly PlannedPage[]
+): WorkspaceDiff {
+  const key = `dryrun:${workspaceId}`
+  const previous = parseDigests(store.getCursor(key))
+  const next: Record<string, string> = {}
+  for (const page of pages) next[page.path] = page.quadDigest
+
+  const added = Object.keys(next).filter((path) => previous[path] === undefined)
+  const removed = Object.keys(previous).filter((path) => next[path] === undefined)
+  const changed = Object.keys(next).filter(
+    (path) => previous[path] !== undefined && previous[path] !== next[path]
+  )
+  store.setCursor(key, JSON.stringify(next))
+  return { added, changed, removed }
+}
+
+function parseDigests(raw: string | undefined): Record<string, string> {
+  if (!raw) return {}
+  try {
+    const parsed = JSON.parse(raw) as unknown
+    if (!parsed || typeof parsed !== 'object') return {}
+    return Object.fromEntries(
+      Object.entries(parsed as Record<string, unknown>).filter(
+        (entry): entry is [string, string] => typeof entry[1] === 'string'
+      )
+    )
+  } catch {
+    return {}
+  }
+}
+
+/** Existing local identities across every workspace, for cross-graph move refusal. */
+function collectKnownPages(config: Config): Map<string, KnownPage> {
+  const pages = new Map<string, KnownPage>()
+  for (const workspace of config.workspaces) {
+    const store = openStore({
+      dataDir: config.dataDir,
+      filename: workspaceStoreFilename(workspace.workspaceId)
+    })
+    try {
+      for (const row of store.listPageStates()) {
+        if (!row.wiki_page_id) continue
+        pages.set(`${row.wiki_site_id}\u0000${row.wiki_page_id}`, {
+          globalPageId: row.global_page_id,
+          path: row.path
+        })
+      }
+    } finally {
+      store.close()
+    }
+  }
+  return pages
 }

@@ -15,9 +15,10 @@ decision (see below).
 ## Hard invariants
 
 1. **Never put page bodies on an unencrypted DKG surface.** No `wm/import-file`, no
-   public graph, no chat message with Markdown by default. Bodies live in SWM
-   Knowledge Assets only; the encrypted chat fallback is operator-gated and audited
-   (ADR-0006).
+   public graph, no unencrypted chat. Bodies live in SWM Knowledge Assets; the
+   always-enabled E2E-encrypted `/api/chat` transport carries coordination manifests
+   and, when needed, chunked revision fragments that the receiver hash-verifies
+   (ADR-0006, `FEASIBILITY_REPORT.md` §3.1).
 2. **Never trust a webhook body or an SSE event as content.** A webhook has no
    signature at `3.5.0`; an SSE event names a graph and layer, not a revision. The
    page is re-read over `/_api`, and a revision is re-read from SWM and

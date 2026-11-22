@@ -25,6 +25,14 @@ export interface FakeWikiOptions {
   permissions?: string[]
   version?: string
   pages: FakePage[]
+  deleted?: Array<{
+    versionId: string
+    pageId: string
+    path: string
+    locale: string
+    title: string
+    deletedAt: string
+  }>
 }
 
 export interface FakeServer {
@@ -116,7 +124,7 @@ export async function startFakeWikijs(options: FakeWikiOptions): Promise<FakeSer
       return
     }
     if (url.pathname === `/_api/sites/${siteId}/pages/deleted`) {
-      send(response, 200, [])
+      send(response, 200, options.deleted ?? [])
       return
     }
     if (url.pathname === `/_api/sites/${siteId}/tree`) {

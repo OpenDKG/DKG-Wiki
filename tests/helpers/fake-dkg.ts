@@ -11,6 +11,45 @@ export interface FakeDkgOptions {
   failStatus?: number
 }
 
+export interface FakeQuad {
+  subject: string
+  predicate: string
+  object: string | { value: string; datatype?: string; language?: string }
+}
+
+export interface FakeKa {
+  name: string
+  contextGraphId: string
+  state: 'created' | 'finalized' | 'swm-shared'
+  quads: FakeQuad[]
+}
+
+export interface FakeJob {
+  jobId: string
+  state: 'queued' | 'running' | 'succeeded' | 'failed'
+  contextGraphId: string
+  kaName: string
+}
+
+/** One-shot fault consumed by the next `swm/share`. */
+export type FakeDkgFault =
+  | { kind: 'recovery' }
+  | { kind: 'conflict'; mutation?: 'same' | 'different' }
+  | { kind: 'oversized' }
+
+export interface FakeDkgState {
+  kas: Map<string, FakeKa>
+  jobs: Map<string, FakeJob>
+  faults: FakeDkgFault[]
+  shareCalls: number
+  chat: Array<{ to: string; text: string }>
+  completeJobs(): void
+}
+
+export interface FakeDkgServer extends FakeServer {
+  state: FakeDkgState
+}
+
 function send(response: import('node:http').ServerResponse, status: number, body: unknown): void {
   const payload = JSON.stringify(body)
   response.writeHead(status, {
@@ -20,7 +59,42 @@ function send(response: import('node:http').ServerResponse, status: number, body
   response.end(payload)
 }
 
-export async function startFakeDkg(options: FakeDkgOptions = {}): Promise<FakeServer> {
+async function readJson(request: IncomingMessage): Promise<Record<string, unknown>> {
+  const chunks: Buffer[] = []
+  for await (const chunk of request) {
+    chunks.push(Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk as Uint8Array))
+  }
+  if (chunks.length === 0) return {}
+  try {
+    const parsed = JSON.parse(Buffer.concat(chunks).toString('utf8')) as unknown
+    return parsed && typeof parsed === 'object' ? (parsed as Record<string, unknown>) : {}
+  } catch {
+    return {}
+  }
+}
+
+function revisionIdOf(ka: FakeKa): string | undefined {
+  const quad = ka.quads.find((entry) => entry.predicate.endsWith('#revisionId'))
+  if (!quad) return undefined
+  return typeof quad.object === 'string' ? quad.object : quad.object.value
+}
+
+function setRevisionId(ka: FakeKa, revisionId: string): void {
+  const quad = ka.quads.find((entry) => entry.predicate.endsWith('#revisionId'))
+  if (quad) quad.object = { value: revisionId }
+}
+
+function kaBody(ka: FakeKa): Record<string, unknown> {
+  return {
+    name: ka.name,
+    contextGraphId: ka.contextGraphId,
+    state: ka.state,
+    revisionId: revisionIdOf(ka),
+    quads: ka.quads
+  }
+}
+
+export async function startFakeDkg(options: FakeDkgOptions = {}): Promise<FakeDkgServer> {
   const requests: RecordedRequest[] = []
   const version = options.version ?? '10.0.27'
   const agentAddress = options.agentAddress ?? '0xAbCdEf0123456789aBcDeF0123456789AbCdEf01'
@@ -30,7 +104,19 @@ export async function startFakeDkg(options: FakeDkgOptions = {}): Promise<FakeSe
   ]
   const participants = options.participants ?? { docs: [agentAddress] }
 
-  const server: Server = createServer((request: IncomingMessage, response) => {
+  let jobCounter = 0
+  const state: FakeDkgState = {
+    kas: new Map(),
+    jobs: new Map(),
+    faults: [],
+    shareCalls: 0,
+    chat: [],
+    completeJobs() {
+      for (const job of state.jobs.values()) job.state = 'succeeded'
+    }
+  }
+
+  const server: Server = createServer(async (request: IncomingMessage, response) => {
     const url = new URL(request.url ?? '/', 'http://127.0.0.1')
     requests.push({ method: request.method ?? 'GET', path: url.pathname, query: url.search })
 
@@ -53,16 +139,219 @@ export async function startFakeDkg(options: FakeDkgOptions = {}): Promise<FakeSe
     const participantsMatch = url.pathname.match(/^\/api\/context-graph\/([^/]+)\/participants$/)
     if (participantsMatch) {
       const id = decodeURIComponent(participantsMatch[1]!)
-      send(response, 200, {
-        contextGraphId: id,
-        allowedAgents: participants[id] ?? []
-      })
+      send(response, 200, { contextGraphId: id, allowedAgents: participants[id] ?? [] })
       return
     }
     if (url.pathname === '/api/events') {
       response.writeHead(200, { 'Content-Type': 'text/event-stream' })
       response.write('event: connected\ndata: {}\n\n')
       response.end()
+      return
+    }
+    if (url.pathname === '/api/chat') {
+      const body = await readJson(request)
+      if (typeof body.to === 'string' && typeof body.text === 'string') {
+        state.chat.push({ to: body.to, text: body.text })
+      }
+      send(response, 200, { ok: true, messageId: `msg-${state.chat.length}` })
+      return
+    }
+    if (url.pathname === '/api/query') {
+      const body = await readJson(request)
+      const sparql = typeof body.sparql === 'string' ? body.sparql : ''
+      const bindings = [...state.kas.values()].flatMap((ka) =>
+        ka.quads
+          .filter((entry) => entry.predicate.endsWith('#revisionId'))
+          .filter((entry) => !sparql.includes('<') || sparql.includes(`<${entry.subject}>`))
+          .map((entry) => ({
+            revisionId: typeof entry.object === 'string' ? entry.object : entry.object.value
+          }))
+      )
+      send(response, 200, { bindings })
+      return
+    }
+    if (url.pathname === '/api/knowledge-assets' && request.method === 'POST') {
+      const body = await readJson(request)
+      const name = typeof body.name === 'string' ? body.name : undefined
+      const contextGraphId =
+        typeof body.contextGraphId === 'string' ? body.contextGraphId : 'docs'
+      if (!name) {
+        send(response, 400, { error: 'name is required', code: 'INVALID_REQUEST' })
+        return
+      }
+      if (state.kas.has(name)) {
+        send(response, 409, { error: 'Knowledge asset already exists', code: 'KA_ALREADY_EXISTS' })
+        return
+      }
+      const quads = Array.isArray(body.quads) ? (body.quads as FakeQuad[]) : []
+      state.kas.set(name, {
+        name,
+        contextGraphId,
+        state: body.finalize === true ? 'finalized' : 'created',
+        quads: [...quads]
+      })
+      send(response, 201, {
+        name,
+        contextGraphId,
+        state: body.finalize === true ? 'finalized' : 'created',
+        wmDraft: 'open'
+      })
+      return
+    }
+
+    const layerMatch = url.pathname.match(
+      /^\/api\/knowledge-assets\/([^/]+)\/(wm|swm|vm)$/
+    )
+    if (layerMatch && request.method === 'GET') {
+      const ka = state.kas.get(decodeURIComponent(layerMatch[1]!))
+      if (!ka) {
+        send(response, 404, { error: 'Knowledge asset not found', code: 'NOT_FOUND' })
+        return
+      }
+      send(response, 200, { ...kaBody(ka), layer: layerMatch[2] })
+      return
+    }
+
+    const kaMatch = url.pathname.match(/^\/api\/knowledge-assets\/([^/]+)$/)
+    if (kaMatch && request.method === 'GET') {
+      const ka = state.kas.get(decodeURIComponent(kaMatch[1]!))
+      if (!ka) {
+        send(response, 404, { error: 'Knowledge asset not found', code: 'NOT_FOUND' })
+        return
+      }
+      send(response, 200, kaBody(ka))
+      return
+    }
+
+    const writeMatch = url.pathname.match(/^\/api\/knowledge-assets\/([^/]+)\/wm\/write$/)
+    if (writeMatch && request.method === 'POST') {
+      const ka = state.kas.get(decodeURIComponent(writeMatch[1]!))
+      if (!ka) {
+        send(response, 404, { error: 'Knowledge asset not found', code: 'NOT_FOUND' })
+        return
+      }
+      const body = await readJson(request)
+      if (Array.isArray(body.quads)) ka.quads.push(...(body.quads as FakeQuad[]))
+      send(response, 200, { ok: true })
+      return
+    }
+
+    const finalizeMatch = url.pathname.match(/^\/api\/knowledge-assets\/([^/]+)\/wm\/finalize$/)
+    if (finalizeMatch && request.method === 'POST') {
+      const ka = state.kas.get(decodeURIComponent(finalizeMatch[1]!))
+      if (!ka) {
+        send(response, 404, { error: 'Knowledge asset not found', code: 'NOT_FOUND' })
+        return
+      }
+      await readJson(request)
+      ka.state = 'finalized'
+      send(response, 200, {
+        assertionUri: `did:dkg:assertion:${ka.contextGraphId}:${ka.name}`,
+        merkleRoot: '0xabc123',
+        authorAddress: agentAddress,
+        schemeVersion: 1,
+        chainId: '20430',
+        kav10Address: '0x0000000000000000000000000000000000000001',
+        eip712Digest: '0xdef456',
+        kaUal: `did:dkg:ka:${ka.contextGraphId}:1`,
+        assertionVersion: 1
+      })
+      return
+    }
+
+    const pullMatch = url.pathname.match(/^\/api\/knowledge-assets\/([^/]+)\/wm\/pull-from$/)
+    if (pullMatch && request.method === 'POST') {
+      const ka = state.kas.get(decodeURIComponent(pullMatch[1]!))
+      if (!ka) {
+        send(response, 404, { error: 'Knowledge asset not found', code: 'NOT_FOUND' })
+        return
+      }
+      await readJson(request)
+      send(response, 200, { ok: true, quads: ka.quads })
+      return
+    }
+
+    const discardMatch = url.pathname.match(/^\/api\/knowledge-assets\/([^/]+)\/wm\/discard$/)
+    if (discardMatch && request.method === 'POST') {
+      const ka = state.kas.get(decodeURIComponent(discardMatch[1]!))
+      if (!ka) {
+        send(response, 404, { error: 'Knowledge asset not found', code: 'NOT_FOUND' })
+        return
+      }
+      ka.quads = []
+      send(response, 200, { ok: true })
+      return
+    }
+
+    const shareMatch = url.pathname.match(/^\/api\/knowledge-assets\/([^/]+)\/swm\/share$/)
+    if (shareMatch && request.method === 'POST') {
+      const name = decodeURIComponent(shareMatch[1]!)
+      const ka = state.kas.get(name)
+      if (!ka) {
+        send(response, 404, { error: 'Knowledge asset not found', code: 'NOT_FOUND' })
+        return
+      }
+      await readJson(request)
+      state.shareCalls += 1
+      const fault = state.faults.shift()
+      if (fault?.kind === 'recovery') {
+        jobCounter += 1
+        const jobId = `job-${jobCounter}`
+        state.jobs.set(jobId, {
+          jobId,
+          state: 'running',
+          contextGraphId: ka.contextGraphId,
+          kaName: name
+        })
+        send(response, 503, {
+          error: 'Share needs recovery',
+          code: 'PROMOTE_RETRYABLE_FAILURE',
+          partial: true,
+          failedPhase: 'gossip',
+          retryable: true,
+          recoveryJobId: jobId,
+          recoveryStatusUrl: `/api/knowledge-assets/swm/share-jobs/${jobId}`
+        })
+        return
+      }
+      if (fault?.kind === 'oversized') {
+        send(response, 400, {
+          error: 'RDF literal exceeds the storage limit',
+          code: 'OVERSIZED_RDF_LITERAL',
+          limitBytes: 60000,
+          actualBytes: 70000
+        })
+        return
+      }
+      if (fault?.kind === 'conflict') {
+        if (fault.mutation === 'different') {
+          setRevisionId(ka, `sha256:${'f'.repeat(64)}`)
+        }
+        send(response, 409, {
+          error: 'Share owner conflict',
+          code: 'SHARE_OWNER_CONFLICT',
+          retryable: false
+        })
+        return
+      }
+      ka.state = 'swm-shared'
+      send(response, 201, {
+        state: 'swm-shared',
+        kaName: name,
+        contextGraphId: ka.contextGraphId,
+        localOnly: true
+      })
+      return
+    }
+
+    const jobMatch = url.pathname.match(/^\/api\/knowledge-assets\/swm\/share-jobs\/([^/]+)$/)
+    if (jobMatch && request.method === 'GET') {
+      const job = state.jobs.get(decodeURIComponent(jobMatch[1]!))
+      if (!job) {
+        send(response, 404, { error: 'Share job not found', code: 'NOT_FOUND' })
+        return
+      }
+      send(response, 200, job)
       return
     }
 
@@ -84,6 +373,7 @@ export async function startFakeDkg(options: FakeDkgOptions = {}): Promise<FakeSe
   return {
     url,
     requests,
+    state,
     close: () =>
       new Promise<void>((resolve, reject) =>
         server.close((error) => (error ? reject(error) : resolve()))

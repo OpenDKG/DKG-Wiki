@@ -38,19 +38,22 @@ signature) with a 256 KiB body cap and a 24 h outbox.
    it again, preserving `authorIdentity`, `revisionId` and `parentRevisionIds`, and
    marking `wjd:rehydratedBy`. Receivers verify the same hashes and label the result
    `fidelity: restored`.
-4. **Chat carries coordination, not content, by default.** ACKs, inventories and
-   recovery requests are body-free. A chunked body fallback exists for the case
-   where a peer can neither re-share to SWM nor be reached another way, and it is
-   disabled unless the operator sets `recovery.chatFallback: true`. When enabled it
-   is limited to graph members, E2E encrypted by upstream, split at 64 KiB, and
-   audited per revision.
+4. **Chat carries coordination and, when needed, chunked revision transport —
+   always enabled.** ACKs, inventories and manifests are body-free. Because a
+   zero-chain graph does not replicate SWM across peers
+   (`FEASIBILITY_REPORT.md` §3.1), the E2E-encrypted `/api/chat` channel is not an
+   operator-gated fallback: it is available by default alongside per-node SWM. A
+   body-bearing message is limited to graph members, E2E encrypted by upstream,
+   split at 64 KiB, integrity-verified by the receiver and audited per revision.
+   It never becomes an unencrypted surface or a substitute for local retention.
 
 ## Rationale
 
 - **Privacy first.** A wiki may contain internal or regulated content. Making
   capture automatically on-chain would be an irreversible leak vector. The same
   logic applies to chat: encryption protects the wire and the two peers, not the
-  peers' storage, backups or logs, so chat is a fallback and never the default.
+  peers' storage, backups or logs, so chat is transport and coordination, never
+  durable storage.
 - **Correctness under expiry.** A design that depends on SWM retention silently
   loses history after the TTL. Local retention plus hash-preserving rehydration is
   the only way a late joiner can catch up when the author is gone.
@@ -67,8 +70,9 @@ signature) with a 256 KiB body cap and a 24 h outbox.
 - Operators who need provenance get it later through the separate publisher.
 - Storage policy matters: a workspace must keep `revisions` at least as long as the
   history it promises to its peers, and pruning needs another replica's ACK.
-- A body-carrying chat fallback is a documented, auditable exception to "bodies live
-  in SWM", not a second transport in normal operation.
+- A body-carrying chat message is a documented, auditable part of the encrypted
+  transport, not a second unencrypted channel and not the only copy: local
+  `revisions` remains the durable record.
 - `RETENTION_RISK` must be explained before enabling export: a page made private
   later cannot be un-shared from peers that already copied it.
 
