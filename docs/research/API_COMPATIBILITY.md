@@ -92,6 +92,9 @@ re-reads the page, so ordering, replay, and body tampering cannot corrupt state
 
 | Purpose | Endpoint | Status |
 | --- | --- | --- |
+| Context graph subgraphs | `GET /api/sub-graph/list?contextGraphId=...` | C; answers `{ contextGraphId, subGraphs: [{ name, uri?, description?, createdBy?, createdAt?, entityCount, tripleCount }] }` |
+| Create subgraph | `POST /api/sub-graph/create` `{ contextGraphId, subGraphName }` | C; answers `{ created, contextGraphId }` |
+| SPARQL query | `POST /api/query` `{ sparql, contextGraphId, view?, subGraphName?, assertionName?, includeSharedMemory? }` | C; `view` is `working-memory \| shared-working-memory \| verifiable-memory` |
 | Create KA + open WM draft (optionally with quads, finalize, share) | `POST /api/knowledge-assets` | C; `quads[].object` must be a string RDF term; answers `status: "draft-open"` (no `state` field) |
 | KA state | `GET /api/knowledge-assets/:name` | C |
 | Per-layer state | `GET /api/knowledge-assets/:name/{wm,swm,vm}` | C |

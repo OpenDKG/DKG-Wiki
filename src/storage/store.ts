@@ -299,6 +299,7 @@ export interface Store {
   recordRevisionExport(input: RecordRevisionExportInput): void
   recordWebhookDelivery(row: WebhookDeliveryRow): boolean
   getCursor(id: string): string | undefined
+  listCursorsByPrefix(prefix: string): Array<{ id: string; value: string }>
   setCursor(id: string, value: string): void
   deleteCursor(id: string): void
   writeAudit(entry: AuditEntry): void
@@ -1048,6 +1049,12 @@ export function openStore(options: OpenStoreOptions): Store {
         | { value: string }
         | undefined
       return row?.value
+    },
+    listCursorsByPrefix(prefix) {
+      const escaped = prefix.replace(/[\\%_]/g, (char) => `\\${char}`)
+      return db
+        .prepare("SELECT id, value FROM sync_cursor WHERE id LIKE ? ESCAPE '\\' ORDER BY id")
+        .all(`${escaped}%`) as Array<{ id: string; value: string }>
     },
     setCursor(id, value) {
       db.prepare(

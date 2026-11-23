@@ -3,6 +3,7 @@ import { DkgClient } from '../adapters/dkg/client.js'
 import { WikiJsClient } from '../adapters/wikijs/client.js'
 import {
   detectCrossGraphMove,
+  isDkgMountAllowed,
   isExcludedPath,
   matchPagePath,
   matchWorkspace,
@@ -10,6 +11,10 @@ import {
   type WorkspacePolicy
 } from '../domain/workspaces/policy.js'
 import { openStore, type DeliverySummary, type Store } from '../storage/store.js'
+import {
+  syncCollaborativeWorkspace,
+  type CollaborativeSyncReport
+} from '../sync/collaborative.js'
 import {
   captureDeletedPages,
   capturePage,
@@ -83,6 +88,7 @@ interface WorkspacePlan {
   diff: WorkspaceDiff
   delivery?: DeliverySummary
   inbound?: InboundScanReport
+  collaborative?: CollaborativeSyncReport
 }
 
 export interface SyncPlan {
@@ -132,6 +138,7 @@ interface LiveWorkspaceReport {
   delivery: DeliverySummary
   chat?: ChatReport
   inbound?: InboundScanReport
+  collaborative?: CollaborativeSyncReport
 }
 
 interface LiveReport {
@@ -277,6 +284,11 @@ function printPlan(report: SyncPlan, io: CliIo, json: boolean, mode: BridgeMode)
         io.out(`  ${item.action} ${item.path ?? item.pageId}${code}`)
       }
     }
+    if (plan.collaborative?.enabled) {
+      io.out(
+        `collaborative ${plan.contextGraphId}: subgraphs ${plan.collaborative.subgraphs.length}, planned ${plan.collaborative.planned}`
+      )
+    }
     const diff = plan.diff
     if (diff.added.length + diff.changed.length + diff.removed.length > 0) {
       io.out(
@@ -340,6 +352,12 @@ function printLive(
         }
       }
     }
+    if (workspace.collaborative?.enabled) {
+      const c = workspace.collaborative
+      io.out(
+        `collaborative ${workspace.contextGraphId}: subgraphs ${c.subgraphs.length}, projected ${c.projectedToWiki}, wm ${c.wmSynced}, swm ${c.swmSynced}, promoted ${c.promoted}, rehydrated ${c.rehydrated}, archived ${c.archived}, boards ${c.boardsUpdated}`
+      )
+    }
   }
   io.out(
     `\ncaptured ${report.totals.captured}, unchanged ${report.totals.unchanged}, exported ${report.totals.exported}, failed ${report.totals.failed}, awaiting recovery ${report.totals.awaitingRecovery}, divergent ${report.totals.divergent}, peer acks ${report.totals.peerAcks}`
@@ -371,6 +389,21 @@ async function planWorkspace(
       workspace.contextGraphId,
       config.recovery.peers.length > 0
     )
+    if (isDkgMountAllowed(config.mode, config.inbound.mode) && workspace.mount !== undefined) {
+      const dkg = new DkgClient({ baseUrl: workspace.dkg.baseUrl, token: workspace.dkg.token })
+      plan.collaborative = await syncCollaborativeWorkspace({
+        config,
+        workspace,
+        wiki: context.wiki,
+        dkg,
+        store: context.store,
+        authorIdentity: context.authorIdentity,
+        dryRun: true
+      })
+      for (const error of plan.collaborative.errors) {
+        plan.errors.push(error)
+      }
+    }
     return plan
   } finally {
     context.store.close()
@@ -481,6 +514,26 @@ async function liveWorkspace(
       }
     }
 
+    let collaborative: CollaborativeSyncReport | undefined
+    if (
+      args.shouldStop?.() !== true &&
+      isDkgMountAllowed(config.mode, config.inbound.mode) &&
+      workspace.mount !== undefined
+    ) {
+      collaborative = await syncCollaborativeWorkspace({
+        config,
+        workspace,
+        wiki: context.wiki,
+        dkg,
+        store: context.store,
+        authorIdentity: context.authorIdentity,
+        dryRun: false
+      })
+      for (const error of collaborative.errors) {
+        errors.push(error)
+      }
+    }
+
     return {
       workspaceId: workspace.workspaceId,
       contextGraphId: workspace.contextGraphId,
@@ -503,7 +556,8 @@ async function liveWorkspace(
             state.context_graph_id === workspace.contextGraphId && state.state === 'divergent'
         ).length,
       ...(chat === undefined ? {} : { chat }),
-      ...(inbound === undefined ? {} : { inbound })
+      ...(inbound === undefined ? {} : { inbound }),
+      ...(collaborative === undefined ? {} : { collaborative })
     }
   } finally {
     context.store.close()

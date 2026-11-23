@@ -1,14 +1,19 @@
-/** Deployment shape (ADR-0011). `shared`/`protected` keep Wiki.js authoritative. */
-export const BRIDGE_MODES = ['shared', 'protected', 'federated'] as const
+/** Deployment shape (ADR-0011, ADR-0015). `shared`/`protected` keep Wiki.js authoritative. */
+export const BRIDGE_MODES = ['shared', 'protected', 'federated', 'collaborative'] as const
 export type BridgeMode = (typeof BRIDGE_MODES)[number]
 
-/** `federated-apply` is the Mode C multi-master write path; Mode A/B never apply. */
-export const INBOUND_MODES = ['proposals-only', 'federated-apply'] as const
+/** `federated-apply` is Mode C multi-master; `dkg-mount` is collaborative `/dkg` projection. */
+export const INBOUND_MODES = ['proposals-only', 'dkg-mount', 'federated-apply'] as const
 export type InboundMode = (typeof INBOUND_MODES)[number]
 
 /** Direct Wiki.js writes need both the federated deployment and its apply policy. */
 export function isFederatedApplyAllowed(mode: BridgeMode, inboundMode: InboundMode): boolean {
   return mode === 'federated' && inboundMode === 'federated-apply'
+}
+
+/** DKG folder mount projection needs both collaborative mode and dkg-mount inbound policy. */
+export function isDkgMountAllowed(mode: BridgeMode, inboundMode: InboundMode): boolean {
+  return mode === 'collaborative' && inboundMode === 'dkg-mount'
 }
 
 export interface WorkspacePolicy {

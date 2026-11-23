@@ -252,6 +252,7 @@ export interface UpdatePageInput {
   title?: string
   description?: string
   tags?: string[]
+  publishState?: 'draft' | 'published' | 'scheduled'
   render?: string
 }
 

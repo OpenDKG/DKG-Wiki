@@ -123,6 +123,33 @@ it the product.
 works; docs state that this path is optional and deferred. **Status: Deferred**
 (P4 parts **Implemented**, **Tested with mocks**; P5 rehydration **Proposed**).
 
+## Milestone H — Collaborative DKG Workspace & Turn-Key Team Onboarding
+
+**Objective:** use Wiki.js under `/dkg/<graphSlug>/<subgraph>/...` as the readable,
+non-expiring collaboration UI and archive over DKG Working Memory (drafts), Shared
+Working Memory (active plans, handoffs, decisions, orchestration boards), and make
+team setup + teammate onboarding turn-key (ADR-0015).
+
+- **H1 — Collaborative mode, `/dkg` mount policy & subgraph client:** `mode: collaborative`
+  with `inbound.mode: dkg-mount`, `DkgClient` subgraph list/create and WM/SWM scoped
+  queries, `/dkg` mount path classification and dual draft promotion rules.
+  **Status: Implemented**, **Tested with mocks**.
+- **H2 — Structured RDF ↔ Markdown renderers:** deterministic bidirectional adapters for
+  `wjd:DevPlan`, session handoffs (`urn:dkg:coding:SessionHandoff`,
+  `urn:opendkg:handoff:*`, `urn:tracabot:SessionArtifact`, `urn:pharmasoins:session:*`),
+  read-only orchestration `_board` (`code-queue#Task|Result|Review`), and generic KA
+  fallback. **Status: Implemented**, **Tested with mocks**.
+- **H3 — Bidirectional WM ↔ Wiki.js Drafts & promotion:** sync WM drafts to
+  `/dkg/<graph>/<subgraph>/drafts/`, push Wiki.js draft edits back to WM, and promote
+  to SWM on publish or move out of `drafts/`. **Status: Implemented**, **Tested with mocks**.
+- **H4 — Non-expiring SWM archive & active-only re-hydration:** retain SWM pages
+  permanently in Wiki.js (`archived-in-wiki` when SWM TTL expires), auto-refresh active
+  plans + last *N* handoffs, and provide `wiki_rehydrate_to_swm`. **Status: Implemented**, **Tested with mocks**.
+- **H5 — Turn-key team onboarding (`setup` / `join`) & real-graph pilot:** one-flow
+  setup for Wiki.js + DKG Edge Node + Context Graph + `/dkg` mount, teammate `join`
+  wizard (edge node + graph + shared Wiki.js + active-context re-hydration + agent MCP
+  config), and E2E mock verification. **Status: Implemented**, **Tested with mocks** (live multi-node pilot **Proposed**).
+
 ## Historical phase record (federation path, preserved)
 
 These phases built the code that is now Mode C. They are kept for traceability; the

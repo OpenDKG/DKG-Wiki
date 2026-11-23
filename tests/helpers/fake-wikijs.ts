@@ -186,9 +186,18 @@ export async function startFakeWikijs(options: FakeWikiOptions): Promise<FakeSer
     if (url.pathname === `/_api/sites/${siteId}/pages/search`) {
       const limit = Number(url.searchParams.get('limit') ?? 10)
       const offset = Number(url.searchParams.get('offset') ?? 0)
-      pages.sort((a, b) => b.updatedAt.localeCompare(a.updatedAt))
+      const pathFilter = url.searchParams.get('path')
+      const normalize = (p: string): string => `/${p.replace(/^\/+/, '').replace(/\/+$/, '')}`
+      const filtered = pathFilter
+        ? pages.filter((p) => {
+            const np = normalize(p.path)
+            const nf = normalize(pathFilter)
+            return np === nf || np.startsWith(`${nf}/`)
+          })
+        : pages
+      filtered.sort((a, b) => b.updatedAt.localeCompare(a.updatedAt))
       send(response, 200, {
-        results: pages.slice(offset, offset + limit).map((page) => ({
+        results: filtered.slice(offset, offset + limit).map((page) => ({
           id: page.id,
           path: page.path,
           locale: page.locale,
@@ -197,7 +206,7 @@ export async function startFakeWikijs(options: FakeWikiOptions): Promise<FakeSer
           tags: page.tags,
           updatedAt: page.updatedAt
         })),
-        totalHits: pages.length
+        totalHits: filtered.length
       })
       return
     }
@@ -400,6 +409,13 @@ export async function startFakeWikijs(options: FakeWikiOptions): Promise<FakeSer
         if (typeof body?.title === 'string') page.title = body.title
         if (typeof body?.description === 'string') page.description = body.description
         if (Array.isArray(body?.tags)) page.tags = body.tags as string[]
+        if (
+          body?.publishState === 'draft' ||
+          body?.publishState === 'published' ||
+          body?.publishState === 'scheduled'
+        ) {
+          page.publishState = body.publishState
+        }
         page.updatedAt = nextUpdatedAt()
         send(response, 200, { ok: true, message: 'Page updated', page })
         return

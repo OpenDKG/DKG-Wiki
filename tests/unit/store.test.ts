@@ -639,4 +639,21 @@ describe('sqlite store', () => {
 
     expect(() => openStore({ dataDir: directory })).toThrow(/Unsupported store schema version/)
   })
+
+  it('lists cursors by literal prefix without wildcard leaks', () => {
+    const store = openStore({ dataDir: dataDir() })
+    try {
+      store.setCursor('mount:asset:cg1:sub:a', '1')
+      store.setCursor('mount:asset:cg1:sub:b', '2')
+      store.setCursor('mount_asset:cg1:sub:c', '3')
+      store.setCursor('inbound:cg1', '4')
+
+      expect(store.listCursorsByPrefix('mount:asset:cg1:')).toEqual([
+        { id: 'mount:asset:cg1:sub:a', value: '1' },
+        { id: 'mount:asset:cg1:sub:b', value: '2' }
+      ])
+    } finally {
+      store.close()
+    }
+  })
 })

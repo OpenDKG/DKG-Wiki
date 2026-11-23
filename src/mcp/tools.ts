@@ -1,12 +1,13 @@
 import { z } from 'zod'
 import type { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js'
 import type { Config, WorkspaceConfig } from '../config/index.js'
-import { DkgClient } from '../adapters/dkg/client.js'
+import { DkgClient, DkgError } from '../adapters/dkg/client.js'
 import { WikiJsClient, WikiJsError } from '../adapters/wikijs/client.js'
 import { WikiScopeError, assertBridgeTokenScope } from '../adapters/wikijs/scope.js'
 import { chunkMarkdown, sha256Hex } from '../canonical/chunker.js'
 import { computeContentHash } from '../domain/revisions/envelope.js'
 import {
+  isDkgMountAllowed,
   matchPagePath,
   normalizePath,
   type WorkspacePolicy
@@ -14,6 +15,7 @@ import {
 import { openStore, type PageStateRow, type RevisionRow, type Store } from '../storage/store.js'
 import { workspaceStoreFilename } from '../cli/paths.js'
 import { queueRecoveryRequest } from '../sync/chat.js'
+import { rehydrateMountToSwm } from '../sync/collaborative.js'
 import { addSourceNote, getRelatedKnowledge } from '../sync/notes.js'
 import { PROPOSAL_COOLDOWN_MS, submitSuggestionSafely } from '../sync/proposals.js'
 import { renderMarkdown } from '../sync/inbound.js'
@@ -1091,6 +1093,82 @@ export function registerBridgeTools(server: McpServer, config: Config): void {
       }
     )
   )
+
+  if (isDkgMountAllowed(config.mode, config.inbound.mode)) {
+    server.registerTool(
+      'wiki_rehydrate_to_swm',
+      {
+        description:
+          'Re-hydrate mounted /dkg/<graphSlug> pages from Wiki.js back into the local DKG Edge Node Shared Working Memory. Defaults to active plans and recent handoffs unless all=true or paths are specified.',
+        inputSchema: {
+          workspaceId: z.string().optional(),
+          all: z.boolean().optional(),
+          paths: z.array(z.string().min(1)).max(50).optional(),
+          dryRun: z.boolean().optional()
+        }
+      },
+      guardedTool(
+        'wiki_rehydrate_to_swm',
+        async ({
+          workspaceId,
+          all,
+          paths,
+          dryRun
+        }: {
+          workspaceId?: string | undefined
+          all?: boolean | undefined
+          paths?: string[] | undefined
+          dryRun?: boolean | undefined
+        }) => {
+          const output = await withWorkspace(config, workspaceId, async (handle) => {
+            if (!handle.workspace.mount) {
+              return refusal(403, 'MOUNT_NOT_CONFIGURED')
+            }
+            try {
+              await assertBridgeTokenScope(handle.wiki)
+              const identity = await handle.dkg.getAgentIdentity()
+              const authorIdentity = identity.agentDid ?? `did:dkg:agent:${identity.agentAddress}`
+              const report = await rehydrateMountToSwm({
+                config,
+                workspace: handle.workspace,
+                wiki: handle.wiki,
+                dkg: handle.dkg,
+                store: handle.store,
+                authorIdentity,
+                dryRun: config.dryRun || dryRun === true,
+                ...(all === undefined ? {} : { all }),
+                ...(paths === undefined ? {} : { paths })
+              })
+              return envelope('rehydrate', {
+                workspaceId: handle.workspace.workspaceId,
+                contextGraphId: handle.workspace.contextGraphId,
+                dryRun: report.dryRun,
+                rehydrated: report.rehydrated,
+                skipped: report.skipped,
+                localShared: report.localShared,
+                delivery: 'local-shared-only',
+                errors: report.errors
+              })
+            } catch (error) {
+              if (error instanceof WikiScopeError) {
+                return refusal(error.code === 'TOKEN_UNAUTHENTICATED' ? 401 : 403, error.code)
+              }
+              if (error instanceof WikiJsError) {
+                return refusal(error.status === 401 ? 401 : 503, 'WIKIJS_UNAVAILABLE')
+              }
+              if (error instanceof DkgError) {
+                return refusal(503, 'DKG_UNAVAILABLE')
+              }
+              throw error
+            }
+          })
+          if (output === undefined) return fail(404, 'UNKNOWN_WORKSPACE')
+          if (output.kind === 'error') return result(output, true)
+          return result(output)
+        }
+      )
+    )
+  }
 }
 
 function refusePage(): Record<string, unknown> {

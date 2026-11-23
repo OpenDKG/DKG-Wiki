@@ -219,6 +219,32 @@ const identitySchema = z
   .passthrough()
 const listSchema = z.object({ contextGraphs: z.array(recordSchema) }).passthrough()
 
+const subGraphItemSchema = z
+  .object({
+    name: z.string().min(1),
+    uri: z.string().optional(),
+    description: z.string().optional(),
+    createdBy: z.string().optional(),
+    createdAt: z.string().optional(),
+    entityCount: z.number().int().nonnegative().optional(),
+    tripleCount: z.number().int().nonnegative().optional()
+  })
+  .passthrough()
+
+const subGraphListSchema = z
+  .object({
+    contextGraphId: z.string().min(1).optional(),
+    subGraphs: z.array(subGraphItemSchema)
+  })
+  .passthrough()
+
+const subGraphCreateSchema = z
+  .object({
+    created: z.string().min(1),
+    contextGraphId: z.string().min(1)
+  })
+  .passthrough()
+
 /** `POST /api/chat` (confirmed): body-free coordination text, capped at 256 KiB. */
 const chatSendSchema = z
   .object({
@@ -275,6 +301,22 @@ export interface DkgContextGraph {
   raw: Record<string, unknown>
 }
 
+export interface DkgSubGraph {
+  name: string
+  uri: string | undefined
+  description: string | undefined
+  createdBy: string | undefined
+  createdAt: string | undefined
+  entityCount: number | undefined
+  tripleCount: number | undefined
+  raw: Record<string, unknown>
+}
+
+export interface DkgSubGraphCreateResult {
+  created: string
+  contextGraphId: string
+}
+
 export interface DkgQuad {
   subject: string
   predicate: string
@@ -287,6 +329,9 @@ export interface DkgQueryInput {
   view?: 'working-memory' | 'shared-working-memory' | 'verifiable-memory'
   agentAddress?: string
   graphSuffix?: string
+  subGraphName?: string
+  assertionName?: string
+  includeSharedMemory?: boolean
 }
 
 export interface DkgClientOptions {
@@ -452,6 +497,36 @@ export class DkgClient {
     return this.#request('POST', '/api/context-graph/subscribe', recordSchema, {
       contextGraphId
     })
+  }
+
+  async listSubGraphs(contextGraphId: string): Promise<DkgSubGraph[]> {
+    const body = await this.#request('GET', '/api/sub-graph/list', subGraphListSchema, undefined, {
+      contextGraphId
+    })
+    return body.subGraphs.map((raw) => ({
+      name: raw.name,
+      uri: raw.uri,
+      description: raw.description,
+      createdBy: raw.createdBy,
+      createdAt: raw.createdAt,
+      entityCount: raw.entityCount,
+      tripleCount: raw.tripleCount,
+      raw
+    }))
+  }
+
+  async createSubGraph(
+    contextGraphId: string,
+    subGraphName: string
+  ): Promise<DkgSubGraphCreateResult> {
+    const body = await this.#request('POST', '/api/sub-graph/create', subGraphCreateSchema, {
+      contextGraphId,
+      subGraphName
+    })
+    return {
+      created: body.created,
+      contextGraphId: body.contextGraphId
+    }
   }
 
   async listParticipants(contextGraphId: string): Promise<{

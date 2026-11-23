@@ -3,9 +3,16 @@ import { z } from 'zod'
 import {
   BRIDGE_MODES,
   INBOUND_MODES,
+  isDkgMountAllowed,
   isFederatedApplyAllowed,
   normalizePath
 } from '../domain/workspaces/policy.js'
+import {
+  MOUNT_CATEGORIES,
+  MOUNT_SLUG_PATTERN,
+  mountRootPath,
+  type DkgMountPolicy
+} from '../domain/workspaces/mount.js'
 
 /**
  * Scopes a bridge token may never hold. `manage:pages` alone would allow
@@ -103,6 +110,104 @@ export const writeConfigSchema = z
   })
   .default({ enabled: false, paths: [], requireApprovalRules: true })
 
+const mountSlug = z
+  .string()
+  .regex(MOUNT_SLUG_PATTERN, 'must be a lowercase mount slug matching ^[a-z0-9][a-z0-9._-]{0,63}$')
+
+const mountRoot = z
+  .string()
+  .min(1)
+  .default('/dkg')
+  .refine(
+    (raw) =>
+      !raw
+        .replace(/\\/g, '/')
+        .split('/')
+        .some((segment) => segment === '.' || segment === '..'),
+    { message: 'must not contain path traversal segments' }
+  )
+  .refine(
+    (raw) => {
+      const normalized = normalizePath(raw)
+      return normalized === '/dkg' || normalized.startsWith('/dkg/')
+    },
+    { message: 'must live under /dkg' }
+  )
+
+const mountSubgraphItem = z
+  .string()
+  .min(1)
+  .refine(
+    (value) =>
+      !value.startsWith('_') &&
+      !value.includes('/') &&
+      !value.includes('\\') &&
+      value !== '.' &&
+      value !== '..' &&
+      !value.includes('..'),
+    { message: 'must be a non-internal subgraph name' }
+  )
+
+export const mountCategoriesSchema = z
+  .object({
+    drafts: mountSlug.default('drafts'),
+    plans: mountSlug.default('plans'),
+    handoffs: mountSlug.default('handoffs'),
+    decisions: mountSlug.default('decisions'),
+    orchestration: mountSlug.default('orchestration')
+  })
+  .default({
+    drafts: 'drafts',
+    plans: 'plans',
+    handoffs: 'handoffs',
+    decisions: 'decisions',
+    orchestration: 'orchestration'
+  })
+  .superRefine((categories, ctx) => {
+    const seen = new Set<string>()
+    for (const key of MOUNT_CATEGORIES) {
+      if (seen.has(categories[key])) {
+        ctx.addIssue({
+          code: 'custom',
+          path: [key],
+          message: `duplicate mount category folder "${categories[key]}"`
+        })
+      }
+      seen.add(categories[key])
+    }
+  })
+
+export const mountConfigSchema = z.object({
+  root: mountRoot,
+  graphSlug: mountSlug,
+  subgraphs: z.union([z.literal('*'), z.array(mountSubgraphItem).min(1)]).default('*'),
+  categories: mountCategoriesSchema,
+  wmDrafts: z
+    .object({
+      enabled: z.boolean().default(true),
+      promoteOnPublish: z.boolean().default(true),
+      promoteOnMoveOutOfDrafts: z.boolean().default(true)
+    })
+    .default({
+      enabled: true,
+      promoteOnPublish: true,
+      promoteOnMoveOutOfDrafts: true
+    }),
+  swmRefresh: z
+    .object({
+      enabled: z.boolean().default(true),
+      activeOnly: z.boolean().default(true),
+      recentHandoffsLimit: z.number().int().min(0).max(200).default(10),
+      refreshBeforeTtlDays: z.number().int().min(1).max(365).default(7)
+    })
+    .default({
+      enabled: true,
+      activeOnly: true,
+      recentHandoffsLimit: 10,
+      refreshBeforeTtlDays: 7
+    })
+})
+
 export const workspaceConfigSchema = z.object({
   workspaceId: urnUuid,
   contextGraphId: z.string().min(1),
@@ -112,6 +217,7 @@ export const workspaceConfigSchema = z.object({
   /** Moving between mapped Context Graphs is a disclosure event unless listed. */
   allowCrossGraphMove: z.array(z.string().min(1)).default([]),
   pollIntervalMs: z.number().int().min(5_000).default(300_000),
+  mount: mountConfigSchema.optional(),
   wikijs: wikijsConfigSchema,
   dkg: dkgConfigSchema
 })
@@ -156,6 +262,7 @@ interface ConfigValidationInput {
     workspaceId: string
     contextGraphId: string
     namespaces: string[]
+    mount?: Pick<DkgMountPolicy, 'root' | 'graphSlug'> | undefined
     wikijs: { siteId: string; scopes?: string[] | undefined }
   }>
 }
@@ -164,6 +271,7 @@ function validateConfig(config: ConfigValidationInput, ctx: z.RefinementCtx): vo
   const workspaceIds = new Set<string>()
   const siteGraphs = new Set<string>()
   const prefixes = new Set<string>()
+  const mountRoots: Array<{ index: number; root: string }> = []
 
   if (
     config.inbound.mode === 'federated-apply' &&
@@ -176,8 +284,46 @@ function validateConfig(config: ConfigValidationInput, ctx: z.RefinementCtx): vo
     })
   }
 
+  if (
+    config.inbound.mode === 'dkg-mount' &&
+    !isDkgMountAllowed(config.mode, config.inbound.mode)
+  ) {
+    ctx.addIssue({
+      code: 'custom',
+      path: ['inbound', 'mode'],
+      message: `dkg-mount requires mode "collaborative", not "${config.mode}"`
+    })
+  }
+
   for (const [index, workspace] of config.workspaces.entries()) {
     const at = ['workspaces', index] as const
+
+    if (config.inbound.mode === 'dkg-mount' && workspace.mount === undefined) {
+      ctx.addIssue({
+        code: 'custom',
+        path: [...at, 'mount'],
+        message: 'mount is required when inbound.mode is "dkg-mount"'
+      })
+    }
+
+    if (workspace.mount !== undefined) {
+      const root = mountRootPath(workspace.mount)
+      for (const existing of mountRoots) {
+        if (
+          existing.root === root ||
+          root.startsWith(`${existing.root}/`) ||
+          existing.root.startsWith(`${root}/`)
+        ) {
+          ctx.addIssue({
+            code: 'custom',
+            path: [...at, 'mount', 'graphSlug'],
+            message: `overlapping mount root ${root}`
+          })
+          break
+        }
+      }
+      mountRoots.push({ index, root })
+    }
 
     if (workspaceIds.has(workspace.workspaceId)) {
       ctx.addIssue({ code: 'custom', path: [...at, 'workspaceId'], message: 'duplicate workspaceId' })

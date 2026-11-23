@@ -1,12 +1,23 @@
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from 'node:http'
 import type { RecordedRequest } from './fake-wikijs.js'
 
+export interface FakeSubGraph {
+  name: string
+  uri?: string
+  description?: string
+  createdBy?: string
+  createdAt?: string
+  entityCount: number
+  tripleCount: number
+}
+
 export interface FakeDkgOptions {
   version?: string
   agentAddress?: string
   agentDid?: string
   graphs?: Array<{ id: string; name: string; subscribed: boolean; callerInvolved: boolean }>
   participants?: Record<string, string[]>
+  subGraphs?: Record<string, Array<{ name: string; entityCount?: number; tripleCount?: number }>>
   /** Extra routes for negative tests; a handler that returns undici is not needed here. */
   failStatus?: number
   /** Await before answering a route; used to hold one in-flight mutation for shutdown tests. */
@@ -22,6 +33,7 @@ export interface FakeQuad {
 export interface FakeKa {
   name: string
   contextGraphId: string
+  subGraphName?: string
   state: 'created' | 'finalized' | 'swm-shared'
   quads: FakeQuad[]
 }
@@ -47,6 +59,7 @@ export type FakeDkgFault = (
 export interface FakeDkgState {
   kas: Map<string, FakeKa>
   jobs: Map<string, FakeJob>
+  subGraphs: Map<string, Map<string, FakeSubGraph>>
   faults: FakeDkgFault[]
   shareCalls: number
   chat: Array<{ to: string; text: string }>
@@ -163,9 +176,23 @@ export async function startFakeDkg(options: FakeDkgOptions = {}): Promise<FakeDk
 
   let jobCounter = 0
   const sseClients = new Set<ServerResponse>()
+  const subGraphs = new Map<string, Map<string, FakeSubGraph>>()
+  for (const [graphId, entries] of Object.entries(options.subGraphs ?? {})) {
+    const map = new Map<string, FakeSubGraph>()
+    for (const entry of entries) {
+      map.set(entry.name, {
+        name: entry.name,
+        uri: `did:dkg:context-graph:${graphId}/${entry.name}`,
+        entityCount: entry.entityCount ?? 0,
+        tripleCount: entry.tripleCount ?? 0
+      })
+    }
+    subGraphs.set(graphId, map)
+  }
   const state: FakeDkgState = {
     kas: new Map(),
     jobs: new Map(),
+    subGraphs,
     faults: [],
     shareCalls: 0,
     chat: [],
@@ -212,6 +239,27 @@ export async function startFakeDkg(options: FakeDkgOptions = {}): Promise<FakeDk
       send(response, 200, { agentAddress, agentDid, peerId: '12D3KooWExamplePeer' })
       return
     }
+    if (url.pathname === '/api/context-graph/create' && request.method === 'POST') {
+      const body = await readJson(request)
+      const name = typeof body.name === 'string' ? body.name : 'Project Graph'
+      const id = typeof body.id === 'string' ? body.id : name.toLowerCase().replace(/[^a-z0-9-]+/g, '-')
+      if (!graphs.some((g) => g.id === id)) {
+        graphs.push({ id, name, subscribed: true, callerInvolved: true })
+        participants[id] = [agentAddress]
+      }
+      send(response, 200, { ok: true, id, name })
+      return
+    }
+    const signJoinMatch = url.pathname.match(/^\/api\/context-graph\/([^/]+)\/sign-join$/)
+    if (signJoinMatch && request.method === 'POST') {
+      send(response, 200, { ok: true, delegation: { signed: true, contextGraphId: decodeURIComponent(signJoinMatch[1]!) } })
+      return
+    }
+    const requestJoinMatch = url.pathname.match(/^\/api\/context-graph\/([^/]+)\/request-join$/)
+    if (requestJoinMatch && request.method === 'POST') {
+      send(response, 200, { ok: true, status: 'pending', contextGraphId: decodeURIComponent(requestJoinMatch[1]!) })
+      return
+    }
     if (url.pathname === '/api/context-graph/list') {
       const listed = options.graphs
         ? graphs
@@ -232,6 +280,49 @@ export async function startFakeDkg(options: FakeDkgOptions = {}): Promise<FakeDk
       }
       const id = decodeURIComponent(participantsMatch[1]!)
       send(response, 200, { contextGraphId: id, allowedAgents: participants[id] ?? [] })
+      return
+    }
+    if (url.pathname === '/api/sub-graph/list' && request.method === 'GET') {
+      const contextGraphId = url.searchParams.get('contextGraphId')
+      if (!contextGraphId) {
+        send(response, 400, { error: 'Missing "contextGraphId"' })
+        return
+      }
+      const entries = state.subGraphs.get(contextGraphId)
+      send(response, 200, {
+        contextGraphId,
+        subGraphs: entries ? Array.from(entries.values()) : []
+      })
+      return
+    }
+    if (url.pathname === '/api/sub-graph/create' && request.method === 'POST') {
+      const body = await readJson(request)
+      const contextGraphId = typeof body.contextGraphId === 'string' ? body.contextGraphId : undefined
+      const subGraphName = typeof body.subGraphName === 'string' ? body.subGraphName : undefined
+      if (!contextGraphId || !subGraphName) {
+        send(response, 400, { error: 'Missing "contextGraphId" or "subGraphName"' })
+        return
+      }
+      if (!/^[a-z0-9][a-z0-9._-]{0,63}$/i.test(subGraphName) || subGraphName.startsWith('_')) {
+        send(response, 400, { error: `Invalid "subGraphName": ${subGraphName}` })
+        return
+      }
+      let entries = state.subGraphs.get(contextGraphId)
+      if (!entries) {
+        entries = new Map()
+        state.subGraphs.set(contextGraphId, entries)
+      }
+      if (entries.has(subGraphName)) {
+        send(response, 400, { error: `Sub-graph "${subGraphName}" already exists` })
+        return
+      }
+      entries.set(subGraphName, {
+        name: subGraphName,
+        uri: `did:dkg:context-graph:${contextGraphId}/${subGraphName}`,
+        entityCount: 0,
+        tripleCount: 0
+      })
+      send(response, 200, { created: subGraphName, contextGraphId })
       return
     }
     if (url.pathname === '/api/events') {
@@ -304,6 +395,35 @@ export async function startFakeDkg(options: FakeDkgOptions = {}): Promise<FakeDk
       const body = await readJson(request)
       const sparql = typeof body.sparql === 'string' ? body.sparql : ''
       const graph = typeof body.contextGraphId === 'string' ? body.contextGraphId : undefined
+      const subGraphName = typeof body.subGraphName === 'string' ? body.subGraphName : undefined
+      const view = typeof body.view === 'string' ? body.view : undefined
+
+      if (!sparql.includes('revisionId') && /\?s\s+\?p\s+\?o/.test(sparql)) {
+        const bindings: Array<Record<string, string>> = []
+        for (const ka of state.kas.values()) {
+          if (graph !== undefined && ka.contextGraphId !== graph) continue
+          if (subGraphName !== undefined && ka.subGraphName !== subGraphName) continue
+          if (view === 'shared-working-memory' && ka.state !== 'swm-shared') continue
+          if (view === 'working-memory' && ka.state === 'swm-shared' && body.includeSharedMemory !== true) {
+            continue
+          }
+          const gUri = `did:dkg:context-graph:${ka.contextGraphId}/${ka.subGraphName ?? 'default'}/assertion/${agentAddress}/${ka.name}`
+          for (const quad of ka.quads) {
+            const o =
+              typeof quad.object === 'string'
+                ? quad.object
+                : quad.object.datatype
+                  ? `${JSON.stringify(quad.object.value)}^^<${quad.object.datatype}>`
+                  : quad.object.language
+                    ? `${JSON.stringify(quad.object.value)}@${quad.object.language}`
+                    : JSON.stringify(quad.object.value)
+            bindings.push({ g: gUri, s: quad.subject, p: quad.predicate, o })
+          }
+        }
+        send(response, 200, { bindings })
+        return
+      }
+
       const specific = /<([^>\s]+#rev\/[^>\s]+)>/.exec(sparql)?.[1]
       const sinceMatch = />= "([^"]+)"/.exec(sparql)
       const sinceMs = sinceMatch === null ? undefined : Date.parse(sinceMatch[1]!)
@@ -311,6 +431,7 @@ export async function startFakeDkg(options: FakeDkgOptions = {}): Promise<FakeDk
       const bindings: Array<Record<string, string>> = []
       for (const ka of state.kas.values()) {
         if (graph !== undefined && ka.contextGraphId !== graph) continue
+        if (subGraphName !== undefined && ka.subGraphName !== subGraphName) continue
         const bySubject = new Map<string, FakeQuad[]>()
         for (const quad of ka.quads) {
           const list = bySubject.get(quad.subject)
@@ -360,9 +481,11 @@ export async function startFakeDkg(options: FakeDkgOptions = {}): Promise<FakeDk
         return
       }
       const quads = Array.isArray(body.quads) ? (body.quads as FakeQuad[]) : []
+      const subGraphName = typeof body.subGraphName === 'string' ? body.subGraphName : undefined
       state.kas.set(name, {
         name,
         contextGraphId,
+        ...(subGraphName === undefined ? {} : { subGraphName }),
         state: body.finalize === true ? 'finalized' : 'created',
         quads: [...quads]
       })
@@ -460,6 +583,7 @@ export async function startFakeDkg(options: FakeDkgOptions = {}): Promise<FakeDk
         return
       }
       ka.quads = []
+      ka.state = 'created'
       send(response, 200, { ok: true })
       return
     }

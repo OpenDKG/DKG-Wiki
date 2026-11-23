@@ -766,6 +766,86 @@ prerequisites; results match the assertions.
 
 ---
 
+## Milestone H — Collaborative DKG Workspace & Turn-Key Team Onboarding
+
+### H1 — Subgraph client, `collaborative` mode & `/dkg` mount policy
+
+**Objective:** establish the DKG subgraph client surface, `mode: collaborative` +
+`inbound.mode: dkg-mount` validation boundary, and `/dkg/<graphSlug>/<subgraph>/...`
+path/promotion policy (ADR-0015).
+
+**Existing Code:** `src/adapters/dkg/client.ts`, `src/config/index.ts`,
+`src/domain/workspaces/policy.ts`.
+
+**Expected Changes:**
+- `DkgClient.listSubGraphs`, `DkgClient.createSubGraph`, and `subGraphName` /
+  `assertionName` / `includeSharedMemory` on `querySparql`.
+- `BRIDGE_MODES` adds `'collaborative'`, `INBOUND_MODES` adds `'dkg-mount'`, refusing
+  cross-mode mismatches (`dkg-mount` outside `collaborative`, `federated-apply` inside
+  `collaborative`) and overlapping mount roots.
+- Pure mount path helpers (`src/domain/workspaces/mount.ts`) for `/dkg/<graphSlug>`,
+  `_index`, `drafts`, `plans`, `handoffs`, `decisions`, `orchestration`, and dual draft
+  promotion detection.
+
+**Dependencies:** A1.
+
+**Acceptance Criteria:** `DkgClient` contract tests pass; mode/mount config refusals and
+mount classification/promotion unit tests pass; Mode A/B/C defaults and refusals remain
+unchanged.
+
+**Required Tests:** `tests/contract/dkg.test.ts`, `tests/unit/mount.test.ts`,
+`tests/unit/mode-config.test.ts`.
+
+**Status:** **Implemented**, **Tested with mocks** (non-SQLite unit/contract suites
+verified locally; full SQLite suite pending Node 22/Linux/CI).
+
+**Security Implications:** isolates mount writes strictly under `/dkg/<graphSlug>` and
+keeps `shared`/`protected` no-write guarantees intact.
+
+**Definition of Done:** ADR-0015, API compatibility notes, client, mount policy, config
+validation, and unit/contract tests pass `check:forbidden`, `typecheck`, `build`, and
+Vitest.
+
+### H2 — Structured RDF ↔ Markdown renderers
+
+**Objective:** render DKG KAs into clean, editable Markdown for humans and parse
+Markdown plans/handoffs/decisions back to deterministic RDF quads.
+
+**Existing Code:** `src/projection/markdown.ts`, `tests/unit/projection.test.ts`.
+**Dependencies:** H1. **Status: Implemented**, **Tested with mocks**.
+
+### H3 — Bidirectional WM ↔ Wiki.js Drafts & dual promotion trigger
+
+**Objective:** project WM drafts to `/dkg/<graph>/<subgraph>/drafts/`, sync human edits
+back to WM, and finalize/share to SWM on publish or move out of `drafts/`.
+
+**Existing Code:** `src/sync/collaborative.ts`, `src/cli/sync.ts`,
+`tests/integration/collaborative-e2e.test.ts`.
+**Dependencies:** H1, H2. **Status: Implemented**, **Tested with mocks**.
+
+### H4 — Non-expiring SWM archive & active-only re-hydration
+
+**Objective:** retain SWM pages permanently in Wiki.js (`archived-in-wiki` after SWM
+TTL expiry), auto-refresh active plans + last *N* handoffs, and expose
+`wiki_rehydrate_to_swm`.
+
+**Existing Code:** `src/sync/collaborative.ts`, `src/mcp/tools.ts`,
+`tests/integration/collaborative-e2e.test.ts`.
+**Dependencies:** H2, H3. **Status: Implemented**, **Tested with mocks**.
+
+### H5 — Turn-key team onboarding (`setup` / `join`) & live OpenDKG pilot
+
+**Objective:** provide `wikijs-dkg setup` (Wiki.js + DKG Edge Node + Context Graph +
+`/dkg` mount) and `wikijs-dkg join` (connect teammate edge node + Context Graph +
+shared Wiki.js + re-hydrate active context + emit MCP config), validated end to end.
+
+**Existing Code:** `src/cli/onboard.ts`, `src/cli/index.ts`, `docs/TEAM_ONBOARDING.md`,
+`tests/integration/collaborative-e2e.test.ts`.
+**Dependencies:** H3, H4. **Status: Implemented**, **Tested with mocks** (live
+multi-node OpenDKG pilot **Proposed**).
+
+---
+
 ## GitHub issue plan
 
 All 17 issues are currently open. This is the proposed disposition; comments should

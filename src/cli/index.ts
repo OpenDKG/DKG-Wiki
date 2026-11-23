@@ -9,6 +9,7 @@ import { runInit } from './init.js'
 import { runWorkspaceList, runWorkspaceStatus } from './workspace.js'
 import { runSync } from './sync.js'
 import { runMcp } from './mcp.js'
+import { runJoin, runInvite, runRehydrate, runSetup } from './onboard.js'
 import { runServe } from './serve.js'
 import { runBackupCreate, runBackupVerify } from './backup.js'
 
@@ -32,6 +33,19 @@ Usage:
   wikijs-dkg backup create --out <dir> [--pg-dump <file>] [--wiki-config <file>] \\
       [--assets-dir <dir>] [--config <path>] [--json]
   wikijs-dkg backup verify --manifest <path> [--json]
+  wikijs-dkg setup --wikijs-url <url> [--site-id <uuid>] \\
+      (--token <pat> | --token-env <ENV>) \\
+      --dkg-url <url> (--dkg-token <token> | --dkg-token-env <ENV>) \\
+      --context-graph <id> [--create-context-graph <name>] [--graph-slug <slug>] \\
+      [--subgraph <name>]... [--live] [--allow-remote] [--force] [--json]
+  wikijs-dkg join --wikijs-url <url> [--site-id <uuid>] \\
+      (--token <pat> | --token-env <ENV>) \\
+      --dkg-url <url> (--dkg-token <token> | --dkg-token-env <ENV>) \\
+      --context-graph <id> [--graph-slug <slug>] [--curator-peer <peerId>] \\
+      [--subgraph <name>]... [--no-rehydrate] [--live] [--allow-remote] [--force] [--json]
+  wikijs-dkg invite [--workspace-id <urn:uuid>] [--config <path>] [--json]
+  wikijs-dkg rehydrate [--dry-run] [--all] [--path <wikiPath>]... \\
+      [--workspace-id <urn:uuid>] [--config <path>] [--json]
 
 \`mode\` defaults to \`shared\` (Mode A): Wiki.js is authoritative, pages export to
 the Context Graph, and verified inbound revisions are retained as proposals instead
@@ -102,7 +116,14 @@ export async function runCli(
         'wiki-config': { type: 'string' },
         'assets-dir': { type: 'string' },
         namespace: { type: 'string', multiple: true },
-        exclude: { type: 'string', multiple: true }
+        exclude: { type: 'string', multiple: true },
+        'graph-slug': { type: 'string' },
+        subgraph: { type: 'string', multiple: true },
+        'curator-peer': { type: 'string' },
+        live: { type: 'boolean' },
+        'no-rehydrate': { type: 'boolean' },
+        all: { type: 'boolean' },
+        path: { type: 'string', multiple: true }
       }
     })
   } catch (error) {
@@ -222,6 +243,87 @@ export async function runCli(
         return await runBackupVerify({ manifestPath: required(parsed, 'manifest'), json }, io)
       }
       throw new Error('usage: wikijs-dkg backup create|verify [--json]')
+    }
+
+    if (command === 'setup') {
+      return await runSetup(
+        {
+          configPath,
+          force: parsed.values.force === true,
+          json,
+          live: parsed.values.live === true,
+          dataDir: stringValue(parsed, 'data-dir') ?? './data',
+          allowRemote: parsed.values['allow-remote'] === true,
+          workspaceId: stringValue(parsed, 'workspace-id'),
+          wikijsUrl: required(parsed, 'wikijs-url'),
+          siteId: stringValue(parsed, 'site-id'),
+          token: stringValue(parsed, 'token'),
+          tokenEnv: stringValue(parsed, 'token-env'),
+          dkgUrl: stringValue(parsed, 'dkg-url') ?? 'http://127.0.0.1:9200',
+          dkgToken: stringValue(parsed, 'dkg-token'),
+          dkgTokenEnv: stringValue(parsed, 'dkg-token-env'),
+          webhookTokenEnv: stringValue(parsed, 'webhook-token-env'),
+          contextGraphId: required(parsed, 'context-graph'),
+          createContextGraphName: stringValue(parsed, 'create-context-graph'),
+          graphSlug: stringValue(parsed, 'graph-slug'),
+          subgraphs: stringList(parsed, 'subgraph'),
+          namespaces: stringList(parsed, 'namespace'),
+          excludePaths: stringList(parsed, 'exclude')
+        },
+        io
+      )
+    }
+
+    if (command === 'join') {
+      return await runJoin(
+        {
+          configPath,
+          force: parsed.values.force === true,
+          json,
+          live: parsed.values.live === true,
+          rehydrate: parsed.values['no-rehydrate'] !== true,
+          dataDir: stringValue(parsed, 'data-dir') ?? './data',
+          allowRemote: parsed.values['allow-remote'] === true,
+          workspaceId: stringValue(parsed, 'workspace-id'),
+          wikijsUrl: required(parsed, 'wikijs-url'),
+          siteId: stringValue(parsed, 'site-id'),
+          token: stringValue(parsed, 'token'),
+          tokenEnv: stringValue(parsed, 'token-env'),
+          dkgUrl: stringValue(parsed, 'dkg-url') ?? 'http://127.0.0.1:9200',
+          dkgToken: stringValue(parsed, 'dkg-token'),
+          dkgTokenEnv: stringValue(parsed, 'dkg-token-env'),
+          contextGraphId: required(parsed, 'context-graph'),
+          graphSlug: stringValue(parsed, 'graph-slug'),
+          curatorPeerId: stringValue(parsed, 'curator-peer'),
+          subgraphs: stringList(parsed, 'subgraph')
+        },
+        io
+      )
+    }
+
+    if (command === 'rehydrate') {
+      return await runRehydrate(
+        loadConfig({ configPath }),
+        {
+          json,
+          dryRun: parsed.values['dry-run'] === true,
+          all: parsed.values.all === true,
+          paths: stringList(parsed, 'path'),
+          workspaceId: stringValue(parsed, 'workspace-id')
+        },
+        io
+      )
+    }
+
+    if (command === 'invite') {
+      return await runInvite(
+        loadConfig({ configPath }),
+        {
+          json,
+          workspaceId: stringValue(parsed, 'workspace-id')
+        },
+        io
+      )
     }
 
     throw new Error(`unknown command: ${command}`)

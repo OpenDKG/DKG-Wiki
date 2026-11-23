@@ -26,6 +26,7 @@ Status labels used in this repository:
 | **A** | **Shared Wiki** (default) | One authoritative Wiki.js + Postgres, one bridge, one DKG node. Humans edit the wiki; the bridge exports accepted pages into the team's Context Graph for agents to read. Agents contribute back as proposals only. | **Implemented**, **tested with mocks** (mode switch + export); bridge agent surface **Implemented**, **tested with mocks** |
 | **B** | **Protected Shared Wiki** | Mode A plus backup and verified restore of Postgres, Wiki.js config, assets and bridge SQLite. | `backup create|verify` + runbook **Implemented**, **tested with mocks**; live restore drill **Proposed** |
 | **C** | **Federated Wiki** | Several independent Wiki.js installations replicate revisions through one graph, with a revision DAG, divergence and merges. Existing code and tests are preserved here. | **Implemented**, **tested with mocks**; optional and **deferred** |
+| **H** | **Collaborative DKG Workspace** | `mode: collaborative` + `inbound.mode: dkg-mount` (ADR-0015): mounts Context Graphs & Subgraphs under `/dkg/<graphSlug>/` for bidirectional WM drafts, SWM plans/handoffs/boards, non-expiring SWM archival, active-only re-hydration, and turn-key `setup` / `join` onboarding. | **Implemented**, **tested with mocks** (live multi-node pilot **Proposed**) |
 
 Mode C is not deleted. It is isolated behind `mode: federated` and kept as a
 regression suite, because the revision DAG, verification and loop prevention are
@@ -235,6 +236,7 @@ Node `>=22.13.0`, pnpm `10.32.1`. `package.json` has no `preinstall`/`install`/
 | What can go wrong | `docs/architecture/THREAT_MODEL.md` |
 | How it is proven | `docs/TEST_PLAN.md` |
 | How to run the bridge service | `docs/INSTALL.md` |
+| How to onboard a collaborative team | `docs/TEAM_ONBOARDING.md` |
 | How to back up and restore | `docs/RUNBOOK_BACKUP.md` |
 | What is next, item by item | `docs/BACKLOG.md` |
 | How agents drive it | `AGENTS.md`, `SKILL.md` |

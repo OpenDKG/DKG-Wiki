@@ -374,4 +374,55 @@ describe('DKG v10.0.27 contract', () => {
       code: 'PAYLOAD_TOO_LARGE'
     })
   })
+
+  it('lists and creates subgraphs and forwards subGraphName and WM query filters', async () => {
+    const cg = '0x6c6ad1453153ea0dc5e0c86524e1756aa279C1Ad/opendkg'
+    const calls = stub((request) => {
+      if (request.url.pathname === '/api/sub-graph/list') {
+        expect(request.url.searchParams.get('contextGraphId')).toBe(cg)
+        return jsonResponse(fixture('dkg-10.0.27', 'sub-graph-list.json'))
+      }
+      if (request.url.pathname === '/api/sub-graph/create') {
+        if ((request.body as { subGraphName?: string }).subGraphName === 'existing') {
+          return jsonResponse({ error: 'Sub-graph "existing" already exists' }, 400)
+        }
+        return jsonResponse(fixture('dkg-10.0.27', 'sub-graph-create.json'))
+      }
+      if (request.url.pathname === '/api/query') {
+        return jsonResponse({ bindings: [] })
+      }
+      return jsonResponse({ error: 'unexpected' }, 404)
+    })
+
+    const dkg = client()
+    const subGraphs = await dkg.listSubGraphs(cg)
+    expect(subGraphs.map((sg) => sg.name)).toEqual(['axiom', 'dkgswarm'])
+    expect(subGraphs[0]).toMatchObject({ entityCount: 11, tripleCount: 84 })
+
+    const created = await dkg.createSubGraph(cg, 'sessions')
+    expect(created).toEqual({ created: 'sessions', contextGraphId: cg })
+
+    await expect(dkg.createSubGraph(cg, 'existing')).rejects.toMatchObject({
+      status: 400,
+      message: expect.stringMatching(/already exists/)
+    })
+
+    await dkg.querySparql({
+      sparql: 'SELECT * WHERE { ?s ?p ?o }',
+      contextGraphId: cg,
+      view: 'working-memory',
+      subGraphName: 'axiom',
+      assertionName: 'ag-plan-1',
+      includeSharedMemory: true
+    })
+
+    expect(calls[3]!.body).toEqual({
+      sparql: 'SELECT * WHERE { ?s ?p ?o }',
+      contextGraphId: cg,
+      view: 'working-memory',
+      subGraphName: 'axiom',
+      assertionName: 'ag-plan-1',
+      includeSharedMemory: true
+    })
+  })
 })

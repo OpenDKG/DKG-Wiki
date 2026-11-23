@@ -70,4 +70,154 @@ describe('mode configuration', () => {
     expect(federated.mode).toBe('federated')
     expect(federated.inbound.mode).toBe('federated-apply')
   })
+
+  it('accepts collaborative mode with dkg-mount and fills defaults', () => {
+    const config = parseConfig(
+      {
+        mode: 'collaborative',
+        inbound: { mode: 'dkg-mount', automaticPublishing: false },
+        workspaces: [
+          {
+            ...workspace,
+            mount: { graphSlug: 'opendkg' }
+          }
+        ]
+      },
+      {}
+    )
+    expect(config.mode).toBe('collaborative')
+    expect(config.inbound.mode).toBe('dkg-mount')
+    expect(config.workspaces[0]!.mount).toEqual({
+      root: '/dkg',
+      graphSlug: 'opendkg',
+      subgraphs: '*',
+      categories: {
+        drafts: 'drafts',
+        plans: 'plans',
+        handoffs: 'handoffs',
+        decisions: 'decisions',
+        orchestration: 'orchestration'
+      },
+      wmDrafts: {
+        enabled: true,
+        promoteOnPublish: true,
+        promoteOnMoveOutOfDrafts: true
+      },
+      swmRefresh: {
+        enabled: true,
+        activeOnly: true,
+        recentHandoffsLimit: 10,
+        refreshBeforeTtlDays: 7
+      }
+    })
+  })
+
+  it('refuses cross-mode mismatches between collaborative, dkg-mount, and federated-apply', () => {
+    for (const mode of ['shared', 'protected', 'federated'] as const) {
+      expect(() =>
+        parseConfig(
+          {
+            mode,
+            inbound: { mode: 'dkg-mount' },
+            workspaces: [{ ...workspace, mount: { graphSlug: 'opendkg' } }]
+          },
+          {}
+        )
+      ).toThrow(/dkg-mount requires mode "collaborative"/)
+    }
+
+    expect(() =>
+      parseConfig(
+        {
+          mode: 'collaborative',
+          inbound: { mode: 'federated-apply' },
+          workspaces: [{ ...workspace, mount: { graphSlug: 'opendkg' } }]
+        },
+        {}
+      )
+    ).toThrow(/federated-apply requires mode "federated"/)
+  })
+
+  it('requires mount under dkg-mount and refuses invalid, non-/dkg, or overlapping mounts', () => {
+    expect(() =>
+      parseConfig(
+        {
+          mode: 'collaborative',
+          inbound: { mode: 'dkg-mount' },
+          workspaces: [workspace]
+        },
+        {}
+      )
+    ).toThrow(/mount is required when inbound\.mode is "dkg-mount"/)
+
+    expect(() =>
+      parseConfig(
+        {
+          mode: 'collaborative',
+          inbound: { mode: 'dkg-mount' },
+          workspaces: [{ ...workspace, mount: { root: '/docs', graphSlug: 'opendkg' } }]
+        },
+        {}
+      )
+    ).toThrow(/must live under \/dkg/)
+
+    expect(() =>
+      parseConfig(
+        {
+          mode: 'collaborative',
+          inbound: { mode: 'dkg-mount' },
+          workspaces: [{ ...workspace, mount: { root: '/dkg/../etc', graphSlug: 'opendkg' } }]
+        },
+        {}
+      )
+    ).toThrow(/traversal/)
+
+    expect(() =>
+      parseConfig(
+        {
+          mode: 'collaborative',
+          inbound: { mode: 'dkg-mount' },
+          workspaces: [{ ...workspace, mount: { graphSlug: 'opendkg', subgraphs: ['_meta'] } }]
+        },
+        {}
+      )
+    ).toThrow(/non-internal subgraph/)
+
+    expect(() =>
+      parseConfig(
+        {
+          mode: 'collaborative',
+          inbound: { mode: 'dkg-mount' },
+          workspaces: [
+            {
+              ...workspace,
+              mount: {
+                graphSlug: 'opendkg',
+                categories: { drafts: 'plans', plans: 'plans' }
+              }
+            }
+          ]
+        },
+        {}
+      )
+    ).toThrow(/duplicate mount category folder/)
+
+    const secondWorkspace = {
+      ...workspace,
+      workspaceId: 'urn:uuid:44444444-4444-4444-8444-444444444444',
+      contextGraphId: 'other',
+      namespaces: ['/other/'],
+      mount: { graphSlug: 'opendkg' }
+    }
+    expect(() =>
+      parseConfig(
+        {
+          mode: 'collaborative',
+          inbound: { mode: 'dkg-mount' },
+          workspaces: [{ ...workspace, mount: { graphSlug: 'opendkg' } }, secondWorkspace]
+        },
+        {}
+      )
+    ).toThrow(/overlapping mount root \/dkg\/opendkg/)
+  })
 })
