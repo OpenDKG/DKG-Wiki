@@ -9,6 +9,7 @@ import {
   VersionConflictError,
   computeDiff,
   nextEvent,
+  normalizeTimestamp,
   readJson,
   toEnvelope,
   type AuditEvent,
@@ -19,7 +20,16 @@ import {
 type Tx = Parameters<Parameters<PgHandle['db']['transaction']>[0]>[0]
 
 function isUniqueViolation(error: unknown): boolean {
-  return typeof error === 'object' && error !== null && (error as { code?: string }).code === '23505'
+  let current: unknown = error
+  for (let depth = 0; depth < 5 && current; depth += 1) {
+    if (typeof current === 'object' && current !== null) {
+      if ((current as { code?: string }).code === '23505') return true
+      current = (current as { cause?: unknown }).cause
+    } else {
+      return false
+    }
+  }
+  return false
 }
 
 export function createPgStore(handle: PgHandle): NodeStore {
@@ -329,7 +339,7 @@ export function createPgStore(handle: PgHandle): NodeStore {
         toNodeId: row.toNodeId,
         relation: row.relation as NodeLink['relation'],
         createdBy: row.createdBy,
-        createdAt: row.createdAt,
+        createdAt: normalizeTimestamp(row.createdAt)!,
         meta: readJson<Record<string, unknown>>(row.metaJson, {})
       })
 
@@ -357,7 +367,7 @@ export function createPgStore(handle: PgHandle): NodeStore {
           diff: row.diffJson ? readJson<Record<string, unknown>>(row.diffJson, {}) : null,
           authorPrincipalId: row.authorPrincipalId,
           causeNodeId: row.causeNodeId,
-          createdAt: row.createdAt
+          createdAt: normalizeTimestamp(row.createdAt)!
         })
       )
     },
@@ -382,7 +392,7 @@ export function createPgStore(handle: PgHandle): NodeStore {
             payload: readJson<Record<string, unknown>>(row.payloadJson, {}),
             prevHash: row.prevHash,
             hash: row.hash,
-            createdAt: row.createdAt
+            createdAt: normalizeTimestamp(row.createdAt)!
           })
         )
         .reverse()

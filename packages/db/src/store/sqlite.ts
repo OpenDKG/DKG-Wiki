@@ -9,6 +9,7 @@ import {
   VersionConflictError,
   computeDiff,
   nextEvent,
+  normalizeTimestamp,
   readJson,
   toEnvelope,
   type AuditEvent,
@@ -325,7 +326,7 @@ export function createSqliteStore(handle: SqliteHandle): NodeStore {
         toNodeId: row.toNodeId,
         relation: row.relation as NodeLink['relation'],
         createdBy: row.createdBy,
-        createdAt: row.createdAt,
+        createdAt: normalizeTimestamp(row.createdAt)!,
         meta: readJson<Record<string, unknown>>(row.metaJson, {})
       })
 
@@ -351,7 +352,7 @@ export function createSqliteStore(handle: SqliteHandle): NodeStore {
             diff: row.diffJson ? readJson<Record<string, unknown>>(row.diffJson, {}) : null,
             authorPrincipalId: row.authorPrincipalId,
             causeNodeId: row.causeNodeId,
-            createdAt: row.createdAt
+            createdAt: normalizeTimestamp(row.createdAt)!
           })
         )
     },
@@ -375,7 +376,7 @@ export function createSqliteStore(handle: SqliteHandle): NodeStore {
             payload: readJson<Record<string, unknown>>(row.payloadJson, {}),
             prevHash: row.prevHash,
             hash: row.hash,
-            createdAt: row.createdAt
+            createdAt: normalizeTimestamp(row.createdAt)!
           })
         )
         .reverse()

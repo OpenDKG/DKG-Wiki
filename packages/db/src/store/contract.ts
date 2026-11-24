@@ -142,6 +142,17 @@ export function readJson<T>(value: unknown, fallback: T): T {
   return value as T
 }
 
+/**
+ * PostgreSQL returns `timestamptz` in its own rendering; the audit hash is
+ * computed over ISO-8601, so every timestamp is normalised on read. Idempotent
+ * for SQLite, which already stores ISO strings.
+ */
+export function normalizeTimestamp(value: string | null): string | null {
+  if (value === null) return null
+  const parsed = new Date(value)
+  return Number.isNaN(parsed.getTime()) ? value : parsed.toISOString()
+}
+
 export function toEnvelope(row: NodeRowLike): NodeEnvelope {
   return {
     id: row.id,
@@ -155,9 +166,9 @@ export function toEnvelope(row: NodeRowLike): NodeEnvelope {
     version: row.version,
     createdBy: row.createdBy,
     updatedBy: row.updatedBy,
-    createdAt: row.createdAt,
-    updatedAt: row.updatedAt,
-    deletedAt: row.deletedAt,
+    createdAt: normalizeTimestamp(row.createdAt)!,
+    updatedAt: normalizeTimestamp(row.updatedAt)!,
+    deletedAt: normalizeTimestamp(row.deletedAt),
     dkgRef: row.dkgRef,
     meta: readJson<Record<string, unknown>>(row.metaJson, {})
   }
