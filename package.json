@@ -1,0 +1,22 @@
+{
+  "name": "opendkg-workspace",
+  "version": "0.0.0",
+  "private": true,
+  "type": "module",
+  "description": "OpenDKG Workspace - collaborative human-and-AI knowledge workspace",
+  "license": "Apache-2.0",
+  "packageManager": "pnpm@11.21.0",
+  "engines": {
+    "node": ">=22.13.0"
+  },
+  "scripts": {
+    "typecheck": "pnpm -r typecheck",
+    "test": "pnpm -r test",
+    "dev:api": "pnpm --filter @opendkg/api dev"
+  },
+  "devDependencies": {
+    "@types/node": "^26.6.6",
+    "typescript": "^7.0.2",
+    "vitest": "^5.1.1"
+  }
+}
