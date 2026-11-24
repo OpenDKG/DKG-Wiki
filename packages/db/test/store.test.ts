@@ -191,6 +191,54 @@ function suite(name: string, make: () => Promise<Fixture>): void {
       expect((await store.revisions(node.id))[0]!.causeNodeId).toBe(work.id)
     })
 
+    it('finds nodes by keyword, keeps scope and follows renames', async () => {
+      const created = await page({ key: 'a', title: 'Deployment checklist' })
+      await page({ key: 'b', title: 'Onboarding guide' })
+      const scope = fixture.scope()
+
+      const found = await store.search({ workspaceId: scope.workspaceId, q: 'deployment' })
+      expect(found.map((node) => node.title)).toEqual(['Deployment checklist'])
+      expect(await store.search({ workspaceId: 'other', q: 'deployment' })).toHaveLength(0)
+
+      await store.update({
+        id: created.id,
+        expectedVersion: 1,
+        authorPrincipalId: scope.principalId,
+        patch: { title: 'Release checklist' }
+      })
+
+      expect(await store.search({ workspaceId: scope.workspaceId, q: 'deployment' })).toHaveLength(0)
+      expect(await store.search({ workspaceId: scope.workspaceId, q: 'release' })).toHaveLength(1)
+
+      await store.remove({ id: created.id, expectedVersion: 2, authorPrincipalId: scope.principalId })
+      expect(await store.search({ workspaceId: scope.workspaceId, q: 'release' })).toHaveLength(0)
+    })
+
+    it('leases, completes and retries outbox work', async () => {
+      await page()
+      const scope = fixture.scope()
+
+      const first = await store.claimOutbox({ leaseOwner: 'worker-1', limit: 2 })
+      expect(first).toHaveLength(2)
+      expect(await store.claimOutbox({ leaseOwner: 'worker-2', limit: 2 })).toHaveLength(1)
+
+      await store.completeOutbox(first[0]!.id)
+      const done = (await store.outbox(scope.workspaceId)).find((item) => item.id === first[0]!.id)!
+      expect(done.state).toBe('done')
+
+      expect(await store.failOutbox({ id: first[1]!.id, error: 'boom' })).toBe('retried')
+      const retried = (await store.outbox(scope.workspaceId)).find((item) => item.id === first[1]!.id)!
+      expect(retried.state).toBe('pending')
+      expect(retried.attempts).toBe(1)
+
+      for (let attempt = 0; attempt < 4; attempt += 1) {
+        await store.failOutbox({ id: first[1]!.id, error: 'again' })
+      }
+      const failed = (await store.outbox(scope.workspaceId)).find((item) => item.id === first[1]!.id)!
+      expect(failed.state).toBe('failed')
+      expect(failed.attempts).toBe(5)
+    })
+
     it('keeps the audit chain verifiable', async () => {
       const node = await page()
       await store.update({

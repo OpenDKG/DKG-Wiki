@@ -1,6 +1,6 @@
 import { and, desc, eq, isNull, sql } from 'drizzle-orm'
 import { uuidv7 } from '@opendkg/core'
-import type { NodeLink, NodeRevision } from '@opendkg/shared'
+import type { NodeEnvelope, NodeLink, NodeRevision } from '@opendkg/shared'
 import type { PgHandle } from '../client.js'
 import { events, nodeLinks, nodeRevisions, nodes, outbox } from '../schema.pg.js'
 import {
@@ -11,6 +11,8 @@ import {
   nextEvent,
   normalizeTimestamp,
   readJson,
+  retryDelaySeconds,
+  searchTextOf,
   toEnvelope,
   type AuditEvent,
   type NodeStore,
@@ -34,6 +36,20 @@ function isUniqueViolation(error: unknown): boolean {
 
 export function createPgStore(handle: PgHandle): NodeStore {
   const { db, pool } = handle
+
+  async function indexSearch(tx: Tx, node: NodeEnvelope): Promise<void> {
+    const text = searchTextOf(node)
+    await tx.execute(sql`
+      INSERT INTO node_search (node_id, text, search_vector)
+      VALUES (${node.id}, ${text}, to_tsvector('simple', ${text}))
+      ON CONFLICT (node_id) DO UPDATE
+        SET text = EXCLUDED.text, search_vector = EXCLUDED.search_vector
+    `)
+  }
+
+  async function removeSearch(tx: Tx, id: string): Promise<void> {
+    await tx.execute(sql`DELETE FROM node_search WHERE node_id = ${id}`)
+  }
 
   async function record(
     tx: Tx,
@@ -147,6 +163,8 @@ export function createPgStore(handle: PgHandle): NodeStore {
             createdAt: now
           })
 
+          await indexSearch(tx, envelope)
+
           return envelope
         })
       } catch (error) {
@@ -238,6 +256,8 @@ export function createPgStore(handle: PgHandle): NodeStore {
           createdAt: now
         })
 
+        await indexSearch(tx, envelope)
+
         return envelope
       })
     },
@@ -285,6 +305,8 @@ export function createPgStore(handle: PgHandle): NodeStore {
           payload: { nodeId: envelope.id, version: envelope.version },
           createdAt: now
         })
+
+        await removeSearch(tx, envelope.id)
 
         return envelope
       })
@@ -414,6 +436,105 @@ export function createPgStore(handle: PgHandle): NodeStore {
         .limit(limit)
 
       return rows as OutboxItem[]
+    },
+
+    async search(query) {
+      const limit = query.limit ?? 20
+      const result = await db.execute(sql`
+        SELECT s.node_id AS id
+          FROM node_search s
+          JOIN nodes n ON n.id = s.node_id
+         WHERE s.search_vector @@ plainto_tsquery('simple', ${query.q})
+           AND n.workspace_id = ${query.workspaceId}
+           AND n.deleted_at IS NULL
+         ORDER BY ts_rank(s.search_vector, plainto_tsquery('simple', ${query.q})) DESC
+         LIMIT ${limit}
+      `)
+
+      const rows = (result as unknown as { rows: { id: string }[] }).rows ?? []
+      const results: NodeEnvelope[] = []
+      for (const match of rows) {
+        const [record] = await db.select().from(nodes).where(eq(nodes.id, match.id)).limit(1)
+        if (record) results.push(toEnvelope(record))
+      }
+      return results
+    },
+
+    async claimOutbox(input) {
+      const client = await pool.connect()
+      try {
+        await client.query('BEGIN')
+        const { rows } = await client.query(
+          `SELECT id, event_id AS "eventId", consumer, attempts
+             FROM outbox
+            WHERE (state = 'pending' AND next_attempt_at <= now())
+               OR (state = 'leased' AND lease_expires_at <= now())
+            ORDER BY next_attempt_at
+            LIMIT $1
+            FOR UPDATE SKIP LOCKED`,
+          [input.limit ?? 20]
+        )
+
+        if (rows.length > 0) {
+          const ids = rows.map((row: { id: string }) => row.id)
+          await client.query(
+            `UPDATE outbox
+                SET state = 'leased',
+                    lease_owner = $1,
+                    lease_expires_at = now() + ($2::int * interval '1 millisecond')
+              WHERE id = ANY($3)`,
+            [input.leaseOwner, input.leaseMs ?? 30_000, ids]
+          )
+        }
+
+        await client.query('COMMIT')
+        return rows
+      } catch (error) {
+        await client.query('ROLLBACK')
+        throw error
+      } finally {
+        client.release()
+      }
+    },
+
+    async completeOutbox(id) {
+      await pool.query(
+        `UPDATE outbox SET state = 'done', lease_owner = NULL, lease_expires_at = NULL WHERE id = $1`,
+        [id]
+      )
+    },
+
+    async failOutbox(input) {
+      const { rows } = await pool.query<{ attempts: number }>(
+        'SELECT attempts FROM outbox WHERE id = $1',
+        [input.id]
+      )
+      const current = rows[0]
+      if (!current) throw new Error(`outbox item ${input.id} not found`)
+
+      const attempts = current.attempts + 1
+      const maxAttempts = input.maxAttempts ?? 5
+
+      if (attempts >= maxAttempts) {
+        await pool.query(
+          `UPDATE outbox
+              SET state = 'failed', attempts = $2, last_error = $3,
+                  lease_owner = NULL, lease_expires_at = NULL
+            WHERE id = $1`,
+          [input.id, attempts, input.error]
+        )
+        return 'failed'
+      }
+
+      const next = new Date(Date.now() + retryDelaySeconds(attempts) * 1000).toISOString()
+      await pool.query(
+        `UPDATE outbox
+            SET state = 'pending', attempts = $2, last_error = $3,
+                next_attempt_at = $4, lease_owner = NULL, lease_expires_at = NULL
+          WHERE id = $1`,
+        [input.id, attempts, input.error, next]
+      )
+      return 'retried'
     },
 
     async close() {

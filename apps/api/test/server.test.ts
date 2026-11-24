@@ -133,6 +133,22 @@ function fakeStore(): NodeStore {
     async outbox(): Promise<OutboxItem[]> {
       return []
     },
+    async search(query) {
+      const needle = query.q.toLowerCase()
+      return [...records.values()].filter(
+        (node) =>
+          node.workspaceId === query.workspaceId &&
+          node.deletedAt === null &&
+          (node.title.toLowerCase().includes(needle) || node.key.toLowerCase().includes(needle))
+      )
+    },
+    async claimOutbox() {
+      return []
+    },
+    async completeOutbox() {},
+    async failOutbox() {
+      return 'retried' as const
+    },
     async close() {}
   }
 }
@@ -267,8 +283,19 @@ describe('api server', () => {
     expect(links.incoming).toHaveLength(1)
   })
 
-  it('returns revision history', async () => {
+  it('searches inside a workspace and rejects an incomplete query', async () => {
     const base = await start()
+    await fetch(`${base}/api/v1/nodes`, { method: 'POST', headers, body: createBody() })
+
+    const found = (await (
+      await fetch(`${base}/api/v1/search?workspaceId=ws_1&q=getting`)
+    ).json()) as { items: NodeEnvelope[] }
+    expect(found.items).toHaveLength(1)
+
+    expect((await fetch(`${base}/api/v1/search?workspaceId=ws_1`)).status).toBe(400)
+  })
+
+  it('returns revision history', async () => {    const base = await start()
     const node = (await (
       await fetch(`${base}/api/v1/nodes`, { method: 'POST', headers, body: createBody() })
     ).json()) as NodeEnvelope
