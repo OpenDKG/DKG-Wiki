@@ -33,16 +33,18 @@ function stub(handler: (request: Recorded) => Response | Promise<Response>): Rec
 afterEach(() => vi.unstubAllGlobals())
 
 describe('DKG v10.0.27 contract', () => {
-  it('checks the version floor and warns below 10.0.27', () => {
+  it('checks the version floor and warns below 10.1.2', () => {
     expect(compareVersions('10.0.23', '10.0.23')).toBe(0)
-    expect(compareVersions('v10.1.0', '10.0.23')).toBe(1)
+    expect(compareVersions('v10.1.2', '10.0.23')).toBe(1)
     expect(compareVersions('9.9.9', '10.0.23')).toBe(-1)
-    expect(compareVersions('10.0.27-rc.1', '10.0.27')).toBe(-1)
+    expect(compareVersions('10.1.2-rc.1', '10.1.2')).toBe(-1)
     expect(checkDkgVersion('10.0.23')).toMatchObject({ ok: true })
-    expect(checkDkgVersion('10.0.23').warning).toMatch(/10.0.27/)
-    expect(checkDkgVersion('10.0.27')).toEqual({
+    expect(checkDkgVersion('10.0.23').warning).toMatch(/10\.1\.2/)
+    expect(checkDkgVersion('10.0.27')).toMatchObject({ ok: true })
+    expect(checkDkgVersion('10.0.27').warning).toMatch(/10\.1\.2/)
+    expect(checkDkgVersion('10.1.2')).toEqual({
       ok: true,
-      version: '10.0.27',
+      version: '10.1.2',
       warning: undefined
     })
     expect(checkDkgVersion('10.0.22')).toMatchObject({ ok: false })

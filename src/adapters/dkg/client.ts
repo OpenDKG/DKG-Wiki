@@ -1,7 +1,7 @@
 import { z } from 'zod'
 
 export const DKG_MIN_VERSION = '10.0.23'
-export const DKG_RECOMMENDED_VERSION = '10.0.27'
+export const DKG_RECOMMENDED_VERSION = '10.1.2'
 
 export class DkgError extends Error {
   readonly status: number
@@ -327,6 +327,7 @@ export interface DkgQueryInput {
   sparql: string
   contextGraphId: string
   view?: 'working-memory' | 'shared-working-memory' | 'verifiable-memory'
+  semantics?: 'per-asset' | 'merged'
   agentAddress?: string
   graphSuffix?: string
   subGraphName?: string
