@@ -1,247 +1,138 @@
-# wikijs-dkg
+# DKG-Wiki (OpenDKG Workspace)
 
-**One wiki for your team. Shared intelligence for your agents. Powered by your own
-DKG Nodes.**
+**A lightweight, collaborative human-and-AI knowledge workspace powered by OriginTrail DKG V10.**
 
-`wikijs-dkg` connects a **Wiki.js 3.x** wiki to an **OriginTrail DKG V10** node. The
-wiki stays the place humans write. The Context Graph becomes the durable, queryable
-memory that agents read and contribute to — without a second copy of the wiki, a
-hosted service, or a vendor account.
+> **Repository Evolution Notice:** Formerly `wikijs-dkg` (`DKG-Wiki.js`), **`OpenDKG/DKG-Wiki`** is evolving from a Wiki.js 3.x ↔ OriginTrail DKG V10 bridge into a unified, Linear/Raycast-grade workspace where small teams (2–5 humans + heterogeneous AI agents) and multi-module organizations collaborate seamlessly — with verifiable, cryptographic memory under the hood.
 
-Status labels used in this repository:
+---
 
-| Label | Meaning |
-| --- | --- |
-| **Implemented** | Code exists in `src/` and is exercised by tests |
-| **Tested with mocks** | Proven against the recorded fixtures and fake Wiki.js/DKG, not a live pair |
-| **Verified against live upstream** | Observed on the pinned upstream revisions, with evidence in `docs/research/` |
-| **Proposed** | Designed and scheduled, not built |
-| **Deferred** | Deliberately out of the current milestone |
-| **Blocked** | Depends on an upstream behaviour that is unverified or unavailable |
+## Current Project Status
 
-## Three modes
-
-| Mode | Name | What it means | Status |
-| --- | --- | --- | --- |
-| **A** | **Shared Wiki** (default) | One authoritative Wiki.js + Postgres, one bridge, one DKG node. Humans edit the wiki; the bridge exports accepted pages into the team's Context Graph for agents to read. Agents contribute back as proposals only. | **Implemented**, **tested with mocks** (mode switch + export); bridge agent surface **Implemented**, **tested with mocks** |
-| **B** | **Protected Shared Wiki** | Mode A plus backup and verified restore of Postgres, Wiki.js config, assets and bridge SQLite. | `backup create|verify` + runbook **Implemented**, **tested with mocks**; live restore drill **Proposed** |
-| **C** | **Federated Wiki** | Several independent Wiki.js installations replicate revisions through one graph, with a revision DAG, divergence and merges. Existing code and tests are preserved here. | **Implemented**, **tested with mocks**; optional and **deferred** |
-| **H** | **Collaborative DKG Workspace** | `mode: collaborative` + `inbound.mode: dkg-mount` (ADR-0015): mounts Context Graphs & Subgraphs under `/dkg/<graphSlug>/` for bidirectional WM drafts, SWM plans/handoffs/boards, non-expiring SWM archival, active-only re-hydration, and turn-key `setup` / `join` onboarding. | **Implemented**, **tested with mocks** (live multi-node pilot **Proposed**) |
-
-Mode C is not deleted. It is isolated behind `mode: federated` and kept as a
-regression suite, because the revision DAG, verification and loop prevention are
-useful the day two teams actually want to share one graph. Default deployments never
-run it.
-
-## Status
-
-- **P0–P4 federation path**: config validation, JCS revision envelopes and chunking,
-  SQLite store and outbox, RDF quad builder with oversized-KA splitting, typed
-  Wiki.js/DKG clients, webhook ingest, outbound capture, inbound verification and
-  apply, echo suppression, revision DAG decisions, and body-free ACK/inventory
-  coordination over `/api/chat`. **Implemented** and **tested with mocks** (300+
-  tests over recorded `3.5.0` / `v10.0.27` fixtures, including the Mode A
-  isolation, proposal-routing, MCP, service-runtime and backup suites).
-- **Bridge MCP surface (B3/C)**: twelve loopback-only tools over stdio or
-  `127.0.0.1`/`::1` HTTP, every result framed as untrusted data and every call
-  gated by current DKG membership. Read tools use the named accepted head,
-  chunk-verified `fidelity`, verified-revision search, proposals, proposal status,
-  delegated-prefix drafts, bridge-owned `wjd:Note` KAs and recovery requests.
-  Approval webhooks are unverified claims: the bridge records
-  `approval-claimed`/`rejection-claimed` and never infers a verified approval or a
-  `resultingRevisionId` from matching content or timing. **Implemented** and
-  **tested with mocks**, including membership revocation/outage, the loopback/proxy
-  refusal, refusal rules 3–6, 8, 12 and 16, and the propose → claim → capture trace.
-- **Service runtime & Docker packaging (Milestone D)**: `serve` runs one loopback-only
-  Mode A process with serialized polling, bounded/coalesced webhook triggers,
-  content-free `/healthz`, `/readyz` and `/status`, and idempotent shutdown. Multi-stage
-  `Dockerfile`, `docker-compose.yml` (bridge-only default), optional
-  `docker-compose.new-wiki.yml`, and `.env.example` are **Implemented** and
-  **Verified against live upstream** on a disposable single-node stack
-  (`ghcr.io/requarks/wiki:3.5.0`, `postgres:18-alpine`, `poc/dkg:10.0.27`: `doctor`,
-  `sync --dry-run`, live `serve` revision + head KA export to SWM, idempotent re-poll,
-  and graceful `SIGTERM` exit `0`); multi-node pilot delivery remains **Proposed**.
-- **Mode B backup & verify (Milestone E1/E4)**: `backup create|verify` snapshots bridge
-  SQLite via `VACUUM INTO`, checksums optional Postgres/config/asset artefacts into
-  `manifest.json`, and verifies digests + SQLite integrity without touching DKG.
-  **Implemented**, **tested with mocks**, and smoke-verified against a live
-  `pg_dump -Fc` + container SQLite snapshot; full clean-host PostgreSQL + Wiki.js
-  restore drill remains **Proposed**.
-- **P5–P7**: Mode C rehydration, hardening and the 3-node pilot are **Proposed**.
-- **Mode A isolation**: `mode: shared` is the default and
-  `inbound.mode: proposals-only` is enforced — a verified remote revision is retained
-  and reported as `SHARED_MODE_PROPOSAL_REQUIRED`, never written to a page. The
-  configuration, guard and CLI surface are **Implemented** and **tested with mocks**;
-  a non-federated mode (`shared` or `protected`) with `inbound.mode:
-  federated-apply` is refused at startup.
-- **Pending for Mode A**: inbound proposal routing into Wiki.js suggestions is
-  **Implemented** and **tested with mocks**; native `/_mcp` remains the documented
-  Pathway A. Multi-node pilot rollout and clean-host restore drill remain **Proposed**.
-- **Live upstream evidence**: Wiki.js `3.5.0` (63/63 PoC checks) and DKG `v10.0.27`
-  (zero-chain SWM findings) are **Verified against live upstream** and preserved
-  unchanged in `docs/research/FEASIBILITY_REPORT.md`.
-
-See `ROADMAP.md` for Milestones A–G and `docs/BACKLOG.md` for the item-level plan.
-
-## Pinned baselines
-
-| Upstream | Verified revision | Supported |
+| Aspect | Status | Notes |
 | --- | --- | --- |
-| Wiki.js | `3.5.0` = `860f83ac861fc14db3778e404dd6eafefeb4c502` | `>=3.2.0` (read), `>=3.5.0` (suggestions, apply) |
-| OriginTrail DKG | `v10.0.27` = `c97d978f0b70d7c6a3fe7b9cbf0f8afc106a7ca6` | `>=10.0.23` |
-| dkg-integrations | `main` = `d4e575a2e5d5861d319beb03811dd726249bd9fe` | reference only; `service` of the docker/binary kind is not automated at that pin |
+| **Foundation (`v0.1.0` Bridge on `main`)** | **Implemented & Tested with Mocks** | Wiki.js 3.x ↔ DKG V10 bridge (`src/`): Modes A, B, C, H (`dkg-mount`), 12 loopback MCP tools, RFC 8785 JCS chunked envelopes, SQLite outbox, Docker Compose, 300+ tests, single-node live smoke test (`v10.0.27`). |
+| **OpenDKG Workspace Architecture** | **Pre-Development Specification Phase** | Governed by a strict **3-Wave Research & Audit Gate** (`Wave 1` → `Wave 2` → `Wave 3` → **Founder Sign-Off Gate** [#38](https://github.com/OpenDKG/DKG-Wiki/issues/38)) before Release 1 workspace code begins. |
+| **Release 1 (Core Loop MVP)** | **Planned** | [Milestone #4](https://github.com/OpenDKG/DKG-Wiki/milestone/4) ([#39](https://github.com/OpenDKG/DKG-Wiki/issues/39)–[#47](https://github.com/OpenDKG/DKG-Wiki/issues/47)) |
+| **Release 2 (Whiteboard, Hybrid & Rich Docs)** | **Planned** | [Milestone #5](https://github.com/OpenDKG/DKG-Wiki/milestone/5) ([#48](https://github.com/OpenDKG/DKG-Wiki/issues/48)–[#50](https://github.com/OpenDKG/DKG-Wiki/issues/50)) |
 
-Wiki.js 2.x (`v2.5.315`), GraphQL, and the retired DKG `/api/assertion/*` surface
-are unsupported. Evidence and verification method: `docs/research/UPSTREAM_RESEARCH.md`.
+---
 
-## Shape of Mode A
+## Vision & Core Principles
 
-```
- humans ──▶ Wiki.js 3.x (authoritative) ──webhook (hint)──▶ bridge
-                 ▲   │                                      │
-                 │   └── REST re-read + hash verify ◀────────┘
-                 │                                          │
-     suggestions │                              revision KA (SWM, local)
-     (never a    │                                          │
-      PATCH)     │                                          ▼
-                 └────────────── DKG node ── Shared Context Graph
-                                                  ▲
-                                                  │ read / query
-                                    coworker DKG nodes & agents
+1. **The "Killer Core Loop"**
+
+```mermaid
+flowchart LR
+  A["Idea or GitHub Issue"] --> B["Agent pulls context from SWM"]
+  B --> C["Multi-agent investigation & delegation"]
+  C --> D["Structured Handoff in Inbox"]
+  D --> E["1-Click Human Review & Approval"]
+  E --> F["Promoted to Persistent Archive & Ledger"]
 ```
 
-- **Wiki.js is authoritative for accepted text.** The bridge never `PATCH`es a page
-  in shared mode. A proposal from an agent or a peer becomes a Wiki.js edit
-  suggestion; a human approves it.
-- **The graph is the agent-facing memory.** Accepted pages become immutable,
-  content-addressed revisions in SWM, queryable by agents with graph membership.
-- **Local share is not remote delivery.** On a zero-chain graph a `swm/share` can
-  succeed locally while peers read nothing (`FEASIBILITY_REPORT.md` §3.1, §3.2). The
-  bridge tracks `local-shared` and `peer-delivered` as separate states, and coworker
-  agent access is only claimed where delivery is verified.
-- **Private by default.** Unmapped namespaces and private pages never leave their
-  wiki. VM (on-chain) publishing is out of scope. Unencrypted `wm/import-file` is
-  never used for page bodies.
-- **Agents propose, humans approve.** Contributions are Wiki.js suggestions,
-  comments/annotations, or drafts in a delegated prefix. There is no publish tool and
-  no silent auto-publish.
+2. **Invisible DKG (Progressive Disclosure):** Daily users interact with a clean, fast, dark-first 3-panel workspace free of Web3/RDF/JSON-LD jargon. Power users and reviewers can open a contextual **DKG Provenance & Node Sync Inspector** on demand to inspect UALs, signatures, peer ACKs, and SWM TTL state.
+3. **Unified Entity ("Node") Model:** Pages, tasks, whiteboard cards, GitHub issues/PRs, uploaded files, and handoffs share one core model (`id`, `workspace_id`, `project_id`, `module_id`, `type`, `status`, `dkg_ref`), allowing seamless cross-linking across the entire workspace.
+4. **Dual-Layer Durability (Never SWM-TTL-Only):** Operational state and full revision history live in durable relational storage (SQLite / PostgreSQL), paired with OriginTrail DKG V10 Edge Nodes for cryptographic signing, provenance proofs, and verified peer sharing via a **Signed ACK Protocol** (`LOCAL_ONLY` → `QUEUED_FOR_PEER` → `DELIVERED_ACKED` → `FAILED_RETRY`).
+5. **Security & Human-in-the-Loop Gates:** Zero-privilege escalation across delegated tasks, prompt-injection isolation for all external payloads, and mandatory human approval before publishing official docs, merging PRs, or promoting knowledge to the Persistent Archive.
 
-## Shape of Mode C (preserved, optional)
+---
 
-```
- Wiki.js A ── bridge A ─┐
- Wiki.js B ── bridge B ─┼──▶ one Context Graph (SWM) ◀── revision DAG
- Wiki.js C ── bridge C ─┘
-```
+## Architecture: 9 Core Subsystems
 
-No site is authoritative. Every edit is a revision with `parentRevisionIds`;
-divergent branches are retained as `proposed` and resolved by an explicit merge that
-cites every tip. Loop prevention is content-based. Recovery rehydrates a retained
-revision from a peer after SWM expires. Full detail: `docs/protocols/SYNC_PROTOCOL.md`
-§Modes.
+| # | Subsystem | Summary | Target Release |
+| --- | --- | --- | --- |
+| 1 | **Workspaces, Teams & Functional Modules** | Multi-workspace/project/module hierarchy, RBAC, and **Cross-Team Module Radar** (SWM summaries triggering downstream reminders on spec changes). | Release 1 |
+| 2 | **Dual-Layer DKG Memory Engine** | Unified `MemoryService` across Working Memory (WM), Shared Working Memory (SWM), and relational Persistent Archive + Signed ACK replication. | Release 1 (Hybrid in R2) |
+| 3 | **Knowledge Base** | Block-based rich-text & Markdown editor, hierarchical page tree, bidirectional links, inline comments, and **Agent Diff Proposals** (*Accept / Reject / Request Revision*). | Release 1 |
+| 4 | **Agent Hub & Dual-Channel Collaboration** | Heterogeneous agent registry (OpenCode, Antigravity, Claude Code, local models); **Channel 1:** WM Contextual Chat; **Channel 2:** SWM Structured Handoff Inbox; Task State Machine + scoped MCP surface. | Release 1 |
+| 5 | **GitHub Integration** | Multi-repo GitHub App + Octokit + Webhooks; synced views of repos/issues/PRs; granular scopes (`read_issue`, `post_comment`, `modify_labels_state`, `open_pr`, `merge_pr`) gated by human approval. | Release 1 |
+| 6 | **Contribution & Activity Ledger** | Tamper-evident signed event log, contribution heatmap (by human, agent, or module), Knowledge Commit Log (*who / when / diff / why*), and 1-click rollback. | Release 1 |
+| 7 | **Dark-First 3-Panel UI & Provenance Inspector** | Collapsible Left Sidebar, distraction-free Central Workspace, on-demand Right Contextual Drawer, `Cmd/Ctrl+K` Command Palette, presence indicators. | Release 1 |
+| 8 | **Collaborative Infinite Whiteboard** | Excalidraw/tldraw + Yjs CRDT infinite canvas with flowcharts, multi-user cursors, PNG/SVG/PDF export, and live **DKG Smart Nodes**. | Release 2 |
+| 9 | **Documents & File Management** | PDF/DOCX/XLSX/PPTX/CSV/JSON previews, Local FS/S3 blob separation, FTS5/`pgvector` search, and human-gated agent extraction proposals. | Release 2 |
 
-## Repository layout
+---
 
-```
-src/config/     Zod multi-workspace configuration
-src/domain/     revision envelopes, DAG decisions, namespace policy
-src/storage/    SQLite bridge state (one database per workspace)
-src/adapters/   typed Wiki.js 3.x and DKG V10 HTTP clients
-src/sync/       capture, webhook, inbound verify/apply, echo, DAG, chat
-src/cli/        doctor, init, workspace list/status, sync, serve
-src/service/    loopback service lifecycle, scheduling and content-free status
-tests/unit/     Vitest suites; no network
-tests/contract/ recorded fixture replays
-tests/integration/ fake Wiki.js + DKG over real SQLite
-docs/research/  upstream evidence and feasibility
-docs/architecture/  system, data model, threat model
-docs/protocols/  sync, recovery, authorization
-docs/adr/       14 decision records
-docs/BACKLOG.md Milestones A–G and issue plan
-```
+## Programming Language & Technology Stack
 
-## Configuration and credentials
+`OpenDKG/DKG-Wiki` standardizes on a **strict TypeScript full-stack `pnpm` monorepo** (Node.js `>=22.13.0`), enabling direct reuse of the audited DKG/RDF/JCS/MCP/SQLite core in `src/` while keeping frontend, backend, schemas, and agent SDKs in a single type-safe language.
 
-Start from `wikijs-dkg.config.example.json`, or let `init` write a validated
-configuration:
+| Layer | Choice / Evaluation Target | Rationale |
+| --- | --- | --- |
+| **Language & Monorepo** | **TypeScript (`strict`) + `pnpm` workspaces** | End-to-end type safety across UI, API, DB, MCP, and DKG adapters; directly preserves existing `src/canonical/*`, `src/adapters/dkg/*`, and `src/mcp/*`. |
+| **Backend API & Realtime** | **Fastify / Hono + Zod + WebSockets** | High-throughput Node.js HTTP + schema-validated APIs and low-latency Channel 1 chat/presence streams. |
+| **Database & Search** | **Drizzle ORM (SQLite + FTS5 / PostgreSQL + `tsvector` & `pgvector`)** | Single schema layer supporting zero-cost Local SQLite and team Self-Hosted PostgreSQL with full-text & semantic indexing. |
+| **DKG & Provenance** | **OriginTrail DKG V10 (`n3`, RFC 8785 JCS, Signed ACK)** | Cryptographic provenance, WM/SWM Context Graphs, and reliable zero-chain peer delivery without mandatory on-chain fees. |
+| **Agent Protocol** | **Official `@modelcontextprotocol/sdk`** | Standard external integration surface for coding agents while keeping internal state machines & RBAC authoritative. |
+| **Frontend UI** | **React 19 + Vite + Tailwind CSS + Radix UI / shadcn/ui** | Fast, dark-first Linear/Raycast-grade 3-panel UI with `Cmd/Ctrl+K` command palette. |
+| **Rich Editor & Canvas** | **BlockNote / TipTap** (R1) · **Excalidraw (MIT) / tldraw + Yjs CRDT** (R2) | Battle-tested OSS components ("Embed & Extend") evaluated for Apache-2.0 license compatibility. |
+| **GitHub Integration** | **`@octokit/app` + `@octokit/webhooks`** | First-class multi-repo installation auth, HMAC-verified webhooks, and fine-grained permission policies. |
+| **Testing & QA** | **Vitest + Playwright** | Unit, contract, dual-dialect DB, and live end-to-end Killer Core Loop verification. |
+
+---
+
+## Deployment Modes
+
+| Mode | Target Setup | Persistence & DKG Topology | Auth & Sync |
+| --- | --- | --- | --- |
+| **Local** | Solo dev / offline-first | Local SQLite (FTS5) + Local DKG Edge Node + Local FS | Local OS/token auth; **zero paid cloud dependencies** |
+| **Self-Hosted** | Small-to-medium team | Shared PostgreSQL (`tsvector`/`pgvector`) + DKG Node + Object Storage | RBAC / Passkeys / OAuth + WebSockets |
+| **Hybrid** *(Release 2)* | Distributed teams & local agents | Local SQLite/Edge Nodes + Central PostgreSQL/Relay | Encrypted P2P/Relay sync + Signed ACK + zero-data-loss migration CLI |
+
+---
+
+## Build Workflow & Roadmap (Milestones & Issues)
+
+All work follows a strict sequential gate order so schemas and security boundaries are verified before production code is written:
+
+1. **[Milestone 1 — Wave 1: Repository Audit](https://github.com/OpenDKG/DKG-Wiki/milestone/1)**
+   - [#29](https://github.com/OpenDKG/DKG-Wiki/issues/29) Full Repository & Milestone H Audit (`02-EXISTING_REPOSITORY_AUDIT.md`) — 7-bucket classification of existing code, tests, and open issues ([#18](https://github.com/OpenDKG/DKG-Wiki/issues/18), [#22](https://github.com/OpenDKG/DKG-Wiki/issues/22), [#25](https://github.com/OpenDKG/DKG-Wiki/issues/25), [#28](https://github.com/OpenDKG/DKG-Wiki/issues/28)).
+2. **[Milestone 2 — Wave 2: Core Protocols & Data Contracts](https://github.com/OpenDKG/DKG-Wiki/milestone/2)**
+   - [#30](https://github.com/OpenDKG/DKG-Wiki/issues/30) System Architecture, Unified Entity ("Node") Model & Monorepo Layout
+   - [#31](https://github.com/OpenDKG/DKG-Wiki/issues/31) Dual-Layer DKG Memory Engine & Signed ACK Replication Protocol
+   - [#32](https://github.com/OpenDKG/DKG-Wiki/issues/32) Agent Hub, Dual-Channel Collaboration & Task State Machine Spec
+   - [#33](https://github.com/OpenDKG/DKG-Wiki/issues/33) Security, Zero-Privilege Escalation & Threat Model Spec
+3. **[Milestone 3 — Wave 3: Experience, Integrations & Founder Sign-Off](https://github.com/OpenDKG/DKG-Wiki/milestone/3)**
+   - [#34](https://github.com/OpenDKG/DKG-Wiki/issues/34) Product Vision, 3-Panel Dark-First UI/UX & Invisible DKG Spec
+   - [#35](https://github.com/OpenDKG/DKG-Wiki/issues/35) Collaborative Visual Whiteboard & DKG Smart Nodes Spec
+   - [#36](https://github.com/OpenDKG/DKG-Wiki/issues/36) GitHub App Integration & Granular Permission Scopes Spec
+   - [#37](https://github.com/OpenDKG/DKG-Wiki/issues/37) Deployment Modes, Zero-Data-Loss Migrations, Roadmap & ADRs
+   - [#38](https://github.com/OpenDKG/DKG-Wiki/issues/38) **[GATE] Founder Sign-Off Review — 13 Architecture Questions (Authorization to Start Release 1 Code)**
+4. **[Milestone 4 — Release 1: Core Loop MVP](https://github.com/OpenDKG/DKG-Wiki/milestone/4)**
+   - [#39](https://github.com/OpenDKG/DKG-Wiki/issues/39) TypeScript `pnpm` Monorepo, Drizzle DB Layer (SQLite FTS5 + PostgreSQL) & Unified Entity API
+   - [#40](https://github.com/OpenDKG/DKG-Wiki/issues/40) Dual-Layer DKG Memory Engine (WM / SWM / Persistent Archive + Signed ACK)
+   - [#41](https://github.com/OpenDKG/DKG-Wiki/issues/41) Workspaces, Teams, Functional Modules, RBAC & Cross-Team Module Radar
+   - [#42](https://github.com/OpenDKG/DKG-Wiki/issues/42) Knowledge Base: Block Editor, Hierarchical Pages, Agent Diff Proposals & Approval Gates
+   - [#43](https://github.com/OpenDKG/DKG-Wiki/issues/43) Agent Hub, Dual-Channel Comms (WM Chat + SWM Handoff Inbox), Task Lifecycle & MCP Server
+   - [#44](https://github.com/OpenDKG/DKG-Wiki/issues/44) GitHub App + Octokit + Webhooks Integration (Issues, PRs & Granular Scopes)
+   - [#45](https://github.com/OpenDKG/DKG-Wiki/issues/45) GitHub-Style Contribution & Activity Ledger (Signed Event Log, Heatmap & Rollback)
+   - [#46](https://github.com/OpenDKG/DKG-Wiki/issues/46) Dark-First 3-Panel Web UI, Command Palette (`Cmd/Ctrl+K`) & DKG Provenance Inspector
+   - [#47](https://github.com/OpenDKG/DKG-Wiki/issues/47) Local & Self-Hosted Packaging (CLI Setup/Join, Docker Compose) & E2E Killer Core Loop Verification
+5. **[Milestone 5 — Release 2: Whiteboard, Hybrid Federation & Rich Docs](https://github.com/OpenDKG/DKG-Wiki/milestone/5)**
+   - [#48](https://github.com/OpenDKG/DKG-Wiki/issues/48) Collaborative Infinite Whiteboard (Excalidraw/tldraw + Yjs CRDT) with DKG Smart Nodes & Export
+   - [#49](https://github.com/OpenDKG/DKG-Wiki/issues/49) Multi-Node Hybrid Federation, Encrypted P2P/Relay Sync & Zero-Data-Loss Migration Tooling
+   - [#50](https://github.com/OpenDKG/DKG-Wiki/issues/50) Documents & File Management Pipeline (PDF/Office Previews, Object Storage, Agent Extraction & Semantic Search)
+
+---
+
+## Existing `v0.1.0` Bridge Quick Start
+
+The current `v0.1.0` Wiki.js 3.x ↔ OriginTrail DKG V10 bridge on `main` can be verified locally with Node.js `>=22.13.0` and `pnpm@10.32.1`:
 
 ```bash
-export WIKIJS_TOKEN=...   # Wiki.js service-account PAT
-export DKG_TOKEN=...      # local DKG node token
-node dist/cli/index.js init --wikijs-url https://wiki.example.org \
-  --site-id 0f8fad5b-d9cb-469f-a165-70867728950e \
-  --token-env WIKIJS_TOKEN --dkg-token-env DKG_TOKEN \
-  --context-graph team-wiki --namespace /docs
-```
-
-- Config files name credentials by environment variable (`tokenEnv`,
-  `webhookTokenEnv`, `dkg.tokenEnv`); the values are resolved at load time and are
-  never written by `init`, logged or returned. `--token`/`--dkg-token` are accepted
-  for a one-time `init` check only, and the written file still points at
-  `WIKIJS_TOKEN`/`DKG_TOKEN`, which must be exported on later commands.
-- Literal `token` fields remain loadable for existing deployments, but environment
-  references are the documented form. Do not mix a literal and its reference.
-- The webhook reference is optional; polling-only deployments can omit it.
-- `dryRun` defaults to `true`. Planning reports what would change and suppresses
-  upstream writes, including an existing pending outbox, chat, head repair and
-  inbound apply/proposal. It does still update local bridge metadata in SQLite
-  (workspace registration, scan and dry-run diff cursors). A live run requires
-  `dryRun: false` in the configuration; `--dry-run` can only add planning.
-- `serve` is the long-lived loopback service. It starts in planning unless
-  `dryRun: false` is explicit, polls each workspace on its configured interval, and
-  accepts bounded webhook hints only when a webhook token is configured. `pnpm start`
-  runs the built `serve` command; `mcp` remains a separate command. Health endpoints
-  and current shutdown limits are in `docs/INSTALL.md`.
-
-## Docker and Mode B backup
-
-```bash
-cp .env.example .env                 # replace placeholders; never commit .env
-install -d -m 0700 -o 10001 -g 10001 ./data
-# set "dataDir": "/data" in wikijs-dkg.config.json
-docker compose up -d --build         # bridge only; add -f docker-compose.yml -f docker-compose.new-wiki.yml for Wiki.js + Postgres
-node dist/cli/index.js backup create --config ./wikijs-dkg.config.json --out ./backups/2026-11-22
-node dist/cli/index.js backup verify --manifest ./backups/2026-11-22/manifest.json
-```
-
-`docker compose down` keeps `./data`; `down --volumes` destroys the `docker-compose.new-wiki.yml`
-Postgres/Wiki.js volumes. Restore order, RPO/RTO and non-goals:
-`docs/RUNBOOK_BACKUP.md`. Full install, upgrade and uninstall steps:
-`docs/INSTALL.md`.
-
-## Development
-
-```bash
-corepack enable
-pnpm install --frozen-lockfile
-pnpm check:forbidden
+pnpm install
 pnpm typecheck
 pnpm test
 pnpm build
-node dist/cli/index.js doctor --config ./wikijs-dkg.config.json
 ```
 
-Node `>=22.13.0`, pnpm `10.32.1`. `package.json` has no `preinstall`/`install`/
-`postinstall` scripts; CI fails if one appears.
+For bridge installation, team onboarding, and backup operations, see:
+- [Installation Guide](docs/INSTALL.md)
+- [Team Onboarding](docs/TEAM_ONBOARDING.md)
+- [Backup & Restore Runbook](docs/RUNBOOK_BACKUP.md)
+- [Collaborative DKG Workspace ADR-0015](docs/adr/0015-collaborative-dkg-workspace.md)
+- [Roadmap](ROADMAP.md) · [Agents Guide](AGENTS.md) · [Security Policy](SECURITY.md) · [Contributing](CONTRIBUTING.md)
 
-## Documentation map
+## License
 
-| Question | Document |
-| --- | --- |
-| What upstream actually does | `docs/research/UPSTREAM_RESEARCH.md` |
-| Which endpoints and versions | `docs/research/API_COMPATIBILITY.md` |
-| Why this design | `docs/adr/`, `docs/research/FEASIBILITY_REPORT.md` |
-| How data is laid out | `docs/architecture/DATA_MODEL.md` |
-| How replication and recovery work | `docs/protocols/` |
-| What can go wrong | `docs/architecture/THREAT_MODEL.md` |
-| How it is proven | `docs/TEST_PLAN.md` |
-| How to run the bridge service | `docs/INSTALL.md` |
-| How to onboard a collaborative team | `docs/TEAM_ONBOARDING.md` |
-| How to back up and restore | `docs/RUNBOOK_BACKUP.md` |
-| What is next, item by item | `docs/BACKLOG.md` |
-| How agents drive it | `AGENTS.md`, `SKILL.md` |
-
-## Licence
-
-Apache-2.0 (`LICENSE`). Third-party attribution and the MIT notice for reused
-Obsidian plugin patterns: `THIRD_PARTY_NOTICES.md`.
+Licensed under the [Apache License 2.0](LICENSE). See [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md) for dependency notices.
