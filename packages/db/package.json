@@ -16,6 +16,7 @@
     "@opendkg/core": "workspace:*",
     "@opendkg/shared": "workspace:*",
     "better-sqlite3": "^13.2.0",
-    "drizzle-orm": "^0.45.4"
+    "drizzle-orm": "^0.45.4",
+    "pg": "^8.23.1"
   }
 }

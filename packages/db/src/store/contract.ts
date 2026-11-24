@@ -1,0 +1,247 @@
+import { canonicalJson, sha256Hex, uuidv7 } from '@opendkg/core'
+import type { LinkRelation, NodeEnvelope, NodeLink, NodeRevision, NodeType } from '@opendkg/shared'
+
+/** One repository interface, two dialects. Every method is async so the API
+ *  does not care whether the store is SQLite (sync driver) or PostgreSQL. */
+export interface NodeStore {
+  create(input: CreateNodeInput): Promise<NodeEnvelope>
+  get(id: string): Promise<NodeEnvelope | null>
+  getByKey(workspaceId: string, type: NodeType, key: string): Promise<NodeEnvelope | null>
+  list(query: ListNodesQuery): Promise<NodeEnvelope[]>
+  update(command: UpdateNodeCommand): Promise<NodeEnvelope>
+  remove(command: RemoveNodeCommand): Promise<NodeEnvelope>
+  link(input: CreateLinkInput): Promise<NodeLink>
+  links(nodeId: string): Promise<{ outgoing: NodeLink[]; incoming: NodeLink[] }>
+  revisions(nodeId: string): Promise<NodeRevision[]>
+  events(workspaceId: string, limit?: number): Promise<AuditEvent[]>
+  outbox(workspaceId: string, limit?: number): Promise<OutboxItem[]>
+  close(): Promise<void>
+}
+
+export interface CreateNodeInput {
+  type: NodeType
+  workspaceId: string
+  projectId: string
+  moduleId?: string | null
+  key: string
+  title?: string
+  status: string
+  createdBy: string
+  meta?: Record<string, unknown>
+  causeNodeId?: string | null
+}
+
+export interface ListNodesQuery {
+  workspaceId: string
+  type?: NodeType
+  moduleId?: string
+  includeDeleted?: boolean
+  limit?: number
+}
+
+export interface UpdateNodeCommand {
+  id: string
+  expectedVersion: number
+  authorPrincipalId: string
+  causeNodeId?: string | null
+  patch: {
+    title?: string
+    status?: string
+    moduleId?: string | null
+    meta?: Record<string, unknown>
+    dkgRef?: string | null
+  }
+}
+
+export interface RemoveNodeCommand {
+  id: string
+  expectedVersion: number
+  authorPrincipalId: string
+  causeNodeId?: string | null
+}
+
+export interface CreateLinkInput {
+  fromNodeId: string
+  toNodeId: string
+  relation: LinkRelation
+  createdBy: string
+  meta?: Record<string, unknown>
+}
+
+export interface AuditEvent {
+  id: string
+  workspaceId: string
+  seq: number
+  type: string
+  principalId: string
+  nodeId: string | null
+  payload: Record<string, unknown>
+  prevHash: string | null
+  hash: string
+  createdAt: string
+}
+
+export interface OutboxItem {
+  id: string
+  eventId: string
+  consumer: string
+  state: 'pending' | 'leased' | 'done' | 'failed'
+  attempts: number
+  nextAttemptAt: string
+}
+
+export class VersionConflictError extends Error {
+  constructor(
+    readonly nodeId: string,
+    readonly expected: number,
+    readonly actual: number
+  ) {
+    super(`node ${nodeId} changed: expected version ${expected}, found ${actual}`)
+    this.name = 'VersionConflictError'
+  }
+}
+
+export class DuplicateNodeKeyError extends Error {
+  constructor(readonly key: string) {
+    super(`a node with key "${key}" already exists in this workspace and type`)
+    this.name = 'DuplicateNodeKeyError'
+  }
+}
+
+export class NodeNotFoundError extends Error {
+  constructor(readonly nodeId: string) {
+    super(`node ${nodeId} not found`)
+    this.name = 'NodeNotFoundError'
+  }
+}
+
+/** Row shape shared by both dialects. `metaJson` is a string in SQLite and an
+ *  object in PostgreSQL; the mapper handles both. */
+export interface NodeRowLike {
+  id: string
+  type: string
+  workspaceId: string
+  projectId: string
+  moduleId: string | null
+  key: string
+  title: string
+  status: string
+  version: number
+  createdBy: string
+  updatedBy: string
+  createdAt: string
+  updatedAt: string
+  deletedAt: string | null
+  dkgRef: string | null
+  metaJson: unknown
+}
+
+export function readJson<T>(value: unknown, fallback: T): T {
+  if (value === null || value === undefined) return fallback
+  if (typeof value === 'string') return JSON.parse(value) as T
+  return value as T
+}
+
+/**
+ * PostgreSQL returns `timestamptz` in its own rendering; the audit hash is
+ * computed over ISO-8601, so every timestamp is normalised on read. Idempotent
+ * for SQLite, which already stores ISO strings.
+ */
+export function normalizeTimestamp(value: string | null): string | null {
+  if (value === null) return null
+  const parsed = new Date(value)
+  return Number.isNaN(parsed.getTime()) ? value : parsed.toISOString()
+}
+
+export function toEnvelope(row: NodeRowLike): NodeEnvelope {
+  return {
+    id: row.id,
+    type: row.type as NodeType,
+    workspaceId: row.workspaceId,
+    projectId: row.projectId,
+    moduleId: row.moduleId,
+    key: row.key,
+    title: row.title,
+    status: row.status,
+    version: row.version,
+    createdBy: row.createdBy,
+    updatedBy: row.updatedBy,
+    createdAt: normalizeTimestamp(row.createdAt)!,
+    updatedAt: normalizeTimestamp(row.updatedAt)!,
+    deletedAt: normalizeTimestamp(row.deletedAt),
+    dkgRef: row.dkgRef,
+    meta: readJson<Record<string, unknown>>(row.metaJson, {})
+  }
+}
+
+export function computeDiff(
+  before: NodeEnvelope,
+  after: NodeEnvelope
+): Record<string, { from: unknown; to: unknown }> {
+  const diff: Record<string, { from: unknown; to: unknown }> = {}
+  for (const field of ['title', 'status', 'moduleId', 'dkgRef'] as const) {
+    if (JSON.stringify(before[field]) !== JSON.stringify(after[field])) {
+      diff[field] = { from: before[field], to: after[field] }
+    }
+  }
+  if (JSON.stringify(before.meta) !== JSON.stringify(after.meta)) {
+    diff.meta = { from: before.meta, to: after.meta }
+  }
+  return diff
+}
+
+/** Which workers react to an event (03 §9). */
+export function consumersFor(eventType: string): readonly string[] {
+  switch (eventType) {
+    case 'node.created':
+    case 'node.updated':
+      return ['memory.publish', 'search.index', 'ledger.rollup']
+    case 'node.deleted':
+    case 'node.linked':
+      return ['search.index', 'ledger.rollup']
+    default:
+      return ['ledger.rollup']
+  }
+}
+
+export interface EventHashInput {
+  workspaceId: string
+  seq: number
+  type: string
+  principalId: string
+  nodeId: string | null
+  payload: Record<string, unknown>
+  prevHash: string | null
+  createdAt: string
+}
+
+/** Hash chain over the audit log (09 §8). */
+export function eventHash(input: EventHashInput): string {
+  return `sha256:${sha256Hex(canonicalJson(input))}`
+}
+
+export function nextEvent(input: {
+  workspaceId: string
+  seq: number
+  prevHash: string | null
+  type: string
+  principalId: string
+  nodeId: string | null
+  payload: Record<string, unknown>
+  createdAt: string
+}): AuditEvent & { consumers: readonly string[] } {
+  const hash = eventHash(input)
+  return {
+    id: uuidv7(),
+    workspaceId: input.workspaceId,
+    seq: input.seq,
+    type: input.type,
+    principalId: input.principalId,
+    nodeId: input.nodeId,
+    payload: input.payload,
+    prevHash: input.prevHash,
+    hash,
+    createdAt: input.createdAt,
+    consumers: consumersFor(input.type)
+  }
+}

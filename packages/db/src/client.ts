@@ -1,43 +1,65 @@
 import Database from 'better-sqlite3'
-import { drizzle, type BetterSQLite3Database } from 'drizzle-orm/better-sqlite3'
+import { drizzle as sqliteDrizzle, type BetterSQLite3Database } from 'drizzle-orm/better-sqlite3'
+import { drizzle as pgDrizzle, type NodePgDatabase } from 'drizzle-orm/node-postgres'
+import { Pool } from 'pg'
 import { readFileSync } from 'node:fs'
 import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
-import * as schema from './schema.js'
+import * as sqliteSchema from './schema.js'
+import * as pgSchema from './schema.pg.js'
 
-export type Db = BetterSQLite3Database<typeof schema>
+export type SqliteDb = BetterSQLite3Database<typeof sqliteSchema>
+export type PgDb = NodePgDatabase<typeof pgSchema>
 
-export interface DatabaseHandle {
+export interface SqliteHandle {
+  readonly dialect: 'sqlite'
   readonly raw: Database.Database
-  readonly db: Db
+  readonly db: SqliteDb
 }
 
-const migrationsDir = join(dirname(fileURLToPath(import.meta.url)), '..', 'migrations')
+export interface PgHandle {
+  readonly dialect: 'postgres'
+  readonly pool: Pool
+  readonly db: PgDb
+}
 
-/**
- * Open a SQLite database. `:memory:` is the test default; a path enables WAL.
- * Foreign keys are always enforced: a dangling reference is a bug, not a choice.
- */
-export function openDatabase(path = ':memory:'): DatabaseHandle {
+export type DbHandle = SqliteHandle | PgHandle
+
+const migrationsDir = join(dirname(fileURLToPath(import.meta.url)), '..', 'migrations')
+const MIGRATIONS = ['0001_init.sql']
+
+/** Local mode: one file, WAL, foreign keys enforced. */
+export function openSqliteDatabase(path = ':memory:'): SqliteHandle {
   const raw = new Database(path)
   if (path !== ':memory:') raw.pragma('journal_mode = WAL')
   raw.pragma('foreign_keys = ON')
   raw.pragma('busy_timeout = 5000')
-  return { raw, db: drizzle(raw, { schema }) }
+  return { dialect: 'sqlite', raw, db: sqliteDrizzle(raw, { schema: sqliteSchema }) }
 }
 
-/** Apply every migration in order. Forward-only (ADR-0016). */
-export function migrate(handle: DatabaseHandle): void {
-  handle.raw.exec(`CREATE TABLE IF NOT EXISTS schema_migrations (
-    name TEXT PRIMARY KEY,
-    applied_at TEXT NOT NULL
-  )`)
+/** Self-hosted mode: a pool against PostgreSQL. */
+export function openPgDatabase(connectionString: string): PgHandle {
+  const pool = new Pool({ connectionString, max: 10 })
+  return { dialect: 'postgres', pool, db: pgDrizzle(pool, { schema: pgSchema }) }
+}
 
+/** Apply migrations for the handle's dialect. Forward-only (ADR-0016). */
+export async function migrate(handle: DbHandle): Promise<void> {
+  if (handle.dialect === 'sqlite') return migrateSqlite(handle)
+  return migratePg(handle)
+}
+
+function migrateSqlite(handle: SqliteHandle): void {
+  handle.raw.exec(
+    'CREATE TABLE IF NOT EXISTS schema_migrations (name TEXT PRIMARY KEY, applied_at TEXT NOT NULL)'
+  )
   const applied = new Set(
-    handle.raw.prepare('SELECT name FROM schema_migrations').all().map((row) => (row as { name: string }).name)
+    (handle.raw.prepare('SELECT name FROM schema_migrations').all() as { name: string }[]).map(
+      (row) => row.name
+    )
   )
 
-  for (const name of ['0001_init.sql']) {
+  for (const name of MIGRATIONS) {
     if (applied.has(name)) continue
     const sql = readFileSync(join(migrationsDir, name), 'utf8')
     handle.raw.transaction(() => {
@@ -46,5 +68,33 @@ export function migrate(handle: DatabaseHandle): void {
         .prepare('INSERT INTO schema_migrations (name, applied_at) VALUES (?, ?)')
         .run(name, new Date().toISOString())
     })()
+  }
+}
+
+async function migratePg(handle: PgHandle): Promise<void> {
+  await handle.pool.query(
+    'CREATE TABLE IF NOT EXISTS schema_migrations (name TEXT PRIMARY KEY, applied_at TIMESTAMPTZ NOT NULL)'
+  )
+  const { rows } = await handle.pool.query<{ name: string }>('SELECT name FROM schema_migrations')
+  const applied = new Set(rows.map((row) => row.name))
+
+  for (const name of MIGRATIONS) {
+    if (applied.has(name)) continue
+    const sql = readFileSync(join(migrationsDir, 'pg', name), 'utf8')
+    const client = await handle.pool.connect()
+    try {
+      await client.query('BEGIN')
+      await client.query(sql)
+      await client.query('INSERT INTO schema_migrations (name, applied_at) VALUES ($1, $2)', [
+        name,
+        new Date().toISOString()
+      ])
+      await client.query('COMMIT')
+    } catch (error) {
+      await client.query('ROLLBACK')
+      throw error
+    } finally {
+      client.release()
+    }
   }
 }

@@ -1,0 +1,406 @@
+import { and, desc, eq, isNull } from 'drizzle-orm'
+import { uuidv7 } from '@opendkg/core'
+import type { NodeEnvelope, NodeLink, NodeRevision } from '@opendkg/shared'
+import type { SqliteHandle } from '../client.js'
+import { events, nodeLinks, nodeRevisions, nodes, outbox } from '../schema.js'
+import {
+  DuplicateNodeKeyError,
+  NodeNotFoundError,
+  VersionConflictError,
+  computeDiff,
+  nextEvent,
+  normalizeTimestamp,
+  readJson,
+  toEnvelope,
+  type AuditEvent,
+  type NodeStore,
+  type OutboxItem
+} from './contract.js'
+
+type Tx = Parameters<Parameters<SqliteHandle['db']['transaction']>[0]>[0]
+
+export function createSqliteStore(handle: SqliteHandle): NodeStore {
+  const { db } = handle
+
+  function record(
+    tx: Tx,
+    input: {
+      workspaceId: string
+      type: string
+      principalId: string
+      nodeId: string | null
+      payload: Record<string, unknown>
+      createdAt: string
+    }
+  ): void {
+    const last = tx
+      .select({ seq: events.seq, hash: events.hash })
+      .from(events)
+      .where(eq(events.workspaceId, input.workspaceId))
+      .orderBy(desc(events.seq))
+      .limit(1)
+      .all()[0]
+
+    const event = nextEvent({
+      workspaceId: input.workspaceId,
+      seq: (last?.seq ?? 0) + 1,
+      prevHash: last?.hash ?? null,
+      type: input.type,
+      principalId: input.principalId,
+      nodeId: input.nodeId,
+      payload: input.payload,
+      createdAt: input.createdAt
+    })
+
+    tx.insert(events)
+      .values({
+        id: event.id,
+        workspaceId: event.workspaceId,
+        seq: event.seq,
+        type: event.type,
+        principalId: event.principalId,
+        nodeId: event.nodeId,
+        payloadJson: JSON.stringify(event.payload),
+        prevHash: event.prevHash,
+        hash: event.hash,
+        createdAt: event.createdAt
+      })
+      .run()
+
+    for (const consumer of event.consumers) {
+      tx.insert(outbox)
+        .values({
+          id: uuidv7(),
+          eventId: event.id,
+          consumer,
+          payloadJson: JSON.stringify({ eventId: event.id, seq: event.seq }),
+          attempts: 0,
+          nextAttemptAt: event.createdAt,
+          state: 'pending',
+          createdAt: event.createdAt
+        })
+        .run()
+    }
+  }
+
+  return {
+    async create(input) {
+      const now = new Date().toISOString()
+      const id = uuidv7()
+      const row = {
+        id,
+        type: input.type,
+        workspaceId: input.workspaceId,
+        projectId: input.projectId,
+        moduleId: input.moduleId ?? null,
+        key: input.key,
+        title: input.title ?? '',
+        status: input.status,
+        version: 1,
+        createdBy: input.createdBy,
+        updatedBy: input.createdBy,
+        createdAt: now,
+        updatedAt: now,
+        deletedAt: null,
+        dkgRef: null,
+        metaJson: JSON.stringify(input.meta ?? {})
+      }
+
+      return db.transaction((tx) => {
+        try {
+          tx.insert(nodes).values(row).run()
+        } catch (error) {
+          if (error instanceof Error && error.message.includes('UNIQUE constraint failed')) {
+            throw new DuplicateNodeKeyError(input.key)
+          }
+          throw error
+        }
+
+        const envelope = toEnvelope(row)
+        tx.insert(nodeRevisions)
+          .values({
+            id: uuidv7(),
+            nodeId: id,
+            version: 1,
+            snapshotJson: JSON.stringify(envelope),
+            diffJson: null,
+            authorPrincipalId: input.createdBy,
+            causeNodeId: input.causeNodeId ?? null,
+            createdAt: now
+          })
+          .run()
+
+        record(tx, {
+          workspaceId: input.workspaceId,
+          type: 'node.created',
+          principalId: input.createdBy,
+          nodeId: id,
+          payload: { nodeId: id, nodeType: input.type, key: input.key, version: 1 },
+          createdAt: now
+        })
+
+        return envelope
+      })
+    },
+
+    async get(id) {
+      const row = db.select().from(nodes).where(eq(nodes.id, id)).all()[0]
+      return row ? toEnvelope(row) : null
+    },
+
+    async getByKey(workspaceId, type, key) {
+      const row = db
+        .select()
+        .from(nodes)
+        .where(and(eq(nodes.workspaceId, workspaceId), eq(nodes.type, type), eq(nodes.key, key)))
+        .all()[0]
+      return row ? toEnvelope(row) : null
+    },
+
+    async list(query) {
+      const conditions = [eq(nodes.workspaceId, query.workspaceId)]
+      if (query.type) conditions.push(eq(nodes.type, query.type))
+      if (query.moduleId) conditions.push(eq(nodes.moduleId, query.moduleId))
+      if (!query.includeDeleted) conditions.push(isNull(nodes.deletedAt))
+
+      return db
+        .select()
+        .from(nodes)
+        .where(and(...conditions))
+        .orderBy(desc(nodes.updatedAt), desc(nodes.id))
+        .limit(query.limit ?? 50)
+        .all()
+        .map(toEnvelope)
+    },
+
+    async update(command) {
+      const now = new Date().toISOString()
+
+      return db.transaction((tx) => {
+        const current = tx.select().from(nodes).where(eq(nodes.id, command.id)).all()[0]
+        if (!current) throw new NodeNotFoundError(command.id)
+        if (current.version !== command.expectedVersion) {
+          throw new VersionConflictError(command.id, command.expectedVersion, current.version)
+        }
+
+        const changes: Record<string, unknown> = {
+          version: current.version + 1,
+          updatedBy: command.authorPrincipalId,
+          updatedAt: now
+        }
+        const patch = command.patch
+        if (patch.title !== undefined) changes.title = patch.title
+        if (patch.status !== undefined) changes.status = patch.status
+        if (patch.moduleId !== undefined) changes.moduleId = patch.moduleId
+        if (patch.meta !== undefined) changes.metaJson = JSON.stringify(patch.meta)
+        if (patch.dkgRef !== undefined) changes.dkgRef = patch.dkgRef
+
+        tx.update(nodes)
+          .set(changes)
+          .where(and(eq(nodes.id, command.id), eq(nodes.version, command.expectedVersion)))
+          .run()
+
+        const updated = tx.select().from(nodes).where(eq(nodes.id, command.id)).all()[0]!
+        const envelope = toEnvelope(updated)
+        const diff = computeDiff(toEnvelope(current), envelope)
+
+        tx.insert(nodeRevisions)
+          .values({
+            id: uuidv7(),
+            nodeId: command.id,
+            version: envelope.version,
+            snapshotJson: JSON.stringify(envelope),
+            diffJson: JSON.stringify(diff),
+            authorPrincipalId: command.authorPrincipalId,
+            causeNodeId: command.causeNodeId ?? null,
+            createdAt: now
+          })
+          .run()
+
+        record(tx, {
+          workspaceId: envelope.workspaceId,
+          type: 'node.updated',
+          principalId: command.authorPrincipalId,
+          nodeId: envelope.id,
+          payload: { nodeId: envelope.id, version: envelope.version, changed: Object.keys(diff) },
+          createdAt: now
+        })
+
+        return envelope
+      })
+    },
+
+    async remove(command) {
+      const now = new Date().toISOString()
+
+      return db.transaction((tx) => {
+        const current = tx.select().from(nodes).where(eq(nodes.id, command.id)).all()[0]
+        if (!current) throw new NodeNotFoundError(command.id)
+        if (current.version !== command.expectedVersion) {
+          throw new VersionConflictError(command.id, command.expectedVersion, current.version)
+        }
+
+        tx.update(nodes)
+          .set({
+            deletedAt: now,
+            version: current.version + 1,
+            updatedBy: command.authorPrincipalId,
+            updatedAt: now
+          })
+          .where(and(eq(nodes.id, command.id), eq(nodes.version, command.expectedVersion)))
+          .run()
+
+        const updated = tx.select().from(nodes).where(eq(nodes.id, command.id)).all()[0]!
+        const envelope = toEnvelope(updated)
+
+        tx.insert(nodeRevisions)
+          .values({
+            id: uuidv7(),
+            nodeId: command.id,
+            version: envelope.version,
+            snapshotJson: JSON.stringify(envelope),
+            diffJson: JSON.stringify({ deletedAt: { from: null, to: now } }),
+            authorPrincipalId: command.authorPrincipalId,
+            causeNodeId: command.causeNodeId ?? null,
+            createdAt: now
+          })
+          .run()
+
+        record(tx, {
+          workspaceId: envelope.workspaceId,
+          type: 'node.deleted',
+          principalId: command.authorPrincipalId,
+          nodeId: envelope.id,
+          payload: { nodeId: envelope.id, version: envelope.version },
+          createdAt: now
+        })
+
+        return envelope
+      })
+    },
+
+    async link(input) {
+      const now = new Date().toISOString()
+      const id = uuidv7()
+
+      return db.transaction((tx) => {
+        tx.insert(nodeLinks)
+          .values({
+            id,
+            fromNodeId: input.fromNodeId,
+            toNodeId: input.toNodeId,
+            relation: input.relation,
+            createdBy: input.createdBy,
+            createdAt: now,
+            metaJson: JSON.stringify(input.meta ?? {})
+          })
+          .run()
+
+        const from = tx.select({ workspaceId: nodes.workspaceId }).from(nodes).where(eq(nodes.id, input.fromNodeId)).all()[0]
+
+        record(tx, {
+          workspaceId: from?.workspaceId ?? '',
+          type: 'node.linked',
+          principalId: input.createdBy,
+          nodeId: input.fromNodeId,
+          payload: { from: input.fromNodeId, to: input.toNodeId, relation: input.relation },
+          createdAt: now
+        })
+
+        return {
+          id,
+          fromNodeId: input.fromNodeId,
+          toNodeId: input.toNodeId,
+          relation: input.relation,
+          createdBy: input.createdBy,
+          createdAt: now,
+          meta: input.meta ?? {}
+        }
+      })
+    },
+
+    async links(nodeId) {
+      const toLink = (row: typeof nodeLinks.$inferSelect): NodeLink => ({
+        id: row.id,
+        fromNodeId: row.fromNodeId,
+        toNodeId: row.toNodeId,
+        relation: row.relation as NodeLink['relation'],
+        createdBy: row.createdBy,
+        createdAt: normalizeTimestamp(row.createdAt)!,
+        meta: readJson<Record<string, unknown>>(row.metaJson, {})
+      })
+
+      return {
+        outgoing: db.select().from(nodeLinks).where(eq(nodeLinks.fromNodeId, nodeId)).all().map(toLink),
+        incoming: db.select().from(nodeLinks).where(eq(nodeLinks.toNodeId, nodeId)).all().map(toLink)
+      }
+    },
+
+    async revisions(nodeId) {
+      return db
+        .select()
+        .from(nodeRevisions)
+        .where(eq(nodeRevisions.nodeId, nodeId))
+        .orderBy(desc(nodeRevisions.version))
+        .all()
+        .map(
+          (row): NodeRevision => ({
+            id: row.id,
+            nodeId: row.nodeId,
+            version: row.version,
+            snapshot: readJson<Record<string, unknown>>(row.snapshotJson, {}),
+            diff: row.diffJson ? readJson<Record<string, unknown>>(row.diffJson, {}) : null,
+            authorPrincipalId: row.authorPrincipalId,
+            causeNodeId: row.causeNodeId,
+            createdAt: normalizeTimestamp(row.createdAt)!
+          })
+        )
+    },
+
+    async events(workspaceId, limit = 50) {
+      return db
+        .select()
+        .from(events)
+        .where(eq(events.workspaceId, workspaceId))
+        .orderBy(desc(events.seq))
+        .limit(limit)
+        .all()
+        .map(
+          (row): AuditEvent => ({
+            id: row.id,
+            workspaceId: row.workspaceId,
+            seq: row.seq,
+            type: row.type,
+            principalId: row.principalId,
+            nodeId: row.nodeId,
+            payload: readJson<Record<string, unknown>>(row.payloadJson, {}),
+            prevHash: row.prevHash,
+            hash: row.hash,
+            createdAt: normalizeTimestamp(row.createdAt)!
+          })
+        )
+        .reverse()
+    },
+
+    async outbox(workspaceId, limit = 100) {
+      return db
+        .select({
+          id: outbox.id,
+          eventId: outbox.eventId,
+          consumer: outbox.consumer,
+          state: outbox.state,
+          attempts: outbox.attempts,
+          nextAttemptAt: outbox.nextAttemptAt
+        })
+        .from(outbox)
+        .innerJoin(events, eq(outbox.eventId, events.id))
+        .where(eq(events.workspaceId, workspaceId))
+        .limit(limit)
+        .all() as OutboxItem[]
+    },
+
+    async close() {
+      handle.raw.close()
+    }
+  }
+}
