@@ -1,6 +1,0 @@
-{
-  "error": "RDF literal exceeds the storage limit",
-  "code": "OVERSIZED_RDF_LITERAL",
-  "limitBytes": 60000,
-  "actualBytes": 70000
-}

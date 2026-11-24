@@ -1,6 +1,0 @@
-{
-  "statusCode": 423,
-  "error": "Locked",
-  "message": "This page is locked against edits.",
-  "code": "pageEditLocked"
-}

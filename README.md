@@ -1,160 +1,204 @@
-# DKG-Wiki (OpenDKG Workspace)
+# OpenDKG Workspace
 
-**A lightweight, collaborative human-and-AI knowledge workspace powered by OriginTrail DKG V10.**
+**A lightweight, collaborative human-and-AI workspace where small teams and their agents share verifiable project memory.**
 
-> **Repository Evolution Notice:** Formerly `wikijs-dkg` (`DKG-Wiki.js`), **`OpenDKG/DKG-Wiki`** is evolving from a Wiki.js 3.x ↔ OriginTrail DKG V10 bridge into a unified, Linear/Raycast + NotebookLM/Gemini Notes-inspired workspace where small teams (2–5 humans + heterogeneous AI agents) and multi-module organizations collaborate seamlessly — with verifiable, cryptographic memory under the hood.
+Repository: `OpenDKG/DKG-Wiki` · Organization: OpenDKG · License: Apache-2.0
+
+> This is a **new product**. The repository previously shipped `wikijs-dkg`, a Wiki.js ↔ OriginTrail DKG bridge. That bridge has been **removed** — it is not the product and will not be implemented. Its code and history remain in git for reference only. The workspace is specified below and has **no production code yet**.
 
 ---
 
-## Current Project Status
+## Status
 
-| Aspect | Status | Notes |
+| Phase | What it delivers | State |
 | --- | --- | --- |
-| **Foundation (`v0.1.0` Bridge on `main`)** | **Implemented & Tested with Mocks** | Wiki.js 3.x ↔ DKG V10 bridge (`src/`): Modes A, B, C, H (`dkg-mount`), 12 loopback MCP tools, RFC 8785 JCS chunked envelopes, SQLite outbox, Docker Compose, 300+ tests, single-node live smoke test (`v10.0.27`). |
-| **OpenDKG Workspace Architecture** | **Pre-Development Specification Phase** | Governed by a strict **3-Wave Research & Audit Gate** (`Wave 1` → `Wave 2` → `Wave 3` → **Founder Sign-Off Gate** [#38](https://github.com/OpenDKG/DKG-Wiki/issues/38)) before Release 1 workspace code begins. |
-| **Release 1 (Core Loop MVP)** | **Planned** | [Milestone #4](https://github.com/OpenDKG/DKG-Wiki/milestone/4) ([#39](https://github.com/OpenDKG/DKG-Wiki/issues/39)–[#47](https://github.com/OpenDKG/DKG-Wiki/issues/47), [#51](https://github.com/OpenDKG/DKG-Wiki/issues/51)) |
-| **Release 2 (Whiteboard, Hybrid & Rich Docs)** | **Planned** | [Milestone #5](https://github.com/OpenDKG/DKG-Wiki/milestone/5) ([#48](https://github.com/OpenDKG/DKG-Wiki/issues/48)–[#50](https://github.com/OpenDKG/DKG-Wiki/issues/50)) |
+| **Wave 1 — Repository audit** | `02-EXISTING_REPOSITORY_AUDIT.md` | Draft in review ([#29](https://github.com/OpenDKG/DKG-Wiki/issues/29)) |
+| **Wave 2 — Core protocols & data contracts** | `03`, `04`, `05`, `09` | Not started ([#30](https://github.com/OpenDKG/DKG-Wiki/issues/30)–[#33](https://github.com/OpenDKG/DKG-Wiki/issues/33)) |
+| **Wave 3 — Experience, integrations & roadmap** | `01`, `06`, `07`, `08`, `10`, `11`, `12` | Not started ([#34](https://github.com/OpenDKG/DKG-Wiki/issues/34)–[#37](https://github.com/OpenDKG/DKG-Wiki/issues/37)) |
+| **Founder sign-off gate** | 13 architecture answers, authorization to build | Open ([#38](https://github.com/OpenDKG/DKG-Wiki/issues/38)) |
+| **Release 1 — Core Loop MVP** | Local/Self-hosted workspace | Blocked by gate ([#39](https://github.com/OpenDKG/DKG-Wiki/issues/39)–[#47](https://github.com/OpenDKG/DKG-Wiki/issues/47), [#51](https://github.com/OpenDKG/DKG-Wiki/issues/51)) |
+| **Release 2 — Whiteboard, federation, rich docs** | Visual and hybrid layers | Planned ([#48](https://github.com/OpenDKG/DKG-Wiki/issues/48)–[#50](https://github.com/OpenDKG/DKG-Wiki/issues/50)) |
+
+The gate is deliberate: schemas, memory contracts and permission boundaries are specified and reviewed before any production code is written.
 
 ---
 
-## Vision & Core Principles
+## The problem
 
-1. **The "Killer Core Loop"**
+A team of two to five people plus their coding agents already has the knowledge — scattered across a wiki, a dozen documents, GitHub issues, pull requests, whiteboards, and chat threads. Agents cannot see it, humans cannot see what the agents did, and nothing is provable afterwards.
+
+Existing tools solve one slice each: wikis store documents but have no operational memory; issue trackers store tasks but no knowledge; agent frameworks orchestrate but forget; DKG stores verifiable knowledge but exposes RDF instead of a workspace.
+
+**OpenDKG Workspace is the single place where humans and agents read the same project memory, do the work, and leave a verifiable trace.**
+
+---
+
+## The core loop
 
 ```mermaid
 flowchart LR
-  A["Idea or GitHub Issue"] --> B["Agent pulls context from SWM"]
-  B --> C["Multi-agent investigation & delegation"]
-  C --> D["Structured Handoff in Inbox"]
-  D --> E["1-Click Human Review & Approval"]
-  E --> F["Promoted to Persistent Archive & Ledger"]
+  A["Idea or GitHub issue"] --> B["Agent reads module context from SWM"]
+  B --> C["Multi-agent investigation and delegation"]
+  C --> D["Structured handoff in the inbox"]
+  D --> E["One-click human review and approval"]
+  E --> F["Promoted to persistent archive and ledger"]
 ```
 
-2. **Invisible DKG (Progressive Disclosure):** Daily users interact with clean cards, markdown blocks, source toggles, and one-click synthesis tools free of Web3/RDF/JSON-LD jargon. Power users and reviewers can open a contextual **DKG Provenance & Node Sync Inspector** on demand to inspect UALs, signatures, peer ACKs, and SWM TTL state.
-3. **Unified Entity ("Node") Model:** Pages, Smart Notes, Notebook Sources, tasks, whiteboard cards, GitHub issues/PRs, uploaded files, and handoffs share one core model (`id`, `workspace_id`, `project_id`, `module_id`, `type`, `status`, `dkg_ref`), allowing seamless cross-linking across the entire workspace.
-4. **Dual-Layer Durability (Never SWM-TTL-Only):** Operational state and full revision history live in durable relational storage (SQLite / PostgreSQL), paired with OriginTrail DKG V10 Edge Nodes for cryptographic signing, provenance proofs, and verified peer sharing via a **Signed ACK Protocol** (`LOCAL_ONLY` → `QUEUED_FOR_PEER` → `DELIVERED_ACKED` → `FAILED_RETRY`).
-5. **Security & Human-in-the-Loop Gates:** Zero-privilege escalation across delegated tasks, prompt-injection isolation for all external payloads, and mandatory human approval before publishing official docs, merging PRs, or promoting knowledge to the Persistent Archive.
+Everything else in the product exists to make that loop fast, safe and auditable.
 
 ---
 
-## AI Notebook & Smart Notes Architecture (NotebookLM + Gemini Notes Pattern)
+## Principles
 
-Alongside hierarchical Wiki pages, `OpenDKG/DKG-Wiki` embeds a **3-Layout Hybrid Knowledge Workspace** (`#30`, `#34`, `#39`, `#42`, `#51`):
-
-- **3 Switchable Layouts:**
-  1. **Notebook View (`/notebook/:notebookId` — 3-Pane NotebookLM Pattern):**
-     - *Left (`SourcesDrawer`):* Attached Wiki pages, files, GitHub issues/PRs, Whiteboards, and DKG UALs with active `is_selected` toggles controlling the AI context window.
-     - *Center (`SynthesisCanvas`):* Dual-tab **Grounded Chat** (strictly constrained to selected sources + linked DKG subgraph with clickable `[1]`, `[2]` inline `source_chunks` citations) and **Rich Block Editor / Whiteboard**.
-     - *Right (`StudioNotesRail`):* One-click **Pin to Note**, **Studio Generators** (*Briefing Doc*, *Architecture Spec*, *Chronological Timeline*, *Entity/Graph Mind Map*), and **Promote Note → Source**.
-  2. **Cards Grid View (Google Keep Pattern):** Responsive masonry grid (*Pinned* / *Others*), inline quick-capture bar (*"Take a note..."*), color tokens, tag pills, and fractional LexoRank (`pin_order`) drag-and-drop.
-  3. **Classic Wiki Tree View:** Backward-compatible hierarchical documentation navigation.
-- **Automated Note Structuring (`NoteEnrichmentWorker`):** Non-blocking background enrichment that preserves `raw_markdown` and extracts `structured_meta` (`tldr`, `key_facts` mapped to candidate JSON-LD triples, `action_items`, `auto_tags`, `related_note_ids`).
-- **4-Tier Smart Sorting & Filtering (`WorkspaceSortService`):**
-  - *Tier 1:* Explicit Pin & Fractional Manual Order (`is_pinned DESC, pin_order ASC, updated_at DESC`)
-  - *Tier 2:* Contextual / Semantic Relevance (BM25/FTS + Vector Cosine + **DKG Graph Centrality**)
-  - *Tier 3:* Chronological & Activity (`updated_at`, `created_at`, `last_cited_at`)
-  - *Tier 4:* Faceted Filtering (`tags`, `source_type`, `color_token`, `verification_status`)
-- **Migration-Safe Schema Extensions:** `notebooks`, `notebook_sources`, `source_chunks` (SQLite vector BLOB / PostgreSQL `pgvector`), and `notebook_notes`.
+1. **Invisible DKG.** Daily use looks like Linear or Notion: pages, cards, tasks, boards. No RDF, UAL or Web3 vocabulary. A power user can open a **Provenance & Node Sync Inspector** on demand to see UALs, signatures, peer acknowledgements and SWM TTL state.
+2. **One entity model.** A page, a note, a task, a whiteboard card, a GitHub issue, an uploaded file and a handoff are all *nodes* with the same envelope (`id`, `workspace_id`, `project_id`, `module_id`, `type`, `status`, `dkg_ref`). Anything can link to anything and be dragged onto a canvas.
+3. **Deterministic memory tiers.** Working Memory (private drafts), Shared Working Memory (team state, TTL-bounded) and a Persistent Archive (durable, full history). The archive is **relational storage plus DKG provenance**, never SWM TTL alone.
+4. **Humans hold the gate.** Agents propose; humans approve. No silent publishing, no branch-rule changes, no PR merges, no promotion to the archive without an explicit policy or a human click.
+5. **Zero-privilege escalation.** A delegated task never widens permissions. Effective rights are always the intersection of the delegating principal and the executing agent.
+6. **Embed and extend.** Block editor, canvas, CRDT sync, ORM, MCP and GitHub access come from maintained open source (MIT/Apache-2.0), not from bespoke engines.
 
 ---
 
-## Architecture: 9 Core Subsystems
+## What the workspace contains
 
-| # | Subsystem | Summary | Target Release |
+| # | Subsystem | Scope | Release |
 | --- | --- | --- | --- |
-| 1 | **Workspaces, Teams & Functional Modules** | Multi-workspace/project/module hierarchy, RBAC, and **Cross-Team Module Radar** (SWM summaries triggering downstream reminders on spec changes). | Release 1 |
-| 2 | **Dual-Layer DKG Memory Engine** | Unified `MemoryService` across Working Memory (WM), Shared Working Memory (SWM), and relational Persistent Archive + Signed ACK replication. | Release 1 (Hybrid in R2) |
-| 3 | **Knowledge Base, AI Notebook & Smart Notes** | Block editor, Classic Wiki Tree, Keep-style Cards Grid, `NoteEnrichmentWorker`, 4-Tier `WorkspaceSortService`, `/notebook/:id` Grounded Chat + Studio Generators, and **Agent Diff Proposals**. | Release 1 |
-| 4 | **Agent Hub & Dual-Channel Collaboration** | Heterogeneous agent registry (OpenCode, Antigravity, Claude Code, local models); **Channel 1:** WM Contextual Chat; **Channel 2:** SWM Structured Handoff Inbox; Task State Machine + scoped MCP surface. | Release 1 |
-| 5 | **GitHub Integration** | Multi-repo GitHub App + Octokit + Webhooks; synced views of repos/issues/PRs; granular scopes (`read_issue`, `post_comment`, `modify_labels_state`, `open_pr`, `merge_pr`) gated by human approval. | Release 1 |
-| 6 | **Contribution & Activity Ledger** | Tamper-evident signed event log, contribution heatmap (by human, agent, or module), Knowledge Commit Log (*who / when / diff / why*), and 1-click rollback. | Release 1 |
-| 7 | **Dark-First 3-Panel UI & Provenance Inspector** | Collapsible Left Sidebar, distraction-free Central Workspace, on-demand Right Contextual Drawer, `Cmd/Ctrl+K` Command Palette, presence indicators. | Release 1 |
-| 8 | **Collaborative Infinite Whiteboard** | Excalidraw/tldraw + Yjs CRDT infinite canvas with flowcharts, multi-user cursors, PNG/SVG/PDF export, and live **DKG Smart Nodes**. | Release 2 |
-| 9 | **Documents & File Management** | PDF/DOCX/XLSX/PPTX/CSV/JSON previews, Local FS/S3 blob separation, FTS5/`pgvector` search, and human-gated agent extraction proposals. | Release 2 |
+| 1 | **Workspaces, teams & modules** | Multi-workspace / project / module hierarchy, RBAC, team invitations, human and agent identities, Cross-Team Module Radar (SWM module summaries that trigger downstream reminders when an interface changes) | R1 |
+| 2 | **Dual-layer DKG memory** | One `MemoryService` over WM, SWM and the Persistent Archive; signed ACK replication with explicit delivery states (`LOCAL_ONLY` → `QUEUED_FOR_PEER` → `DELIVERED_ACKED` → `FAILED_RETRY`); encrypted transport, offline queue, deterministic re-publish | R1 (hybrid sync R2) |
+| 3 | **Knowledge base** | Block-based editing, page tree, backlinks, inline comments, agent **diff proposals** with accept / reject / request-revision, human approval before anything enters the archive | R1 |
+| 4 | **AI Notebook & Smart Notes** | `/notebook/:id` three-pane NotebookLM pattern: selected sources on the left, grounded chat with `[1]`-style chunk citations plus a block editor in the centre, Studio generators (briefing, spec, timeline, mind map) and *promote note to source* on the right; Keep-style card grid; classic wiki tree; background note enrichment; four-tier sorting (pin/fractional order → relevance → recency → facets) | R1 |
+| 5 | **Agent hub** | Agent registry, capability tags and memory scopes; **two channels**: contextual chat bound to a task, page or PR (WM), and a structured handoff/reminder inbox (SWM); task state machine, ownership locks, sub-delegation, assistance requests, conflict resolution | R1 |
+| 6 | **GitHub integration** | Multi-repo GitHub App, webhooks, issues/PRs/reviews/commits in one view, links between GitHub threads and workspace conversations, granular scopes (`read_issue`, `post_comment`, `modify_labels_state`, `open_pr`, `merge_pr`) each gated by policy | R1 |
+| 7 | **Contribution ledger** | Immutable signed event log, contribution heatmap per human, agent or module, knowledge commit log (*who / when / diff / why*), one-click rollback of pages and boards | R1 |
+| 8 | **Interface** | Dark-first three-panel layout, collapsible sidebar, distraction-free centre, on-demand right drawer (chat, handoff thread, history, provenance), `Cmd/Ctrl+K` palette, presence | R1 |
+| 9 | **Whiteboard** | Infinite canvas, sticky notes, connectors, mind maps, module diagrams, multi-user cursors, undo/redo, version history, PNG/SVG/PDF export, **DKG Smart Nodes** (live module, document, task, issue and knowledge-asset cards) | R2 |
+| 10 | **Documents** | PDF, DOCX, XLSX, PPTX, Markdown, CSV, JSON and images; previews, full-text and semantic search, versioning, permissions; agent extraction into staging proposals that a human approves | R2 |
 
 ---
 
-## Programming Language & Technology Stack
+## Architecture
 
-`OpenDKG/DKG-Wiki` standardizes on a **strict TypeScript full-stack `pnpm` monorepo** (Node.js `>=22.13.0`), enabling direct reuse of the audited DKG/RDF/JCS/MCP/SQLite core in `src/` while keeping frontend, backend, schemas, and agent SDKs in a single type-safe language.
+```mermaid
+flowchart TB
+  UI["React web app<br/>notebook + cards + wiki tree + board + whiteboard"]
+  API["API and realtime layer<br/>Fastify or Hono + Zod + WebSockets"]
+  SVC["Domain services<br/>entity, memory, agents, approvals, GitHub, ledger"]
+  MEM["MemoryService<br/>WM / SWM / Archive + signed ACK"]
+  DB[("SQLite (local)<br/>PostgreSQL (self-hosted)<br/>FTS5 · tsvector · pgvector")]
+  DKG["OriginTrail DKG V10 Edge Node<br/>context graphs, provenance"]
+  GH["GitHub App<br/>webhooks + Octokit"]
+  MCP["MCP surface<br/>external agent access"]
 
-| Layer | Choice / Evaluation Target | Rationale |
+  UI --> API --> SVC
+  SVC --> MEM
+  SVC --> GH
+  SVC --> DB
+  MEM --> DKG
+  MEM --> DB
+  SVC --> MCP
+```
+
+**Hard constraints:**
+
+- The Persistent Archive survives SWM expiry and node loss: relational store is the operational index and history, DKG supplies signing, provenance and verified sharing.
+- On zero-chain graphs, a successful `swm/share` does **not** imply peer delivery. Delivery is only trusted after a signed acknowledgement.
+- MCP is the external integration surface. It is never the internal state machine or permission engine.
+
+---
+
+## Target repository layout
+
+```
+opendkg-workspace/
+  apps/
+    api/          HTTP + WebSocket API, auth, policy evaluation
+    web/          React UI: notebook, cards, wiki tree, board, whiteboard
+    cli/          setup, join, doctor, sync, backup, migrate
+  packages/
+    shared/       Unified Entity types, Zod contracts, error model
+    core/         canonical JCS, chunking, revision envelopes, logging
+    db/           Drizzle schemas, migrations, search indexes (dual dialect)
+    dkg-memory/   WM/SWM/Archive, signed ACK replication, recovery
+    mcp/          MCP tools for external agents
+    bridge/       legacy Wiki.js connector (isolated, optional)
+  docs/
+    architecture/ 01–12 specifications
+    protocols/    sync, recovery, authorization
+    adr/          decision log
+    legacy/       superseded bridge documentation
+```
+
+Local mode must run with **zero paid infrastructure**: local SQLite, local DKG Edge Node, local filesystem.
+
+---
+
+## Stack
+
+| Layer | Choice | Why |
 | --- | --- | --- |
-| **Language & Monorepo** | **TypeScript (`strict`) + `pnpm` workspaces** | End-to-end type safety across UI, API, DB, MCP, and DKG adapters; directly preserves existing `src/canonical/*`, `src/adapters/dkg/*`, and `src/mcp/*`. |
-| **Backend API & Realtime** | **Fastify / Hono + Zod + WebSockets** | High-throughput Node.js HTTP + schema-validated APIs and low-latency Channel 1 chat/presence streams. |
-| **Database & Search** | **Drizzle ORM (SQLite + FTS5/vector / PostgreSQL + `tsvector` & `pgvector`)** | Single schema layer supporting zero-cost Local SQLite and team Self-Hosted PostgreSQL with full-text, vector chunk grounding, and semantic indexing. |
-| **DKG & Provenance** | **OriginTrail DKG V10 (`n3`, RFC 8785 JCS, Signed ACK)** | Cryptographic provenance, WM/SWM Context Graphs, and reliable zero-chain peer delivery without mandatory on-chain fees. |
-| **Agent Protocol** | **Official `@modelcontextprotocol/sdk`** | Standard external integration surface for coding agents while keeping internal state machines & RBAC authoritative. |
-| **Frontend UI** | **React 19 + Vite + Tailwind CSS + Radix UI / shadcn/ui** | Fast, dark-first Linear/Raycast-grade 3-panel + Notebook + Cards Grid UI with `Cmd/Ctrl+K` command palette. |
-| **Rich Editor & Canvas** | **BlockNote / TipTap** (R1) · **Excalidraw (MIT) / tldraw + Yjs CRDT** (R2) | Battle-tested OSS components ("Embed & Extend") evaluated for Apache-2.0 license compatibility. |
-| **GitHub Integration** | **`@octokit/app` + `@octokit/webhooks`** | First-class multi-repo installation auth, HMAC-verified webhooks, and fine-grained permission policies. |
-| **Testing & QA** | **Vitest + Playwright** | Unit, contract, dual-dialect DB, and live end-to-end Killer Core Loop & Notebook synthesis verification. |
+| Language | TypeScript `strict`, Node ≥ 22.13 | One language across UI, API, DB, MCP and DKG adapters |
+| Monorepo | pnpm workspaces | Shared types without publishing packages |
+| API | Fastify or Hono (decided in ADR), Zod, WebSockets | Schema-validated APIs, low-latency chat and presence |
+| Data | Drizzle ORM, SQLite + FTS5 (local), PostgreSQL + `tsvector`/`pgvector` (self-hosted) | Same schema on both deployments; hybrid search |
+| Memory | OriginTrail DKG V10, RFC 8785 JCS, signed ACK | Verifiable provenance without mandatory on-chain fees |
+| Agents | `@modelcontextprotocol/sdk` | Standard surface for external coding agents |
+| UI | React 19, Vite, Tailwind, Radix/shadcn | Fast, dark-first, three-panel workspace |
+| Editing | BlockNote or TipTap (R1), Excalidraw or tldraw + Yjs (R2) | Mature open-source editors and CRDT sync |
+| GitHub | `@octokit/app`, `@octokit/webhooks` | Installation auth, HMAC-verified webhooks |
+| Testing | Vitest, Playwright | Unit, contract, dual-dialect DB and end-to-end core-loop checks |
+
+Every choice is recorded with alternatives and trade-offs in `12-ARCHITECTURE_DECISIONS.md`.
 
 ---
 
-## Deployment Modes
+## Deployment
 
-| Mode | Target Setup | Persistence & DKG Topology | Auth & Sync |
+| Mode | Setup | Persistence | Identity |
 | --- | --- | --- | --- |
-| **Local** | Solo dev / offline-first | Local SQLite (FTS5 + local vector) + Local DKG Edge Node + Local FS | Local OS/token auth; **zero paid cloud dependencies** |
-| **Self-Hosted** | Small-to-medium team | Shared PostgreSQL (`tsvector`/`pgvector`) + DKG Node + Object Storage | RBAC / Passkeys / OAuth + WebSockets |
-| **Hybrid** *(Release 2)* | Distributed teams & local agents | Local SQLite/Edge Nodes + Central PostgreSQL/Relay | Encrypted P2P/Relay sync + Signed ACK + zero-data-loss migration CLI |
+| **Local** | One developer, offline-first | Local SQLite + local DKG Edge Node + local files | OS/token auth, no cloud cost |
+| **Self-hosted** | Small team on a shared server | PostgreSQL + DKG node + object storage | RBAC, passkeys/OAuth, WebSockets |
+| **Hybrid** (R2) | Distributed team and local agents | Local SQLite/edge nodes + central Postgres/relay | Encrypted peer sync, signed ACK, migration CLI |
+
+Migration Local → Self-hosted → Hybrid must preserve documents, revision history, agent identities and provenance. Tooling is specified in `10-DEPLOYMENT_AND_OPERATIONS.md`.
 
 ---
 
-## Build Workflow & Roadmap (Milestones & Issues)
+## Build order
 
-All work follows a strict sequential gate order so schemas and security boundaries are verified before production code is written:
+Work follows the issue order; each wave must land before the next starts.
 
-1. **[Milestone 1 — Wave 1: Repository Audit](https://github.com/OpenDKG/DKG-Wiki/milestone/1)**
-   - [#29](https://github.com/OpenDKG/DKG-Wiki/issues/29) Full Repository & Milestone H Audit (`02-EXISTING_REPOSITORY_AUDIT.md`) — 7-bucket classification of existing code, tests, and open follow-up [#28](https://github.com/OpenDKG/DKG-Wiki/issues/28).
-2. **[Milestone 2 — Wave 2: Core Protocols & Data Contracts](https://github.com/OpenDKG/DKG-Wiki/milestone/2)**
-   - [#30](https://github.com/OpenDKG/DKG-Wiki/issues/30) System Architecture, Unified Entity ("Node") Model, Notebook/Notes Schemas & Monorepo Layout
-   - [#31](https://github.com/OpenDKG/DKG-Wiki/issues/31) Dual-Layer DKG Memory Engine & Signed ACK Replication Protocol
-   - [#32](https://github.com/OpenDKG/DKG-Wiki/issues/32) Agent Hub, Dual-Channel Collaboration & Task State Machine Spec
-   - [#33](https://github.com/OpenDKG/DKG-Wiki/issues/33) Security, Zero-Privilege Escalation & Threat Model Spec
-3. **[Milestone 3 — Wave 3: Experience, Integrations & Founder Sign-Off](https://github.com/OpenDKG/DKG-Wiki/milestone/3)**
-   - [#34](https://github.com/OpenDKG/DKG-Wiki/issues/34) Product Vision, 3-Panel Dark-First UI/UX, Notebook/Cards Grid Layouts & Invisible DKG Spec
-   - [#35](https://github.com/OpenDKG/DKG-Wiki/issues/35) Collaborative Visual Whiteboard & DKG Smart Nodes Spec
-   - [#36](https://github.com/OpenDKG/DKG-Wiki/issues/36) GitHub App Integration & Granular Permission Scopes Spec
-   - [#37](https://github.com/OpenDKG/DKG-Wiki/issues/37) Deployment Modes, Zero-Data-Loss Migrations, Roadmap & ADRs
-   - [#38](https://github.com/OpenDKG/DKG-Wiki/issues/38) **[GATE] Founder Sign-Off Review — 13 Architecture Questions (Authorization to Start Release 1 Code)**
-4. **[Milestone 4 — Release 1: Core Loop MVP](https://github.com/OpenDKG/DKG-Wiki/milestone/4)**
-   - [#39](https://github.com/OpenDKG/DKG-Wiki/issues/39) TypeScript `pnpm` Monorepo, Drizzle DB Layer (SQLite FTS5 + PostgreSQL/pgvector) & Unified Entity API
-   - [#40](https://github.com/OpenDKG/DKG-Wiki/issues/40) Dual-Layer DKG Memory Engine (WM / SWM / Persistent Archive + Signed ACK)
-   - [#41](https://github.com/OpenDKG/DKG-Wiki/issues/41) Workspaces, Teams, Functional Modules, RBAC & Cross-Team Module Radar
-   - [#42](https://github.com/OpenDKG/DKG-Wiki/issues/42) Knowledge Base & Smart Notes (Block Editor, Cards Grid, `NoteEnrichmentWorker`, 4-Tier Sort & Approval Gates)
-   - [#51](https://github.com/OpenDKG/DKG-Wiki/issues/51) AI Notebook Workspace (`/notebook/:id` — `SourcesDrawer`, Grounded Chat Citations & `StudioNotesRail`)
-   - [#43](https://github.com/OpenDKG/DKG-Wiki/issues/43) Agent Hub, Dual-Channel Comms (WM Chat + SWM Handoff Inbox), Task Lifecycle & MCP Server
-   - [#44](https://github.com/OpenDKG/DKG-Wiki/issues/44) GitHub App + Octokit + Webhooks Integration (Issues, PRs & Granular Scopes)
-   - [#45](https://github.com/OpenDKG/DKG-Wiki/issues/45) GitHub-Style Contribution & Activity Ledger (Signed Event Log, Heatmap & Rollback)
-   - [#46](https://github.com/OpenDKG/DKG-Wiki/issues/46) Dark-First 3-Panel Web UI, Hybrid Layouts, Command Palette (`Cmd/Ctrl+K`) & DKG Provenance Inspector
-   - [#47](https://github.com/OpenDKG/DKG-Wiki/issues/47) Local & Self-Hosted Packaging (CLI Setup/Join, Docker Compose) & E2E Killer Core Loop & Notebook Verification
-5. **[Milestone 5 — Release 2: Whiteboard, Hybrid Federation & Rich Docs](https://github.com/OpenDKG/DKG-Wiki/milestone/5)**
-   - [#48](https://github.com/OpenDKG/DKG-Wiki/issues/48) Collaborative Infinite Whiteboard (Excalidraw/tldraw + Yjs CRDT) with DKG Smart Nodes & Export
-   - [#49](https://github.com/OpenDKG/DKG-Wiki/issues/49) Multi-Node Hybrid Federation, Encrypted P2P/Relay Sync & Zero-Data-Loss Migration Tooling
-   - [#50](https://github.com/OpenDKG/DKG-Wiki/issues/50) Documents & File Management Pipeline (PDF/Office Previews, Object Storage, Agent Extraction & Semantic Search)
+1. **Wave 1 — audit.** Inventory the existing repository, separate live-verified code from mocked tests, and list what is kept, refactored or deleted. `02-EXISTING_REPOSITORY_AUDIT.md`.
+2. **Wave 2 — contracts.** Unified entity model and package boundaries (`03`), memory engine and ACK protocol (`04`), agent collaboration and task lifecycle (`05`), security and threat model (`09`).
+3. **Wave 3 — experience.** Product vision (`01`), whiteboard (`06`), GitHub (`07`), UI/UX (`08`), deployment (`10`), roadmap (`11`), ADR log (`12`).
+4. **Gate.** The 13 founder questions answered from evidence, then explicit authorization ([#38](https://github.com/OpenDKG/DKG-Wiki/issues/38)).
+5. **Release 1.** Monorepo and data layer, memory engine, teams and modules, knowledge base and notebook, agent hub, GitHub, ledger, UI, packaging.
+6. **Release 2.** Whiteboard, hybrid federation, document pipeline.
+
+The twelve specifications will live in `docs/architecture/`:
+
+`01-PRODUCT_VISION` · `02-EXISTING_REPOSITORY_AUDIT` · `03-SYSTEM_ARCHITECTURE` · `04-DKG_MEMORY_ARCHITECTURE` · `05-AGENT_COLLABORATION_ARCHITECTURE` · `06-WHITEBOARD_ARCHITECTURE` · `07-GITHUB_INTEGRATION` · `08-UI_UX_SPECIFICATION` · `09-SECURITY_AND_THREAT_MODEL` · `10-DEPLOYMENT_AND_OPERATIONS` · `11-IMPLEMENTATION_ROADMAP` · `12-ARCHITECTURE_DECISIONS`
 
 ---
 
-## Existing `v0.1.0` Bridge Quick Start
+## Repository state
 
-The current `v0.1.0` Wiki.js 3.x ↔ OriginTrail DKG V10 bridge on `main` can be verified locally with Node.js `>=22.13.0` and `pnpm@10.32.1`:
+Right now the repository contains **only this README**. The `wikijs-dkg` v0.1.0 bridge (44 source files, 68 test files, 15 ADRs and all bridge documentation) was deleted because it belongs to the previous product and will not be carried into this one.
 
-```bash
-pnpm install
-pnpm typecheck
-pnpm test
-pnpm build
-```
+Nothing is lost: the full history is in git (`08425b9` and earlier), including the DKG V10 `10.0.27` and Wiki.js `3.5.0` wire fixtures, the canonical JSON and revision-envelope code, and the SQLite outbox. Treat it as reference, not as a dependency.
 
-For bridge installation, team onboarding, and backup operations, see:
-- [Installation Guide](docs/INSTALL.md)
-- [Team Onboarding](docs/TEAM_ONBOARDING.md)
-- [Backup & Restore Runbook](docs/RUNBOOK_BACKUP.md)
-- [Collaborative DKG Workspace ADR-0015](docs/adr/0015-collaborative-dkg-workspace.md)
-- [Roadmap](ROADMAP.md) · [Agents Guide](AGENTS.md) · [Security Policy](SECURITY.md) · [Contributing](CONTRIBUTING.md)
+The tree is rebuilt from the specifications, starting at [#39](https://github.com/OpenDKG/DKG-Wiki/issues/39).
+
+---
+
+## Contributing
+
+Read the wave you are working in before opening a pull request. A change that adds code outside the approved wave is rejected regardless of quality.
+
+- One issue per pull request, linked by number.
+- Status words: `Idea`, `Proposed`, `Approved`, `In progress`, `In review`, `Merged`, `Verified`, `Deferred`, `Superseded`. *Merged* is not *runtime verified*.
+- Cite the source for factual claims about upstream behavior. Mark unknowns as **TBD with an owner**.
+- Do not describe a mocked test as production-ready.
 
 ## License
 
-Licensed under the [Apache License 2.0](LICENSE). See [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md) for dependency notices.
+Licensed under the Apache License 2.0. A `LICENSE` file must be restored before the first release; until then the statement above is intent, not a repository artifact.
