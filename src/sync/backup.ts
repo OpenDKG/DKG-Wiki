@@ -139,7 +139,7 @@ function resolveArtefactPath(directory: string, name: string): string {
   return path
 }
 
-const BRIDGE_MODES = new Set<string>(['shared', 'protected', 'federated'])
+const BRIDGE_MODES = new Set<string>(['shared', 'protected', 'federated', 'collaborative'])
 const SHA256_RE = /^sha256:[0-9a-f]{64}$/
 
 function parseManifest(raw: unknown, manifestPath: string): BackupManifest {

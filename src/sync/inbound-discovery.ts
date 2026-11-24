@@ -89,9 +89,14 @@ export async function discoverInboundRevisions(options: {
   const overlapMs = options.overlapMs ?? INBOUND_OVERLAP_MS
   const cursor = cursorDate(store, contextGraphId)
   const now = options.now ?? new Date()
-  const since =
+  const rawSince =
     options.since ??
     (cursor ? new Date(cursor.getTime() - overlapMs) : new Date(now.getTime() - overlapMs)).toISOString()
+  const sinceMs = Date.parse(rawSince)
+  if (!Number.isFinite(sinceMs) || /["\\<>\s]/.test(rawSince)) {
+    throw new Error(`Invalid inbound discovery "since" timestamp: ${rawSince}`)
+  }
+  const since = new Date(sinceMs).toISOString()
 
   const query = `SELECT ?ka ?revisionId ?pageId ?createdAt ?parentRevisionId WHERE {
   ?ka <${WJD_NS}revisionId> ?revisionId ;
@@ -106,8 +111,6 @@ export async function discoverInboundRevisions(options: {
     contextGraphId,
     view: 'shared-working-memory'
   })
-
-  const sinceMs = Date.parse(since)
   const byRevision = new Map<string, InboundCandidate>()
   for (const binding of bindingsOf(body)) {
     const revisionId = bindingValue(binding, 'revisionId')

@@ -262,9 +262,11 @@ async function queryNotes(
     })
     const rows = Array.isArray(body.bindings)
       ? body.bindings
-      : Array.isArray((body.result as Record<string, unknown> | undefined)?.bindings)
-        ? ((body.result as Record<string, unknown>).bindings as unknown[])
-        : []
+      : Array.isArray((body.results as Record<string, unknown> | undefined)?.bindings)
+        ? ((body.results as Record<string, unknown>).bindings as unknown[])
+        : Array.isArray((body.result as Record<string, unknown> | undefined)?.bindings)
+          ? ((body.result as Record<string, unknown>).bindings as unknown[])
+          : []
     const notes: ParsedNote[] = []
     for (const entry of rows) {
       if (!entry || typeof entry !== 'object') continue

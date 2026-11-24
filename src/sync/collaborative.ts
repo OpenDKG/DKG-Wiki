@@ -489,13 +489,38 @@ async function queryLayerAssets(
   subGraphName: string,
   view: 'working-memory' | 'shared-working-memory'
 ): Promise<DiscoveredKaGroup[]> {
-  const body = await dkg.querySparql({
-    sparql: 'SELECT ?g ?s ?p ?o WHERE { GRAPH ?g { ?s ?p ?o } } LIMIT 1000',
-    contextGraphId,
-    subGraphName,
-    view
-  })
-  return groupBindingsIntoAssets(body, graphSlug, subGraphName)
+  const PAGE_SIZE = 1000
+  const MAX_PAGES = 50
+  const allBindings: Array<Record<string, unknown>> = []
+  const seenTriples = new Set<string>()
+
+  for (let page = 0; page < MAX_PAGES; page += 1) {
+    const offset = page * PAGE_SIZE
+    const offsetClause = offset > 0 ? ` OFFSET ${offset}` : ''
+    const body = await dkg.querySparql({
+      sparql: `SELECT ?g ?s ?p ?o WHERE { GRAPH ?g { ?s ?p ?o } } ORDER BY ?g ?s ?p ?o LIMIT ${PAGE_SIZE}${offsetClause}`,
+      contextGraphId,
+      subGraphName,
+      view
+    })
+    const rows = queryBindings(body)
+    let added = 0
+    for (const row of rows) {
+      const g = bindingTerm(row, 'g') ?? ''
+      const s = bindingTerm(row, 's') ?? ''
+      const p = bindingTerm(row, 'p') ?? ''
+      const o = bindingTerm(row, 'o') ?? ''
+      const sig = `${g}\0${s}\0${p}\0${o}`
+      if (!seenTriples.has(sig)) {
+        seenTriples.add(sig)
+        allBindings.push(row)
+        added += 1
+      }
+    }
+    if (rows.length < PAGE_SIZE || added === 0) break
+  }
+
+  return groupBindingsIntoAssets({ bindings: allBindings }, graphSlug, subGraphName)
 }
 
 function isEligibleForAutoRefresh(
@@ -624,16 +649,19 @@ export async function syncCollaborativeWorkspace(options: {
     })
 
     const isPublishedInDrafts =
-      classified.role === 'wm-draft' && page.publishState === 'published'
+      mount.wmDrafts.promoteOnPublish &&
+      classified.role === 'wm-draft' &&
+      page.publishState === 'published'
     const isDirectNewSwm =
       tracked === undefined && (isPublishedInDrafts || classified.role === 'swm-collaborative')
 
     const bodyChanged = tracked === undefined || tracked.bodyHash !== bodyHash
+    const subgraphChanged = tracked !== undefined && tracked.subGraph !== classified.subGraphName
     const status = promotion.promoted || isDirectNewSwm || isPublishedInDrafts
       ? parseMarkdownStatus(content, 'published')
       : parseMarkdownStatus(content, page.publishState)
 
-    if (!promotion.promoted && !isDirectNewSwm && !bodyChanged) continue
+    if (!promotion.promoted && !isDirectNewSwm && !bodyChanged && !subgraphChanged) continue
 
     if (options.dryRun) {
       report.planned += 1
@@ -689,6 +717,10 @@ export async function syncCollaborativeWorkspace(options: {
         ...(shareToSwm ? { lastSwmSeenAt: now } : {})
       }
       const key = saveTrackedAsset(options.store, options.workspace.contextGraphId, nextAsset)
+      if (trackedEntry && trackedEntry.key !== key) {
+        trackedMap.delete(trackedEntry.key)
+        options.store.deleteCursor(trackedEntry.key)
+      }
       trackedMap.set(key, nextAsset)
       trackedByWikiId.set(page.id, { key, asset: nextAsset })
 
@@ -1002,7 +1034,8 @@ export async function syncCollaborativeWorkspace(options: {
       continue
     }
     const currentPath = normalizePath(page.path)
-    if (!classifyMountedPath(currentPath, mount).inMount) {
+    const currentClassified = classifyMountedPath(currentPath, mount)
+    if (!currentClassified.inMount || currentClassified.subGraphName !== tracked.subGraph) {
       trackedMap.delete(key)
       if (!options.dryRun) options.store.deleteCursor(key)
       continue
