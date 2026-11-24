@@ -4,7 +4,7 @@
 
 Repository: `OpenDKG/DKG-Wiki` · Organization: OpenDKG · License: Apache-2.0
 
-> This is a **new product**. The repository previously shipped `wikijs-dkg`, a Wiki.js ↔ OriginTrail DKG bridge. That bridge has been **removed** — it is not the product and will not be implemented. Its code and history remain in git for reference only. The workspace is specified below and has **no production code yet**.
+> This is a **new product**. The repository previously shipped `wikijs-dkg`, a Wiki.js ↔ OriginTrail DKG bridge. That bridge has been **removed** — it is not the product and will not be implemented. Its code and history remain in git for reference only. The workspace is specified in `docs/architecture/`; the first foundation slice (workspace layout, entity model, core primitives, API skeleton, CI) is landing under [#39](https://github.com/OpenDKG/DKG-Wiki/issues/39).
 
 ---
 
@@ -12,12 +12,13 @@ Repository: `OpenDKG/DKG-Wiki` · Organization: OpenDKG · License: Apache-2.0
 
 | Phase | What it delivers | State |
 | --- | --- | --- |
-| **Wave 1 — Repository audit** | `02-EXISTING_REPOSITORY_AUDIT.md` | Draft in review ([#29](https://github.com/OpenDKG/DKG-Wiki/issues/29)) |
-| **Wave 2 — Core protocols & data contracts** | `03`, `04`, `05`, `09` | Not started ([#30](https://github.com/OpenDKG/DKG-Wiki/issues/30)–[#33](https://github.com/OpenDKG/DKG-Wiki/issues/33)) |
+| **Wave 1 — Repository audit** | `02-EXISTING_REPOSITORY_AUDIT.md` | Merged ([#29](https://github.com/OpenDKG/DKG-Wiki/issues/29)) |
+| **Wave 2 — Core protocols & data contracts** | `03` merged; `04`, `05`, `09` next | In progress ([#30](https://github.com/OpenDKG/DKG-Wiki/issues/30)–[#33](https://github.com/OpenDKG/DKG-Wiki/issues/33)) |
 | **Wave 3 — Experience, integrations & roadmap** | `01`, `06`, `07`, `08`, `10`, `11`, `12` | Not started ([#34](https://github.com/OpenDKG/DKG-Wiki/issues/34)–[#37](https://github.com/OpenDKG/DKG-Wiki/issues/37)) |
 | **Founder sign-off gate** | 13 architecture answers, authorization to build | Open ([#38](https://github.com/OpenDKG/DKG-Wiki/issues/38)) |
 | **Release 1 — Core Loop MVP** | Local/Self-hosted workspace | Blocked by gate ([#39](https://github.com/OpenDKG/DKG-Wiki/issues/39)–[#47](https://github.com/OpenDKG/DKG-Wiki/issues/47), [#51](https://github.com/OpenDKG/DKG-Wiki/issues/51)) |
 | **Release 2 — Whiteboard, federation, rich docs** | Visual and hybrid layers | Planned ([#48](https://github.com/OpenDKG/DKG-Wiki/issues/48)–[#50](https://github.com/OpenDKG/DKG-Wiki/issues/50)) |
+| **Repository foundation** | `pnpm` workspace, `packages/shared`, `packages/core`, `apps/api` skeleton, CI | In progress ([#39](https://github.com/OpenDKG/DKG-Wiki/issues/39)) |
 
 The gate is deliberate: schemas, memory contracts and permission boundaries are specified and reviewed before any production code is written.
 
@@ -182,11 +183,20 @@ The twelve specifications will live in `docs/architecture/`:
 
 ## Repository state
 
-Right now the repository contains **only this README**. The `wikijs-dkg` v0.1.0 bridge (44 source files, 68 test files, 15 ADRs and all bridge documentation) was deleted because it belongs to the previous product and will not be carried into this one.
+The `wikijs-dkg` v0.1.0 bridge (44 source files, 68 test files, 15 ADRs and all bridge documentation) was deleted because it belongs to the previous product and will not be carried into this one.
 
 Nothing is lost: the full history is in git (`08425b9` and earlier), including the DKG V10 `10.0.27` and Wiki.js `3.5.0` wire fixtures, the canonical JSON and revision-envelope code, and the SQLite outbox. Treat it as reference, not as a dependency.
 
-The tree is rebuilt from the specifications, starting at [#39](https://github.com/OpenDKG/DKG-Wiki/issues/39).
+The tree is now being rebuilt from the specifications:
+
+```
+apps/api            HTTP server factory, health/readiness, node list (in-memory)
+packages/shared     Unified Entity types, principals, links, delivery states
+packages/core       RFC 8785 canonical JSON, content hashing, MUTF-8 chunking
+docs/architecture   Wave 1 and Wave 2 specifications
+```
+
+Next at [#39](https://github.com/OpenDKG/DKG-Wiki/issues/39): Drizzle schemas for both dialects, the node/link/revision repositories, and the first domain modules behind `apps/api`.
 
 ---
 
