@@ -7,10 +7,13 @@ import {
   DuplicateNodeKeyError,
   NodeNotFoundError,
   VersionConflictError,
+  buildFtsQuery,
   computeDiff,
   nextEvent,
   normalizeTimestamp,
   readJson,
+  retryDelaySeconds,
+  searchTextOf,
   toEnvelope,
   type AuditEvent,
   type NodeStore,
@@ -21,6 +24,17 @@ type Tx = Parameters<Parameters<SqliteHandle['db']['transaction']>[0]>[0]
 
 export function createSqliteStore(handle: SqliteHandle): NodeStore {
   const { db } = handle
+
+  function indexSearch(node: NodeEnvelope): void {
+    handle.raw.prepare('DELETE FROM node_search WHERE node_id = ?').run(node.id)
+    handle.raw
+      .prepare('INSERT INTO node_search (node_id, text) VALUES (?, ?)')
+      .run(node.id, searchTextOf(node))
+  }
+
+  function removeSearch(id: string): void {
+    handle.raw.prepare('DELETE FROM node_search WHERE node_id = ?').run(id)
+  }
 
   function record(
     tx: Tx,
@@ -139,6 +153,8 @@ export function createSqliteStore(handle: SqliteHandle): NodeStore {
           createdAt: now
         })
 
+        indexSearch(envelope)
+
         return envelope
       })
     },
@@ -226,6 +242,8 @@ export function createSqliteStore(handle: SqliteHandle): NodeStore {
           createdAt: now
         })
 
+        indexSearch(envelope)
+
         return envelope
       })
     },
@@ -274,6 +292,8 @@ export function createSqliteStore(handle: SqliteHandle): NodeStore {
           payload: { nodeId: envelope.id, version: envelope.version },
           createdAt: now
         })
+
+        removeSearch(envelope.id)
 
         return envelope
       })
@@ -397,6 +417,96 @@ export function createSqliteStore(handle: SqliteHandle): NodeStore {
         .where(eq(events.workspaceId, workspaceId))
         .limit(limit)
         .all() as OutboxItem[]
+    },
+
+    async search(query) {
+      const fts = buildFtsQuery(query.q)
+      if (!fts) return []
+
+      const rows = handle.raw
+        .prepare(
+          `SELECT s.node_id AS id
+             FROM node_search s
+             JOIN nodes n ON n.id = s.node_id
+            WHERE node_search MATCH ?
+              AND n.workspace_id = ?
+              AND n.deleted_at IS NULL
+            ORDER BY bm25(node_search), s.node_id
+            LIMIT ?`
+        )
+        .all(fts, query.workspaceId, query.limit ?? 20) as { id: string }[]
+
+      const results: NodeEnvelope[] = []
+      for (const row of rows) {
+        const found = db.select().from(nodes).where(eq(nodes.id, row.id)).all()[0]
+        if (found) results.push(toEnvelope(found))
+      }
+      return results
+    },
+
+    async claimOutbox(input) {
+      const now = new Date().toISOString()
+      const expires = new Date(Date.now() + (input.leaseMs ?? 30_000)).toISOString()
+
+      return db.transaction(() => {
+        const rows = handle.raw
+          .prepare(
+            `SELECT id, event_id AS eventId, consumer, attempts
+               FROM outbox
+              WHERE (state = 'pending' AND next_attempt_at <= ?)
+                 OR (state = 'leased' AND lease_expires_at <= ?)
+              ORDER BY next_attempt_at
+              LIMIT ?`
+          )
+          .all(now, now, input.limit ?? 20) as {
+          id: string
+          eventId: string
+          consumer: string
+          attempts: number
+        }[]
+
+        const lease = handle.raw.prepare(
+          `UPDATE outbox SET state = 'leased', lease_owner = ?, lease_expires_at = ? WHERE id = ?`
+        )
+        for (const row of rows) lease.run(input.leaseOwner, expires, row.id)
+        return rows
+      })
+    },
+
+    async completeOutbox(id) {
+      handle.raw
+        .prepare(
+          `UPDATE outbox SET state = 'done', lease_owner = NULL, lease_expires_at = NULL WHERE id = ?`
+        )
+        .run(id)
+    },
+
+    async failOutbox(input) {
+      const row = handle.raw.prepare('SELECT attempts FROM outbox WHERE id = ?').get(input.id) as
+        | { attempts: number }
+        | undefined
+      if (!row) throw new Error(`outbox item ${input.id} not found`)
+
+      const attempts = row.attempts + 1
+      const maxAttempts = input.maxAttempts ?? 5
+      const exhausted = attempts >= maxAttempts
+
+      if (exhausted) {
+        handle.raw
+          .prepare(
+            `UPDATE outbox SET state = 'failed', attempts = ?, last_error = ?, lease_owner = NULL, lease_expires_at = NULL WHERE id = ?`
+          )
+          .run(attempts, input.error, input.id)
+        return 'failed'
+      }
+
+      const next = new Date(Date.now() + retryDelaySeconds(attempts) * 1000).toISOString()
+      handle.raw
+        .prepare(
+          `UPDATE outbox SET state = 'pending', attempts = ?, last_error = ?, next_attempt_at = ?, lease_owner = NULL, lease_expires_at = NULL WHERE id = ?`
+        )
+        .run(attempts, input.error, next, input.id)
+      return 'retried'
     },
 
     async close() {

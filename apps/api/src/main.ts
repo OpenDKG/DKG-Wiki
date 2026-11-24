@@ -6,6 +6,7 @@ import {
   type DbHandle
 } from '@opendkg/db'
 import { createApiServer } from './server.js'
+import { startOutboxWorker } from './worker.js'
 
 const port = Number(process.env.PORT ?? 3929)
 const host = process.env.HOST ?? '127.0.0.1'
@@ -24,11 +25,14 @@ const server = createApiServer({
   isReady: async () => true
 })
 
+const worker = startOutboxWorker({ store, intervalMs: 2_000 })
+
 server.listen(port, host, () => {
   console.log(`opendkg api listening on http://${host}:${port}`)
 })
 
 async function shutdown(): Promise<void> {
+  worker.stop()
   await new Promise<void>((resolve) => server.close(() => resolve()))
   await store.close()
   process.exit(0)

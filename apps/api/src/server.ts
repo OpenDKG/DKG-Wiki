@@ -101,6 +101,21 @@ export function createApiServer(options: ApiOptions): Server {
         return
       }
 
+      if (request.method === 'GET' && url.pathname === '/api/v1/search') {
+        const workspaceId = url.searchParams.get('workspaceId')
+        const q = url.searchParams.get('q')
+        if (!workspaceId || !q) {
+          return sendProblem(response, 400, 'missing_query', 'workspaceId and q are required')
+        }
+        const items = await store.search({
+          workspaceId,
+          q,
+          limit: Number(url.searchParams.get('limit') ?? 20)
+        })
+        sendJson(response, 200, { items })
+        return
+      }
+
       const isNodes = segments[0] === 'api' && segments[1] === 'v1' && segments[2] === 'nodes'
 
       if (isNodes && segments.length === 3 && request.method === 'GET') {

@@ -185,6 +185,9 @@ export const outbox = pgTable(
     state: text('state', { enum: ['pending', 'leased', 'done', 'failed'] })
       .notNull()
       .default('pending'),
+    leaseOwner: text('lease_owner'),
+    leaseExpiresAt: at('lease_expires_at'),
+    lastError: text('last_error'),
     createdAt: at('created_at').notNull()
   },
   (table) => [uniqueIndex('outbox_event_consumer').on(table.eventId, table.consumer)]

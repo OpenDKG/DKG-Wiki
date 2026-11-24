@@ -15,7 +15,36 @@ export interface NodeStore {
   revisions(nodeId: string): Promise<NodeRevision[]>
   events(workspaceId: string, limit?: number): Promise<AuditEvent[]>
   outbox(workspaceId: string, limit?: number): Promise<OutboxItem[]>
+  search(query: SearchQuery): Promise<NodeEnvelope[]>
+  claimOutbox(input: ClaimOutboxInput): Promise<OutboxClaim[]>
+  completeOutbox(id: string): Promise<void>
+  failOutbox(input: FailOutboxInput): Promise<'retried' | 'failed'>
   close(): Promise<void>
+}
+
+export interface SearchQuery {
+  workspaceId: string
+  q: string
+  limit?: number
+}
+
+export interface ClaimOutboxInput {
+  leaseOwner: string
+  limit?: number
+  leaseMs?: number
+}
+
+export interface OutboxClaim {
+  id: string
+  eventId: string
+  consumer: string
+  attempts: number
+}
+
+export interface FailOutboxInput {
+  id: string
+  error: string
+  maxAttempts?: number
 }
 
 export interface CreateNodeInput {
@@ -190,8 +219,7 @@ export function computeDiff(
   return diff
 }
 
-/** Which workers react to an event (03 §9). */
-export function consumersFor(eventType: string): readonly string[] {
+/** Which workers react to an event (03 §9). */export function consumersFor(eventType: string): readonly string[] {
   switch (eventType) {
     case 'node.created':
     case 'node.updated':
@@ -244,4 +272,25 @@ export function nextEvent(input: {
     createdAt: input.createdAt,
     consumers: consumersFor(input.type)
   }
+}
+
+/** Text projection indexed for keyword search until pages carry a body column. */
+export function searchTextOf(node: Pick<NodeEnvelope, 'title' | 'key' | 'meta'>): string {
+  const extra = typeof node.meta.search === 'string' ? node.meta.search : ''
+  return [node.title, node.key, extra].filter((part) => part.length > 0).join(' ')
+}
+
+/** Turn user input into a safe FTS5 prefix query: quoted tokens, OR-joined. */
+export function buildFtsQuery(input: string): string {
+  const tokens = input
+    .split(/\s+/)
+    .map((token) => token.replace(/["*:^()-]/g, '').trim())
+    .filter((token) => token.length > 0)
+    .slice(0, 8)
+  return tokens.map((token) => `"${token}"*`).join(' OR ')
+}
+
+/** Exponential retry in seconds, capped at five minutes. */
+export function retryDelaySeconds(attempts: number): number {
+  return Math.min(300, 2 ** Math.min(attempts, 8))
 }
