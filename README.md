@@ -4,7 +4,7 @@
 
 Repository: `OpenDKG/DKG-Wiki` · Organization: OpenDKG · License: Apache-2.0
 
-> This is a **new product**. The repository previously shipped `wikijs-dkg`, a Wiki.js ↔ OriginTrail DKG bridge. That bridge is legacy reference material now, retained only for the DKG memory layer it proved. The workspace is specified below and has **no production code yet**.
+> This is a **new product**. The repository previously shipped `wikijs-dkg`, a Wiki.js ↔ OriginTrail DKG bridge. That bridge has been **removed** — it is not the product and will not be implemented. Its code and history remain in git for reference only. The workspace is specified below and has **no production code yet**.
 
 ---
 
@@ -174,7 +174,7 @@ Work follows the issue order; each wave must land before the next starts.
 5. **Release 1.** Monorepo and data layer, memory engine, teams and modules, knowledge base and notebook, agent hub, GitHub, ledger, UI, packaging.
 6. **Release 2.** Whiteboard, hybrid federation, document pipeline.
 
-The twelve specifications live in `docs/architecture/`:
+The twelve specifications will live in `docs/architecture/`:
 
 `01-PRODUCT_VISION` · `02-EXISTING_REPOSITORY_AUDIT` · `03-SYSTEM_ARCHITECTURE` · `04-DKG_MEMORY_ARCHITECTURE` · `05-AGENT_COLLABORATION_ARCHITECTURE` · `06-WHITEBOARD_ARCHITECTURE` · `07-GITHUB_INTEGRATION` · `08-UI_UX_SPECIFICATION` · `09-SECURITY_AND_THREAT_MODEL` · `10-DEPLOYMENT_AND_OPERATIONS` · `11-IMPLEMENTATION_ROADMAP` · `12-ARCHITECTURE_DECISIONS`
 
@@ -182,11 +182,11 @@ The twelve specifications live in `docs/architecture/`:
 
 ## Repository state
 
-`main` still carries the legacy `wikijs-dkg` v0.1.0 bridge: 44 TypeScript source files and 68 test files covering Wiki.js 3.5.0 and DKG V10 (`10.0.27`) wire contracts, a SQLite outbox, a `/dkg` mount projection and a loopback MCP surface.
+Right now the repository contains **only this README**. The `wikijs-dkg` v0.1.0 bridge (44 source files, 68 test files, 15 ADRs and all bridge documentation) was deleted because it belongs to the previous product and will not be carried into this one.
 
-It is **not** part of the workspace product. It is kept because its canonical JSON, revision envelope, DKG client and upstream fixtures are the most expensive part to rediscover, and because it gives the memory layer a regression suite from day one. It is retired into `packages/bridge` or removed at [#39](https://github.com/OpenDKG/DKG-Wiki/issues/39).
+Nothing is lost: the full history is in git (`08425b9` and earlier), including the DKG V10 `10.0.27` and Wiki.js `3.5.0` wire fixtures, the canonical JSON and revision-envelope code, and the SQLite outbox. Treat it as reference, not as a dependency.
 
-Its documentation currently still describes the old product and is being archived under `docs/legacy/bridge-v0.1/`.
+The tree is rebuilt from the specifications, starting at [#39](https://github.com/OpenDKG/DKG-Wiki/issues/39).
 
 ---
 
@@ -199,8 +199,6 @@ Read the wave you are working in before opening a pull request. A change that ad
 - Cite the source for factual claims about upstream behavior. Mark unknowns as **TBD with an owner**.
 - Do not describe a mocked test as production-ready.
 
-See [CONTRIBUTING.md](CONTRIBUTING.md), [AGENTS.md](AGENTS.md) and [SECURITY.md](SECURITY.md).
-
 ## License
 
-[Apache License 2.0](LICENSE). Dependency notices in [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md).
+Licensed under the Apache License 2.0. A `LICENSE` file must be restored before the first release; until then the statement above is intent, not a repository artifact.

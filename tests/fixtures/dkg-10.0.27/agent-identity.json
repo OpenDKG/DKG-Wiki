@@ -1,8 +1,0 @@
-{
-  "agentAddress": "0xAbCdEf0123456789aBcDeF0123456789AbCdEf01",
-  "agentDid": "did:dkg:agent:0xAbCdEf0123456789aBcDeF0123456789AbCdEf01",
-  "name": "wikijs-dkg",
-  "framework": "bridge",
-  "peerId": "12D3KooWExamplePeer",
-  "nodeIdentityId": 3
-}

@@ -1,9 +1,0 @@
-{
-  "error": "Share needs recovery",
-  "code": "PROMOTE_RETRYABLE_FAILURE",
-  "partial": true,
-  "failedPhase": "gossip",
-  "retryable": true,
-  "recoveryJobId": "job-123",
-  "recoveryStatusUrl": "/api/knowledge-assets/swm/share-jobs/job-123"
-}
