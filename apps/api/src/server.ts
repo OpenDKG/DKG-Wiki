@@ -40,6 +40,7 @@ import { handleAgentsExtra } from './routes/agents-extra.js'
 import { handleDocumentRoutes } from './routes/documents.js'
 import { handleFederationRoutes } from './routes/federation.js'
 import { handleGithubExtra } from './routes/github-extra.js'
+import { handleLedgerRollbackGroup } from './routes/ledger-rollback-group.js'
 import { handleLedgerVerify } from './routes/ledger-verify.js'
 import { handleMemoryRoutes, resolveNodeProvenance } from './routes/memory.js'
 import { handleNotebookRoutes } from './routes/notebooks.js'
@@ -1702,6 +1703,7 @@ export function createApiServer(options: ApiOptions): Server {
       }
 
       if (await handleLedgerVerify(routeCtx)) return
+      if (await handleLedgerRollbackGroup(routeCtx)) return
       if (await handleFederationRoutes(routeCtx)) return
 
       if (isV1 && segments[2] === 'ledger' && segments[3] === 'heatmap' && request.method === 'GET') {

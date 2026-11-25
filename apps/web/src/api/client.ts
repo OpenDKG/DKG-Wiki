@@ -15,6 +15,7 @@ import type {
   GithubRepositoryRow,
   HeatmapCell,
   LedgerEventRow,
+  LedgerVerifyResult,
   LinkRelation,
   MemberRow,
   ModuleRow,
@@ -40,6 +41,8 @@ import type {
   RadarEntry,
   ResolvedWhiteboardCard,
   Role,
+  RollbackGroupResponse,
+  RollbackGroupTarget,
   SessionInfo,
   SmartCardLabel,
   StructuredNoteMeta,
@@ -591,6 +594,21 @@ export class ApiClient {
     return this.request(`/api/v1/nodes/${encodeURIComponent(nodeId)}/rollback`, {
       method: 'POST',
       body: JSON.stringify({ version })
+    })
+  }
+
+  verifyLedger(workspaceId: string): Promise<LedgerVerifyResult> {
+    return this.request(`/api/v1/ledger/verify?workspaceId=${encodeURIComponent(workspaceId)}`)
+  }
+
+  rollbackGroup(input: {
+    workspaceId: string
+    reason?: string
+    targets: RollbackGroupTarget[]
+  }): Promise<RollbackGroupResponse> {
+    return this.request('/api/v1/ledger/rollback-group', {
+      method: 'POST',
+      body: JSON.stringify(input)
     })
   }
 
