@@ -24,6 +24,7 @@ Repository: `OpenDKG/DKG-Wiki` · Organization: OpenDKG · License: Apache-2.0
 | **Knowledge base** | Page bodies in revisions, proposals with human approval, backlinks, page tree, notes ordering and pinning | In progress ([#42](https://github.com/OpenDKG/DKG-Wiki/issues/42)) |
 | **Agent hub** | Agent registry and tokens, node-bound chat, handoff inbox with ack/close, task state machine with leases, MCP server | In progress ([#43](https://github.com/OpenDKG/DKG-Wiki/issues/43)) |
 | **GitHub integration** | Repository mapping, HMAC-verified webhooks, issue/PR projections, capability policy, link to workspace nodes | In progress ([#44](https://github.com/OpenDKG/DKG-Wiki/issues/44)) |
+| **Activity ledger** | Timeline with node context and filters, per-principal and per-module heatmap, revision rollback recorded as `node.reverted` | In progress ([#45](https://github.com/OpenDKG/DKG-Wiki/issues/45)) |
 
 The gate is deliberate: schemas, memory contracts and permission boundaries are specified and reviewed before any production code is written.
 

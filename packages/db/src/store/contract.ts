@@ -74,6 +74,9 @@ export interface UpdateNodeCommand {
   expectedVersion: number
   authorPrincipalId: string
   causeNodeId?: string | null
+  /** 
+ode.reverted when the change restores an earlier revision. */
+  eventType?: 'node.updated' | 'node.reverted'
   patch: {
     title?: string
     body?: string
@@ -231,6 +234,7 @@ export function computeDiff(
   switch (eventType) {
     case 'node.created':
     case 'node.updated':
+    case 'node.reverted':
       return ['memory.publish', 'search.index', 'ledger.rollup']
     case 'node.deleted':
     case 'node.linked':

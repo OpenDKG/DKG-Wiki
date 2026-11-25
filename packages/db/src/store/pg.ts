@@ -253,7 +253,7 @@ export function createPgStore(handle: PgHandle): NodeStore {
 
         await record(tx, {
           workspaceId: envelope.workspaceId,
-          type: 'node.updated',
+          type: command.eventType ?? 'node.updated',
           principalId: command.authorPrincipalId,
           nodeId: envelope.id,
           payload: { nodeId: envelope.id, version: envelope.version, changed: Object.keys(diff) },

@@ -11,6 +11,7 @@ import {
   type ProposalStore,
   type TaskStore,
   type GithubStore,
+  type LedgerStore,
   type TeamStore
 } from '@opendkg/db'
 import { authorize, generateToken, hashToken, principalForToken, type Action } from '@opendkg/identity'
@@ -32,6 +33,7 @@ export interface ApiOptions {
   readonly proposals: ProposalStore
   readonly tasks: TaskStore
   readonly github: GithubStore
+  readonly ledger: LedgerStore
   /** Webhook secret; without it the endpoint refuses rather than trusting a payload. */
   readonly githubSecret?: string
   readonly isReady?: () => boolean | Promise<boolean>
@@ -156,7 +158,7 @@ export function buildTree<T extends { key: string }>(items: T[]): TreeNode<T>[] 
 }
 
 export function createApiServer(options: ApiOptions): Server {
-  const { store, identity, teams, proposals, tasks, github } = options
+  const { store, identity, teams, proposals, tasks, github, ledger } = options
 
   return createServer((request, response) => {
     void (async () => {
@@ -1112,6 +1114,90 @@ export function createApiServer(options: ApiOptions): Server {
         sendJson(response, 200, {
           items: capabilitiesFor({ kind: principal.kind, capabilities: principal.capabilities })
         })
+        return
+      }
+
+      if (isV1 && segments[2] === 'ledger' && segments[3] === 'heatmap' && request.method === 'GET') {
+        const workspaceId = url.searchParams.get('workspaceId')
+        if (!workspaceId) return sendProblem(response, 400, 'missing_workspace', 'workspaceId is required')
+        if (await denied('read', workspaceId)) return
+
+        const to = url.searchParams.get('to') ?? new Date().toISOString()
+        const from =
+          url.searchParams.get('from') ??
+          new Date(Date.now() - 30 * 24 * 3_600_000).toISOString()
+        const groupBy = url.searchParams.get('groupBy') === 'module' ? 'module' : 'principal'
+
+        sendJson(response, 200, {
+          from,
+          to,
+          groupBy,
+          items: await ledger.heatmap({ workspaceId, from, to, groupBy })
+        })
+        return
+      }
+
+      if (isV1 && segments[2] === 'ledger' && segments.length === 3 && request.method === 'GET') {
+        const workspaceId = url.searchParams.get('workspaceId')
+        if (!workspaceId) return sendProblem(response, 400, 'missing_workspace', 'workspaceId is required')
+        if (await denied('read', workspaceId)) return
+
+        sendJson(response, 200, {
+          items: await ledger.events({
+            workspaceId,
+            principalId: url.searchParams.get('principalId') ?? undefined,
+            moduleId: url.searchParams.get('moduleId') ?? undefined,
+            type: url.searchParams.get('type') ?? undefined,
+            from: url.searchParams.get('from') ?? undefined,
+            to: url.searchParams.get('to') ?? undefined,
+            limit: Number(url.searchParams.get('limit') ?? 100)
+          })
+        })
+        return
+      }
+
+      if (isV1 && segments[2] === 'nodes' && segments[3] && segments[4] === 'rollback' && request.method === 'POST') {
+        if (!principal) {
+          return sendProblem(response, 401, 'unauthenticated', 'A bearer token is required')
+        }
+        const node = await store.get(segments[3]!)
+        if (!node) return sendProblem(response, 404, 'not_found', 'Node not found')
+        if (await denied('write', node.workspaceId, node.moduleId)) return
+        if (node.deletedAt) return sendProblem(response, 409, 'node_deleted', 'Restore the node first')
+
+        const body = asRecord(await readJsonBody(request))
+        const version = Number(body.version)
+        if (!Number.isInteger(version) || version < 1) {
+          return sendProblem(response, 400, 'invalid_version', 'version must be a positive integer')
+        }
+        if (version === node.version) {
+          return sendProblem(response, 409, 'nothing_to_rollback', 'That is the current version')
+        }
+
+        const revisions = await store.revisions(node.id)
+        const target = revisions.find((revision) => revision.version === version)
+        if (!target) return sendProblem(response, 404, 'revision_not_found', 'No such revision')
+
+        const snapshot = target.snapshot as {
+          title?: string
+          body?: string
+          status?: string
+          meta?: Record<string, unknown>
+        }
+        const updated = await store.update({
+          id: node.id,
+          expectedVersion: node.version,
+          authorPrincipalId: principal.id,
+          eventType: 'node.reverted',
+          patch: {
+            title: snapshot.title,
+            body: snapshot.body,
+            status: snapshot.status,
+            meta: snapshot.meta ?? {}
+          }
+        })
+        await publishLatest(options.bus, store, node.workspaceId)
+        sendJson(response, 200, updated, { etag: `"${updated.version}"` })
         return
       }
 

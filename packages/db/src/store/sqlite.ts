@@ -239,7 +239,7 @@ export function createSqliteStore(handle: SqliteHandle): NodeStore {
 
         record(tx, {
           workspaceId: envelope.workspaceId,
-          type: 'node.updated',
+          type: command.eventType ?? 'node.updated',
           principalId: command.authorPrincipalId,
           nodeId: envelope.id,
           payload: { nodeId: envelope.id, version: envelope.version, changed: Object.keys(diff) },
