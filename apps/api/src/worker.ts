@@ -62,9 +62,10 @@ export function startOutboxWorker(options: {
   handlers?: Record<string, OutboxHandler>
   strictConsumers?: readonly string[]
   onTick?: () => Promise<void>
-}): { stop: () => void } {
+}): { stop: () => void; whenIdle: () => Promise<void> } {
   let stopped = false
   let timer: NodeJS.Timeout | undefined
+  let activeTick: Promise<void> | null = null
   const leaseOwner = options.leaseOwner ?? `api-${process.pid}`
 
   const tick = async (): Promise<void> => {
@@ -80,16 +81,26 @@ export function startOutboxWorker(options: {
     } catch {
       // The next tick retries; a thrown claim (database down) must not kill the loop.
     } finally {
-      if (!stopped) timer = setTimeout(() => void tick(), options.intervalMs ?? 2_000)
+      if (!stopped) timer = setTimeout(() => scheduleTick(), options.intervalMs ?? 2_000)
     }
   }
 
-  void tick()
+  const scheduleTick = (): void => {
+    if (stopped) return
+    activeTick = tick().finally(() => {
+      activeTick = null
+    })
+  }
+
+  scheduleTick()
 
   return {
     stop() {
       stopped = true
       if (timer) clearTimeout(timer)
+    },
+    async whenIdle() {
+      await activeTick
     }
   }
 }

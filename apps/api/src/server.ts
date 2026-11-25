@@ -872,6 +872,8 @@ export function createApiServer(options: ApiOptions): Server {
             tier: prov.tier,
             archiveState: prov.archiveState,
             lastError: prov.lastError,
+            manifestDigest: prov.manifestDigest,
+            acks: prov.acks,
             latestRevision: latest
               ? {
                   version: latest.version,

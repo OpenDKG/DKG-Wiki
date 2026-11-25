@@ -1,7 +1,7 @@
 import type { IncomingMessage, ServerResponse } from 'node:http'
 import { canonicalJson } from '@opendkg/core'
-import type { MemoryStore, NodeStore, PrincipalRow } from '@opendkg/db'
-import type { AckEnvelope, MemoryService, RevisionRef } from '@opendkg/dkg-memory'
+import type { MemoryStore, NodeStore, PeerAckRow, PrincipalRow } from '@opendkg/db'
+import { manifestDigestFor, type AckEnvelope, type MemoryService, type RevisionRef } from '@opendkg/dkg-memory'
 import type { Action } from '@opendkg/identity'
 import type { NodeEnvelope, NodeRevision } from '@opendkg/shared'
 import type { OutboxHandler } from '../worker.js'
@@ -123,15 +123,21 @@ export async function resolveNodeProvenance(input: {
   tier: string | null
   archiveState: string | null
   lastError: string | null
+  manifestDigest: string | null
+  acks: PeerAckRow[]
 }> {
   const { node, revisions, memory, memoryStore } = input
 
   let receipt = null
   let manifest = null
-  for (const rev of revisions.slice(0, 2)) {
-    receipt ??= memoryStore ? await memoryStore.getReceipt(rev.id) : memory ? await memory.delivery(rev.id) : null
-    manifest ??= memoryStore ? await memoryStore.getManifest(rev.id) : memory ? await memory.getManifest(rev.id) : null
-    if (receipt && manifest) break
+  for (const rev of revisions) {
+    const revReceipt = memoryStore ? await memoryStore.getReceipt(rev.id) : memory ? await memory.delivery(rev.id) : null
+    const revManifest = memoryStore ? await memoryStore.getManifest(rev.id) : memory ? await memory.getManifest(rev.id) : null
+    if (revReceipt || revManifest) {
+      receipt = revReceipt
+      manifest = revManifest
+      break
+    }
   }
 
   const dkgRef = manifest?.dkgRef ?? receipt?.dkgRef ?? node.dkgRef
@@ -158,13 +164,27 @@ export async function resolveNodeProvenance(input: {
     fidelity = 'local_only'
   }
 
+  const targetRevisionId = receipt?.revisionId ?? manifest?.revisionId ?? null
+  const targetContentHash = receipt?.contentHash ?? manifest?.contentHash ?? null
+  const subgraph = receipt?.subgraph ?? (node.moduleId ? `module/${node.moduleId}` : `workspace/${node.workspaceId}`)
+  const manifestDigest =
+    targetRevisionId && targetContentHash
+      ? manifestDigestFor(targetRevisionId, targetContentHash, subgraph)
+      : null
+  const acks =
+    targetRevisionId && memoryStore
+      ? (await memoryStore.listAcks(targetRevisionId)).filter((ack) => ack.verified)
+      : []
+
   return {
     dkgRef,
     deliveryState,
     fidelity,
     tier: receipt?.tier ?? null,
     archiveState: manifest?.state ?? null,
-    lastError: receipt?.lastError ?? null
+    lastError: receipt?.lastError ?? null,
+    manifestDigest,
+    acks
   }
 }
 

@@ -20,13 +20,38 @@ services:
         condition: service_healthy
     environment:
       DATABASE_URL: postgres://opendkg:${POSTGRES_PASSWORD:-change-me}@postgres:5432/opendkg
+      OPENDKG_WEB_DIR: ${OPENDKG_WEB_DIR:-/app/apps/web/dist}
       DKG_URL: ${DKG_URL:-}
+      DKG_API_KEY: ${DKG_API_KEY:-${DKG_TOKEN:-}}
       DKG_TOKEN: ${DKG_TOKEN:-}
       GITHUB_WEBHOOK_SECRET: ${GITHUB_WEBHOOK_SECRET:-}
       HOST: 0.0.0.0
       PORT: 3929
     ports:
       - "3929:3929"
+    healthcheck:
+      test:
+        [
+          "CMD",
+          "node",
+          "-e",
+          "fetch('http://127.0.0.1:3929/readyz').then((r)=>process.exit(r.ok?0:1)).catch(()=>process.exit(1))"
+        ]
+      interval: 10s
+      timeout: 5s
+      retries: 10
+      start_period: 15s
+
+  dkg-edge:
+    image: ${DKG_EDGE_IMAGE:-origintrail/dkg-node:v10}
+    profiles: ["dkg"]
+    environment:
+      DKG_API_KEY: ${DKG_API_KEY:-${DKG_TOKEN:-}}
+    volumes:
+      - dkg-edge:/var/lib/dkg-node
+    ports:
+      - "8900:8900"
 
 volumes:
   postgres:
+  dkg-edge:
