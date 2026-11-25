@@ -42,6 +42,9 @@ const MIGRATIONS = [
   '0013_documents.sql'
 ]
 
+/** Migrations applied only on PostgreSQL (e.g. optional extension enhancements). */
+const PG_ONLY_MIGRATIONS = ['0015_pgvector.sql']
+
 /** Local mode: one file, WAL, foreign keys enforced. */
 export function openSqliteDatabase(path = ':memory:'): SqliteHandle {
   const raw = new Database(path)
@@ -97,7 +100,7 @@ async function migratePg(handle: PgHandle): Promise<void> {
     const { rows } = await client.query<{ name: string }>('SELECT name FROM schema_migrations')
     const applied = new Set(rows.map((row) => row.name))
 
-    for (const name of MIGRATIONS) {
+    for (const name of [...MIGRATIONS, ...PG_ONLY_MIGRATIONS]) {
       if (applied.has(name)) continue
       const sql = readFileSync(join(migrationsDir, 'pg', name), 'utf8')
       try {

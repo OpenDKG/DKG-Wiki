@@ -329,6 +329,22 @@ function mapExtraction(row: Record<string, unknown>): DocumentExtractionRow {
   }
 }
 
+export const PGVECTOR_DIMS = 64
+const SEMANTIC_BATCH_SIZE = 500
+const MAX_SEMANTIC_SCAN_CHUNKS = 25_000
+
+/** Format a finite fixed-length vector as a pgvector literal `[v0,v1,...]`, or null if incompatible. */
+export function formatPgVector(vec: readonly number[]): string | null {
+  if (vec.length !== PGVECTOR_DIMS) return null
+  const parts: string[] = []
+  for (let i = 0; i < PGVECTOR_DIMS; i += 1) {
+    const value = vec[i]
+    if (typeof value !== 'number' || !Number.isFinite(value)) return null
+    parts.push(String(Object.is(value, -0) ? 0 : value))
+  }
+  return `[${parts.join(',')}]`
+}
+
 function cosineSim(a: readonly number[], b: readonly number[]): number {
   const len = Math.min(a.length, b.length)
   if (len === 0) return 0
@@ -346,6 +362,45 @@ function cosineSim(a: readonly number[], b: readonly number[]): number {
   return denom === 0 ? 0 : dot / denom
 }
 
+function computeExactMatch(row: Record<string, unknown>, normalizedQ: string): boolean {
+  if (normalizedQ.length < 2) return false
+  const content = String(row.content ?? '')
+  const title = String(row.document_title ?? '')
+  const filename = String(row.document_filename ?? '')
+  return `${title} ${filename} ${content}`.toLowerCase().includes(normalizedQ)
+}
+
+interface ScoredSemanticRow {
+  row: Record<string, unknown>
+  preScore: number
+}
+
+function collectTopSemanticBatch(
+  acc: ScoredSemanticRow[],
+  seenIds: Set<string>,
+  batch: Record<string, unknown>[],
+  queryEmbedding: readonly number[],
+  normalizedQ: string,
+  candidateCap: number
+): void {
+  let updated = false
+  for (const row of batch) {
+    const id = String(row.id)
+    if (seenIds.has(id)) continue
+    seenIds.add(id)
+    const embedding = readJson<number[]>(row.embedding_json, [])
+    const sem = Math.max(0, cosineSim(queryEmbedding, embedding))
+    const preScore = sem + (computeExactMatch(row, normalizedQ) ? 0.25 : 0)
+    if (preScore <= 0) continue
+    acc.push({ row, preScore })
+    updated = true
+  }
+  if (updated && acc.length > candidateCap) {
+    acc.sort((a, b) => b.preScore - a.preScore || String(a.row.id).localeCompare(String(b.row.id)))
+    acc.length = candidateCap
+  }
+}
+
 function rankSearchCandidates(input: {
   ftsRows: Array<{ row: Record<string, unknown>; rawFtsScore: number }>
   semanticRows: Record<string, unknown>[]
@@ -360,10 +415,12 @@ function rankSearchCandidates(input: {
 
   for (const item of ftsRows) {
     const id = String(item.row.id)
+    const embedding = readJson<number[]>(item.row.embedding_json, [])
+    const semanticScore = mode !== 'fts' ? Math.max(0, cosineSim(queryEmbedding, embedding)) : 0
     byId.set(id, {
       row: item.row,
       ftsScore: item.rawFtsScore,
-      semanticScore: 0
+      semanticScore
     })
   }
 
@@ -385,8 +442,7 @@ function rankSearchCandidates(input: {
     const content = String(row.content)
     const title = String(row.document_title ?? '')
     const filename = String(row.document_filename ?? '')
-    const haystack = `${title} ${filename} ${content}`.toLowerCase()
-    const exactMatch = normalizedQ.length >= 2 && haystack.includes(normalizedQ)
+    const exactMatch = computeExactMatch(row, normalizedQ)
 
     let score = 0
     if (mode === 'fts') {
@@ -827,24 +883,57 @@ function createSqliteDocumentStore(handle: Extract<DbHandle, { dialect: 'sqlite'
         }
       }
 
-      const semanticRows =
-        mode !== 'fts'
-          ? (raw
-              .prepare(
-                `SELECT c.*, d.title AS document_title, d.filename AS document_filename,
-                        d.folder_path AS folder_path, d.mime_type AS mime_type
-                   FROM document_chunks c
-                   JOIN documents d ON d.id = c.document_id
-                  WHERE ${scopeWhere.join(' AND ')}
-                  ORDER BY c.created_at DESC, c.chunk_index ASC
-                  LIMIT 500`
-              )
-              .all(...scopeParams) as Record<string, unknown>[])
-          : []
+      const semanticCandidates: ScoredSemanticRow[] = []
+      if (mode !== 'fts') {
+        const candidateCap = Math.max(limit * 5, 200)
+        const normalizedQ = query.q.trim().toLowerCase()
+        const seenIds = new Set<string>()
+        const initialStmt = raw.prepare(
+          `SELECT c.*, d.title AS document_title, d.filename AS document_filename,
+                  d.folder_path AS folder_path, d.mime_type AS mime_type
+             FROM document_chunks c
+             JOIN documents d ON d.id = c.document_id
+            WHERE ${scopeWhere.join(' AND ')}
+            ORDER BY c.id ASC
+            LIMIT ?`
+        )
+        const nextStmt = raw.prepare(
+          `SELECT c.*, d.title AS document_title, d.filename AS document_filename,
+                  d.folder_path AS folder_path, d.mime_type AS mime_type
+             FROM document_chunks c
+             JOIN documents d ON d.id = c.document_id
+            WHERE ${scopeWhere.join(' AND ')}
+              AND c.id > ?
+            ORDER BY c.id ASC
+            LIMIT ?`
+        )
+        let lastId: string | null = null
+        let scanned = 0
+        while (scanned < MAX_SEMANTIC_SCAN_CHUNKS) {
+          const take = Math.min(SEMANTIC_BATCH_SIZE, MAX_SEMANTIC_SCAN_CHUNKS - scanned)
+          const batch = (
+            lastId === null
+              ? initialStmt.all(...scopeParams, take)
+              : nextStmt.all(...scopeParams, lastId, take)
+          ) as Record<string, unknown>[]
+          if (batch.length === 0) break
+          collectTopSemanticBatch(
+            semanticCandidates,
+            seenIds,
+            batch,
+            query.queryEmbedding,
+            normalizedQ,
+            candidateCap
+          )
+          scanned += batch.length
+          lastId = String(batch[batch.length - 1]!.id)
+          if (batch.length < take) break
+        }
+      }
 
       return rankSearchCandidates({
         ftsRows,
-        semanticRows,
+        semanticRows: semanticCandidates.map((entry) => entry.row),
         queryEmbedding: query.queryEmbedding,
         q: query.q,
         mode,
@@ -971,6 +1060,20 @@ function createSqliteDocumentStore(handle: Extract<DbHandle, { dialect: 'sqlite'
 
 function createPgDocumentStore(handle: Extract<DbHandle, { dialect: 'postgres' }>): DocumentStore {
   const { pool } = handle
+  let cachedHasEmbeddingVec: boolean | null = null
+
+  async function hasEmbeddingVecColumn(): Promise<boolean> {
+    if (cachedHasEmbeddingVec !== null) return cachedHasEmbeddingVec
+    const { rows } = await pool.query<{ present: number }>(
+      `SELECT 1 AS present
+         FROM information_schema.columns
+        WHERE table_schema = current_schema()
+          AND table_name = 'document_chunks'
+          AND column_name = 'embedding_vec'`
+    )
+    cachedHasEmbeddingVec = rows.length > 0
+    return cachedHasEmbeddingVec
+  }
 
   return {
     async createDocument(input) {
@@ -1268,30 +1371,55 @@ function createPgDocumentStore(handle: Extract<DbHandle, { dialect: 'postgres' }
         createdAt: now
       }))
 
+      const useEmbeddingVec = await hasEmbeddingVecColumn()
       const client = await pool.connect()
       try {
         await client.query('BEGIN')
         await client.query('DELETE FROM document_chunks WHERE document_id = $1', [input.documentId])
         for (const chunk of inserted) {
-          await client.query(
-            `INSERT INTO document_chunks (
-               id, document_id, version_number, workspace_id, module_id, chunk_index,
-               heading_path, content, content_hash, embedding_json, created_at
-             ) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10::jsonb,$11)`,
-            [
-              chunk.id,
-              chunk.documentId,
-              chunk.versionNumber,
-              chunk.workspaceId,
-              chunk.moduleId,
-              chunk.chunkIndex,
-              chunk.headingPath,
-              chunk.content,
-              chunk.contentHash,
-              JSON.stringify(chunk.embedding),
-              chunk.createdAt
-            ]
-          )
+          const vecLiteral = useEmbeddingVec ? formatPgVector(chunk.embedding) : null
+          if (useEmbeddingVec) {
+            await client.query(
+              `INSERT INTO document_chunks (
+                 id, document_id, version_number, workspace_id, module_id, chunk_index,
+                 heading_path, content, content_hash, embedding_json, embedding_vec, created_at
+               ) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10::jsonb,$11::vector,$12)`,
+              [
+                chunk.id,
+                chunk.documentId,
+                chunk.versionNumber,
+                chunk.workspaceId,
+                chunk.moduleId,
+                chunk.chunkIndex,
+                chunk.headingPath,
+                chunk.content,
+                chunk.contentHash,
+                JSON.stringify(chunk.embedding),
+                vecLiteral,
+                chunk.createdAt
+              ]
+            )
+          } else {
+            await client.query(
+              `INSERT INTO document_chunks (
+                 id, document_id, version_number, workspace_id, module_id, chunk_index,
+                 heading_path, content, content_hash, embedding_json, created_at
+               ) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10::jsonb,$11)`,
+              [
+                chunk.id,
+                chunk.documentId,
+                chunk.versionNumber,
+                chunk.workspaceId,
+                chunk.moduleId,
+                chunk.chunkIndex,
+                chunk.headingPath,
+                chunk.content,
+                chunk.contentHash,
+                JSON.stringify(chunk.embedding),
+                chunk.createdAt
+              ]
+            )
+          }
           await client.query(
             `INSERT INTO document_chunk_search (chunk_id, content, search_vector)
              VALUES ($1, $2, to_tsvector('simple', $2))`,
@@ -1338,14 +1466,18 @@ function createPgDocumentStore(handle: Extract<DbHandle, { dialect: 'postgres' }
         scopeWhere.push(`c.module_id = ANY($${scopeParams.length}::text[])`)
       }
 
+      const chunkSelectCols = `c.id, c.document_id, c.version_number, c.workspace_id, c.module_id,
+        c.chunk_index, c.heading_path, c.content, c.content_hash, c.embedding_json, c.created_at,
+        d.title AS document_title, d.filename AS document_filename,
+        d.folder_path AS folder_path, d.mime_type AS mime_type`
+
       const ftsRows: Array<{ row: Record<string, unknown>; rawFtsScore: number }> = []
       if (query.q.trim().length > 0 && mode !== 'semantic') {
         const ftsParams = [...scopeParams, query.q, Math.max(limit * 3, 50)]
         const qIdx = scopeParams.length + 1
         const limIdx = scopeParams.length + 2
         const { rows } = await pool.query(
-          `SELECT c.*, d.title AS document_title, d.filename AS document_filename,
-                  d.folder_path AS folder_path, d.mime_type AS mime_type,
+          `SELECT ${chunkSelectCols},
                   ts_rank(s.search_vector, plainto_tsquery('simple', $${qIdx})) AS fts_rank
              FROM document_chunk_search s
              JOIN document_chunks c ON c.id = s.chunk_id
@@ -1364,25 +1496,74 @@ function createPgDocumentStore(handle: Extract<DbHandle, { dialect: 'postgres' }
         }
       }
 
-      const semanticRows =
-        mode !== 'fts'
-          ? ((
-              await pool.query(
-                `SELECT c.*, d.title AS document_title, d.filename AS document_filename,
-                        d.folder_path AS folder_path, d.mime_type AS mime_type
-                   FROM document_chunks c
-                   JOIN documents d ON d.id = c.document_id
-                  WHERE ${scopeWhere.join(' AND ')}
-                  ORDER BY c.created_at DESC, c.chunk_index ASC
-                  LIMIT 500`,
-                scopeParams
-              )
-            ).rows as Record<string, unknown>[])
-          : []
+      const semanticCandidates: ScoredSemanticRow[] = []
+      if (mode !== 'fts') {
+        const candidateCap = Math.max(limit * 5, 200)
+        const normalizedQ = query.q.trim().toLowerCase()
+        const seenIds = new Set<string>()
+        const vecLiteral =
+          query.queryEmbedding.some((n) => n !== 0) ? formatPgVector(query.queryEmbedding) : null
+        const useVecIndex = vecLiteral !== null && (await hasEmbeddingVecColumn())
+
+        if (useVecIndex) {
+          const vecIdx = scopeParams.length + 1
+          const limIdx = scopeParams.length + 2
+          const { rows } = await pool.query(
+            `SELECT ${chunkSelectCols}
+               FROM document_chunks c
+               JOIN documents d ON d.id = c.document_id
+              WHERE ${scopeWhere.join(' AND ')}
+                AND c.embedding_vec IS NOT NULL
+              ORDER BY c.embedding_vec <=> $${vecIdx}::vector ASC, c.id ASC
+              LIMIT $${limIdx}`,
+            [...scopeParams, vecLiteral, candidateCap]
+          )
+          collectTopSemanticBatch(
+            semanticCandidates,
+            seenIds,
+            rows as Record<string, unknown>[],
+            query.queryEmbedding,
+            normalizedQ,
+            candidateCap
+          )
+        }
+
+        const nullVecFilter = useVecIndex ? ' AND c.embedding_vec IS NULL' : ''
+        let lastId: string | null = null
+        let scanned = 0
+        while (scanned < MAX_SEMANTIC_SCAN_CHUNKS) {
+          const take = Math.min(SEMANTIC_BATCH_SIZE, MAX_SEMANTIC_SCAN_CHUNKS - scanned)
+          const batchParams = lastId !== null ? [...scopeParams, lastId, take] : [...scopeParams, take]
+          const cursorClause = lastId !== null ? ` AND c.id > $${scopeParams.length + 1}` : ''
+          const limParam = lastId !== null ? scopeParams.length + 2 : scopeParams.length + 1
+          const { rows } = await pool.query(
+            `SELECT ${chunkSelectCols}
+               FROM document_chunks c
+               JOIN documents d ON d.id = c.document_id
+              WHERE ${scopeWhere.join(' AND ')}${nullVecFilter}${cursorClause}
+              ORDER BY c.id ASC
+              LIMIT $${limParam}`,
+            batchParams
+          )
+          const batch = rows as Record<string, unknown>[]
+          if (batch.length === 0) break
+          collectTopSemanticBatch(
+            semanticCandidates,
+            seenIds,
+            batch,
+            query.queryEmbedding,
+            normalizedQ,
+            candidateCap
+          )
+          scanned += batch.length
+          lastId = String(batch[batch.length - 1]!.id)
+          if (batch.length < take) break
+        }
+      }
 
       return rankSearchCandidates({
         ftsRows,
-        semanticRows,
+        semanticRows: semanticCandidates.map((entry) => entry.row),
         queryEmbedding: query.queryEmbedding,
         q: query.q,
         mode,
