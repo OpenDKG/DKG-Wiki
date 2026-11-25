@@ -1,7 +1,7 @@
 import { createServer, type IncomingMessage, type ServerResponse } from 'node:http'
 import type { AddressInfo } from 'node:net'
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest'
-import { HttpDkgV10Adapter } from '../src/index.js'
+import { HttpDkgV10Adapter, runDkgLiveSmoke } from '../src/index.js'
 
 interface RecordedRequest {
   method: string
@@ -63,6 +63,10 @@ const mockServer = createServer((req, res) => {
       const revisionId = String(body?.revisionId)
       archived.set(revisionId, { assertion: body?.assertion as { public?: string[]; private?: string[] } })
       return send(res, 200, { ual: `did:dkg:otp:2043/0xabc/${revisionId}` })
+    }
+
+    if (req.method === 'GET' && url === '/info') {
+      return send(res, 200, { version: '10.1.2-mock' })
     }
 
     if (req.method === 'GET' && url.startsWith('/v1/assets/')) {
@@ -155,6 +159,20 @@ describe('HttpDkgV10Adapter', () => {
     await expect(
       emptyRefAdapter.archive({ revisionId: 'rev-empty', content: 'hello', subgraph: 'module/api' })
     ).rejects.toThrow('missing dkgRef or UAL')
+  })
+
+  it('executes runDkgLiveSmoke end-to-end against DKG HTTP endpoints', async () => {
+    const result = await runDkgLiveSmoke({ baseUrl, apiKey: 'smoke-key' })
+    expect(result).toMatchObject({
+      ok: true,
+      nodeVersion: '10.1.2-mock',
+      deliveryState: 'DELIVERED_ACKED',
+      archiveState: 'CONFIRMED',
+      rehydrated: true,
+      fetchedMatch: true,
+      archiveFetchedMatch: true
+    })
+    expect(result.dkgRef).toMatch(/^did:dkg:otp:2043\/0xabc\/smoke-/)
   })
 
   if (process.env.DKG_URL) {
