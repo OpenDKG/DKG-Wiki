@@ -1,7 +1,8 @@
 import { randomUUID } from 'node:crypto'
 import type { IncomingMessage, ServerResponse } from 'node:http'
 import { sha256Hex } from '@opendkg/core'
-import type { EmbeddingProvider, LlmProvider, SynthesisMode } from '../ai-provider.js'
+import type { EmbeddingProvider, SynthesisMode } from '../ai-provider.js'
+import { recordAiEvent, type AiRuntime, type ResolvedAi } from '../ai-runtime.js'
 import {
   chunkSourceMarkdownWithEmbeddings,
   generateStudioArtifactWithLlm,
@@ -66,8 +67,26 @@ export interface NotebookRouteContext {
     store: NodeStore,
     workspaceId: string
   ) => Promise<void>
-  readonly llmProvider?: LlmProvider | null
-  readonly embeddingProvider?: EmbeddingProvider | null
+  /** Egress-policy-aware provider resolution; every model call below goes through it. */
+  readonly aiRuntime: AiRuntime
+}
+
+function resolveAi(ctx: NotebookRouteContext, notebook: { workspaceId: string; moduleId: string | null }): Promise<ResolvedAi> {
+  const principal = ctx.principal
+  return ctx.aiRuntime.resolve({
+    workspaceId: notebook.workspaceId,
+    moduleId: notebook.moduleId,
+    principal: principal ? { id: principal.id, kind: principal.kind } : null
+  })
+}
+
+function egressPayload(ai: ResolvedAi) {
+  return {
+    egressPolicy: ai.disclosure.egressPolicy,
+    endpointClass: ai.disclosure.endpointClass,
+    consentRecorded: ai.disclosure.consentRecorded,
+    blockedReason: ai.disclosure.blockedReason
+  }
 }
 
 function asObject(body: unknown): Record<string, unknown> {
@@ -136,13 +155,13 @@ async function indexSourceContent(
   })
 
   try {
-    const { chunks } = await chunkSourceMarkdownWithEmbeddings(input.rawContent, { embeddingProvider })
+    const { chunks, embeddingMode } = await chunkSourceMarkdownWithEmbeddings(input.rawContent, { embeddingProvider })
     const storedChunks = await notebooks.replaceChunks(source.id, input.notebookId, chunks)
     const indexed = await notebooks.updateSourceSync(source.id, {
       syncStatus: 'indexed',
       syncError: null
     })
-    return { source: indexed ?? source, chunkCount: storedChunks.length }
+    return { source: indexed ?? source, chunkCount: storedChunks.length, embeddingMode }
   } catch (error) {
     await notebooks.updateSourceSync(source.id, {
       syncStatus: 'error',
@@ -285,16 +304,23 @@ export async function handleNotebookRoutes(ctx: NotebookRouteContext): Promise<b
       notebooks.listMessages(notebook.id),
       notebooks.listNotes(notebook.id)
     ])
+    const ai = await resolveAi(ctx, notebook)
     sendJson(response, 200, {
       notebook,
       sources,
       messages,
       notes: nbNotes,
       aiStatus: {
-        configured: Boolean(ctx.llmProvider),
-        mode: ctx.llmProvider ? ('llm_synthesized' as const) : ('extractive_fallback' as const),
-        provider: ctx.llmProvider?.kind ?? null,
-        model: ctx.llmProvider?.model ?? null
+        configured: ai.disclosure.configured,
+        mode: ai.disclosure.mode,
+        provider: ai.disclosure.provider,
+        model: ai.disclosure.model,
+        ...egressPayload(ai),
+        keySource: ai.disclosure.keySource,
+        embedding: ai.disclosure.embedding,
+        workspacePolicy: ai.disclosure.workspacePolicy,
+        modulePolicy: ai.disclosure.modulePolicy,
+        configError: ai.disclosure.configError
       }
     })
     return true
@@ -362,6 +388,7 @@ export async function handleNotebookRoutes(ctx: NotebookRouteContext): Promise<b
       dkgUal = optString(body, 'dkgUal') ?? null
     }
 
+    const ai = await resolveAi(ctx, notebook)
     const indexed = await indexSourceContent(
       notebooks,
       {
@@ -375,8 +402,21 @@ export async function handleNotebookRoutes(ctx: NotebookRouteContext): Promise<b
         isSelected: body.isSelected !== false,
         createdBy: principal!.id
       },
-      ctx.embeddingProvider
+      ai.embedding
     )
+    if (ai.embedding && indexed.embeddingMode === 'provider') {
+      await recordAiEvent(ctx.store, {
+        workspaceId: notebook.workspaceId,
+        principalId: principal!.id,
+        moduleId: notebook.moduleId,
+        operation: 'embedding',
+        disclosure: ai.disclosure,
+        mode: 'llm_synthesized',
+        provider: ai.embedding.kind,
+        model: ai.embedding.model,
+        inputCount: indexed.chunkCount
+      })
+    }
     sendJson(response, 201, indexed)
     return true
   }
@@ -447,13 +487,28 @@ export async function handleNotebookRoutes(ctx: NotebookRouteContext): Promise<b
       notebooks.listNotes(notebook.id)
     ])
 
+    const ai = await resolveAi(ctx, notebook)
     const synthesis = await synthesizeGroundedAnswerWithLlm({
       question,
       selectedChunks,
       linkedNotes,
-      llmProvider: ctx.llmProvider,
-      embeddingProvider: ctx.embeddingProvider
+      llmProvider: ai.llm,
+      embeddingProvider: ai.embedding
     })
+    if (ai.llm) {
+      await recordAiEvent(ctx.store, {
+        workspaceId: notebook.workspaceId,
+        principalId: principal!.id,
+        moduleId: notebook.moduleId,
+        operation: 'notebook_chat',
+        disclosure: ai.disclosure,
+        mode: synthesis.mode,
+        provider: synthesis.provider ?? ai.llm.kind,
+        model: synthesis.model ?? ai.llm.model,
+        usage: synthesis.usage,
+        fallbackReason: synthesis.fallbackReason
+      })
+    }
 
     const assistantMessage = await notebooks.addMessage({
       notebookId: notebook.id,
@@ -487,7 +542,8 @@ export async function handleNotebookRoutes(ctx: NotebookRouteContext): Promise<b
       citations: synthesis.citations,
       mode: synthesis.mode,
       provider: synthesis.provider ?? null,
-      model: synthesis.model ?? null
+      model: synthesis.model ?? null,
+      ...egressPayload(ai)
     })
     return true
   }
@@ -531,15 +587,30 @@ export async function handleNotebookRoutes(ctx: NotebookRouteContext): Promise<b
       notebooks.listChunksForSelectedSources(notebook.id)
     ])
     const selectedSources = allSources.filter((src) => src.isSelected)
+    const ai = await resolveAi(ctx, notebook)
     const artifact = await generateStudioArtifactWithLlm({
       kind,
       selectedSources,
       selectedChunks,
-      llmProvider: ctx.llmProvider
+      llmProvider: ai.llm
     })
+    if (ai.llm) {
+      await recordAiEvent(ctx.store, {
+        workspaceId: notebook.workspaceId,
+        principalId: principal!.id,
+        moduleId: notebook.moduleId,
+        operation: 'studio_artifact',
+        disclosure: ai.disclosure,
+        mode: artifact.mode,
+        provider: artifact.provider ?? ai.llm.kind,
+        model: artifact.model ?? ai.llm.model,
+        usage: artifact.usage,
+        fallbackReason: artifact.fallbackReason
+      })
+    }
 
     if (body.saveAsNote === false) {
-      sendJson(response, 200, artifact)
+      sendJson(response, 200, { ...artifact, ...egressPayload(ai) })
       return true
     }
 
@@ -557,7 +628,7 @@ export async function handleNotebookRoutes(ctx: NotebookRouteContext): Promise<b
       synthesisProvider: artifact.provider ?? null,
       synthesisModel: artifact.model ?? null
     })
-    sendJson(response, 201, { ...artifact, ...saved })
+    sendJson(response, 201, { ...artifact, ...saved, ...egressPayload(ai) })
     return true
   }
 

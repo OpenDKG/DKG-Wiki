@@ -301,6 +301,7 @@ export interface SynthesizeGroundedResult {
   mode: SynthesisMode
   provider?: Exclude<AiProviderKind, 'none'> | null
   model?: string | null
+  usage?: { inputTokens?: number; outputTokens?: number }
   fallbackReason?: 'provider_error' | null
 }
 
@@ -494,6 +495,7 @@ export async function synthesizeGroundedAnswerWithLlm(
       mode: 'llm_synthesized',
       provider: res.provider,
       model: res.model,
+      ...(res.usage ? { usage: res.usage } : {}),
       fallbackReason: null
     }
   } catch {
@@ -515,6 +517,7 @@ export interface StudioArtifactResult {
   mode: SynthesisMode
   provider?: Exclude<AiProviderKind, 'none'> | null
   model?: string | null
+  usage?: { inputTokens?: number; outputTokens?: number }
   fallbackReason?: 'provider_error' | null
 }
 
@@ -684,6 +687,7 @@ export async function generateStudioArtifactWithLlm(
       mode: 'llm_synthesized',
       provider: res.provider,
       model: res.model,
+      ...(res.usage ? { usage: res.usage } : {}),
       fallbackReason: null
     }
   } catch {

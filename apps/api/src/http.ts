@@ -1,5 +1,6 @@
 import type { IncomingMessage, ServerResponse } from 'node:http'
 import type {
+  AiSettingsStore,
   DocumentStore,
   FederationStore,
   GithubObjectRow,
@@ -25,6 +26,7 @@ import type { NoteEnricher } from './enrichment.js'
 import type { ObjectStorage } from './storage.js'
 import type { WhiteboardHub } from './whiteboard-hub.js'
 import type { EmbeddingProvider, LlmProvider } from './ai-provider.js'
+import type { AiRuntime } from './ai-runtime.js'
 
 export interface GithubActionExecutionInput {
   workspaceId: string
@@ -48,6 +50,10 @@ export interface ApiOptions {
   readonly noteEnricher?: NoteEnricher
   readonly llmProvider?: LlmProvider | null
   readonly embeddingProvider?: EmbeddingProvider | null
+  /** Workspace/module `llm_egress_policy`, consent and encrypted BYOK keys. Absent = `local_only` everywhere. */
+  readonly aiSettings?: AiSettingsStore
+  /** Pre-built runtime (tests); otherwise assembled from `aiSettings`, the providers above and the env master secret. */
+  readonly aiRuntime?: AiRuntime
   readonly memory?: MemoryService
   readonly memoryStore?: MemoryStore
   readonly federation?: FederationStore

@@ -19,6 +19,9 @@ import {
 } from '@opendkg/db'
 import { GraphComputerClient } from '@opendkg/dkg-memory'
 import { createAiProvidersFromEnv } from './ai-provider.js'
+import { createByokVault, loadMasterSecret } from './ai-byok.js'
+import { createAiRuntime } from './ai-runtime.js'
+import { handleAiSettingsRoutes } from './routes/ai-settings.js'
 import { createNoteEnrichmentWorker } from './enrichment.js'
 import {
   asRecord,
@@ -139,8 +142,18 @@ export function createApiServer(options: ApiOptions): Server {
   const llmProvider = options.llmProvider !== undefined ? options.llmProvider : envAiProviders?.llm ?? null
   const embeddingProvider =
     options.embeddingProvider !== undefined ? options.embeddingProvider : envAiProviders?.embedding ?? null
+  const masterSecret = loadMasterSecret()
+  const aiRuntime =
+    options.aiRuntime ??
+    createAiRuntime({
+      settings: options.aiSettings ?? null,
+      llm: llmProvider,
+      embedding: embeddingProvider,
+      defaultSource: options.llmProvider !== undefined || options.embeddingProvider !== undefined ? 'injected' : 'env',
+      vault: masterSecret ? createByokVault(masterSecret) : null
+    })
   const enrichment = notes
-    ? createNoteEnrichmentWorker({ store, notes, enricher: options.noteEnricher, llmProvider, embeddingProvider })
+    ? createNoteEnrichmentWorker({ store, notes, enricher: options.noteEnricher, aiRuntime })
     : null
   let defaultGithubReconciler: GithubReconciler | undefined = options.githubReconciler
   const getGithubReconciler = (): GithubReconciler => {
@@ -1241,8 +1254,25 @@ export function createApiServer(options: ApiOptions): Server {
           sendProblem,
           readJsonBody,
           publishLatest,
-          llmProvider,
-          embeddingProvider
+          aiRuntime
+        })
+        if (handled) return
+      }
+
+      if (isV1 && segments[2] === 'ai') {
+        const handled = await handleAiSettingsRoutes({
+          request,
+          response,
+          url,
+          segments,
+          principal,
+          aiRuntime,
+          aiSettings: options.aiSettings ?? null,
+          denied,
+          verifyHierarchy,
+          sendJson,
+          sendProblem,
+          readJsonBody
         })
         if (handled) return
       }

@@ -44,6 +44,13 @@ export const EXPORT_TABLES = [
   'document_extractions'
 ] as const
 
+/**
+ * Deployment-local AI egress settings. Deliberately NOT exported: BYOK ciphertext is bound to this
+ * deployment's master secret and workspace ids, and egress policy/consent must be re-granted explicitly on
+ * a restored or migrated deployment (it comes back as the fail-closed `local_only` default). ADR-0019.
+ */
+export const EXPORT_EXCLUDED_TABLES = ['workspace_ai_settings', 'module_ai_settings', 'ai_byok_keys'] as const
+
 export interface Dump {
   format: 'opendkg-export/1'
   dialect: 'sqlite' | 'postgres'
@@ -136,6 +143,11 @@ function toPgParam(column: string, value: unknown): unknown {
 /** Full logical export: rows only, so it is readable and diffable. */
 export async function dumpDatabase(handle: DbHandle): Promise<Dump> {
   const tables: Record<string, Record<string, unknown>[]> = {}
+  for (const excluded of EXPORT_EXCLUDED_TABLES) {
+    if ((EXPORT_TABLES as readonly string[]).includes(excluded)) {
+      throw new Error(`${excluded} holds BYOK/egress settings and must never be exported`)
+    }
+  }
 
   for (const table of EXPORT_TABLES) {
     if (handle.dialect === 'sqlite') {
