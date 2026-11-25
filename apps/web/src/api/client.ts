@@ -29,12 +29,19 @@ import type {
   ProvenanceInfo,
   PublicInvitationRow,
   RadarEntry,
+  ResolvedWhiteboardCard,
   Role,
   SessionInfo,
+  SmartCardLabel,
   StructuredNoteMeta,
   StudioArtifactKind,
   TreeNode,
   VerificationStatus,
+  WhiteboardDetailResponse,
+  WhiteboardExportFormat,
+  WhiteboardExportResponse,
+  WhiteboardRow,
+  WhiteboardSnapshotRow,
   WorkspaceRow
 } from './types'
 
@@ -670,5 +677,122 @@ export class ApiClient {
         body: JSON.stringify({ publishToArchive })
       }
     )
+  }
+
+  listWhiteboards(workspaceId: string, moduleId?: string | null): Promise<{ items: WhiteboardRow[] }> {
+    const params = new URLSearchParams({ workspaceId })
+    if (moduleId) params.set('moduleId', moduleId)
+    return this.request(`/api/v1/whiteboards?${params.toString()}`)
+  }
+
+  createWhiteboard(input: {
+    workspaceId: string
+    projectId: string
+    moduleId?: string | null
+    title: string
+  }): Promise<{ whiteboard: WhiteboardRow; node: NodeEnvelope; snapshot: WhiteboardSnapshotRow }> {
+    return this.request('/api/v1/whiteboards', {
+      method: 'POST',
+      body: JSON.stringify(input)
+    })
+  }
+
+  getWhiteboard(whiteboardId: string): Promise<WhiteboardDetailResponse> {
+    return this.request(`/api/v1/whiteboards/${encodeURIComponent(whiteboardId)}`)
+  }
+
+  updateWhiteboard(whiteboardId: string, patch: { title: string }): Promise<WhiteboardRow> {
+    return this.request(`/api/v1/whiteboards/${encodeURIComponent(whiteboardId)}`, {
+      method: 'PATCH',
+      body: JSON.stringify(patch)
+    })
+  }
+
+  appendWhiteboardUpdate(
+    whiteboardId: string,
+    updateBase64: string,
+    compactThreshold?: number
+  ): Promise<{ update: { seq: number }; snapshotCreated: WhiteboardSnapshotRow | null; whiteboard: WhiteboardRow }> {
+    return this.request(`/api/v1/whiteboards/${encodeURIComponent(whiteboardId)}/updates`, {
+      method: 'POST',
+      body: JSON.stringify({ updateBase64, compactThreshold })
+    })
+  }
+
+  listWhiteboardSnapshots(whiteboardId: string): Promise<{ items: WhiteboardSnapshotRow[] }> {
+    return this.request(`/api/v1/whiteboards/${encodeURIComponent(whiteboardId)}/snapshots`)
+  }
+
+  createWhiteboardSnapshot(
+    whiteboardId: string,
+    reason = 'manual'
+  ): Promise<{ snapshot: WhiteboardSnapshotRow; whiteboard: WhiteboardRow }> {
+    return this.request(`/api/v1/whiteboards/${encodeURIComponent(whiteboardId)}/snapshots`, {
+      method: 'POST',
+      body: JSON.stringify({ reason })
+    })
+  }
+
+  restoreWhiteboardSnapshot(
+    whiteboardId: string,
+    revision: number
+  ): Promise<{ snapshot: WhiteboardSnapshotRow; whiteboard: WhiteboardRow }> {
+    return this.request(
+      `/api/v1/whiteboards/${encodeURIComponent(whiteboardId)}/snapshots/${revision}/restore`,
+      {
+        method: 'POST',
+        body: JSON.stringify({})
+      }
+    )
+  }
+
+  listWhiteboardCards(whiteboardId: string): Promise<{ items: ResolvedWhiteboardCard[] }> {
+    return this.request(`/api/v1/whiteboards/${encodeURIComponent(whiteboardId)}/cards`)
+  }
+
+  upsertWhiteboardCard(
+    whiteboardId: string,
+    input: {
+      elementId: string
+      refNodeId: string | null
+      label: SmartCardLabel
+      x: number
+      y: number
+      w: number
+      h: number
+    }
+  ): Promise<ResolvedWhiteboardCard> {
+    return this.request(`/api/v1/whiteboards/${encodeURIComponent(whiteboardId)}/cards`, {
+      method: 'POST',
+      body: JSON.stringify(input)
+    })
+  }
+
+  unlinkWhiteboardCard(whiteboardId: string, cardId: string): Promise<ResolvedWhiteboardCard> {
+    return this.request(
+      `/api/v1/whiteboards/${encodeURIComponent(whiteboardId)}/cards/${encodeURIComponent(cardId)}/unlink`,
+      {
+        method: 'POST',
+        body: JSON.stringify({})
+      }
+    )
+  }
+
+  deleteWhiteboardCard(whiteboardId: string, cardId: string): Promise<{ removed: boolean; cardId: string }> {
+    return this.request(
+      `/api/v1/whiteboards/${encodeURIComponent(whiteboardId)}/cards/${encodeURIComponent(cardId)}`,
+      { method: 'DELETE' }
+    )
+  }
+
+  exportWhiteboard(
+    whiteboardId: string,
+    format: WhiteboardExportFormat,
+    title?: string
+  ): Promise<WhiteboardExportResponse> {
+    return this.request(`/api/v1/whiteboards/${encodeURIComponent(whiteboardId)}/export`, {
+      method: 'POST',
+      body: JSON.stringify({ format, title })
+    })
   }
 }

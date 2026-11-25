@@ -39,6 +39,8 @@ import { handleGithubExtra } from './routes/github-extra.js'
 import { handleLedgerVerify } from './routes/ledger-verify.js'
 import { handleMemoryRoutes, resolveNodeProvenance } from './routes/memory.js'
 import { handleNotebookRoutes } from './routes/notebooks.js'
+import { handleWhiteboardRoutes } from './routes/whiteboards.js'
+import { getOrCreateWhiteboardHub } from './whiteboard-hub.js'
 import { authorize, generateToken, hashToken, principalForToken, type Action } from '@opendkg/identity'
 import { capabilitiesFor, mapEvent, verifySignature } from '@opendkg/github'
 import {
@@ -121,7 +123,7 @@ export function createApiServer(options: ApiOptions): Server {
   const presence = options.presence ?? new PresenceTracker()
   const enrichment = notes ? createNoteEnrichmentWorker({ store, notes }) : null
 
-  return createServer((request, response) => {
+  const server = createServer((request, response) => {
     if (options.corsOrigin) {
       response.setHeader('access-control-allow-origin', options.corsOrigin)
       response.setHeader('access-control-allow-methods', 'GET,POST,PATCH,PUT,DELETE,OPTIONS')
@@ -1190,6 +1192,29 @@ export function createApiServer(options: ApiOptions): Server {
         if (handled) return
       }
 
+      if (isV1 && segments[2] === 'whiteboards') {
+        const handled = await handleWhiteboardRoutes({
+          request,
+          response,
+          url,
+          segments,
+          principal,
+          store,
+          identity,
+          whiteboards: options.whiteboards,
+          hub: options.whiteboardHub ?? getOrCreateWhiteboardHub(server),
+          bus: options.bus,
+          denied,
+          verifyHierarchy,
+          resolveReadableScope,
+          sendJson,
+          sendProblem,
+          readJsonBody,
+          publishLatest
+        })
+        if (handled) return
+      }
+
       if (isV1 && segments[2] === 'agents') {
         if (await handleAgentsExtra(routeCtx)) return
 
@@ -1803,4 +1828,5 @@ export function createApiServer(options: ApiOptions): Server {
       sendProblem(response, 500, 'internal_error', 'Internal error')
     })
   })
+  return server
 }

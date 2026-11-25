@@ -29,7 +29,11 @@ export const EXPORT_TABLES = [
   'notebook_sources',
   'source_chunks',
   'notebook_notes',
-  'notebook_messages'
+  'notebook_messages',
+  'whiteboards',
+  'whiteboard_snapshots',
+  'whiteboard_updates',
+  'whiteboard_cards'
 ] as const
 
 export interface Dump {

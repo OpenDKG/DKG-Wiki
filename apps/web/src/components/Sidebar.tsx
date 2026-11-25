@@ -9,7 +9,8 @@ import {
   LedgerIcon,
   NotebookIcon,
   NotesIcon,
-  SettingsIcon
+  SettingsIcon,
+  WhiteboardIcon
 } from './Icons'
 
 interface SidebarProps {
@@ -71,6 +72,13 @@ export function Sidebar(props: SidebarProps) {
       active: props.route.view === 'notebook',
       icon: <NotebookIcon size={15} />,
       onClick: () => props.onNavigate({ view: 'notebook' })
+    },
+    {
+      id: 'whiteboard',
+      label: 'Whiteboard',
+      active: props.route.view === 'whiteboard',
+      icon: <WhiteboardIcon size={15} />,
+      onClick: () => props.onNavigate({ view: 'whiteboard' })
     },
     {
       id: 'board',

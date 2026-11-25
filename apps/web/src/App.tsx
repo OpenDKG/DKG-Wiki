@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useState, type FormEvent } from 'react'
+import { lazy, Suspense, useCallback, useEffect, useMemo, useState, type FormEvent } from 'react'
 import { ApiClient, formatErrorSentence } from './api/client'
 import type {
   MemberRow,
@@ -26,6 +26,10 @@ import { NotesGridView } from './views/NotesGridView'
 import { SettingsView } from './views/SettingsView'
 import { TaskBoardView } from './views/TaskBoardView'
 import { WikiPageView } from './views/WikiPageView'
+
+const WhiteboardView = lazy(() =>
+  import('./views/WhiteboardView').then((mod) => ({ default: mod.WhiteboardView }))
+)
 
 const TOKEN_STORAGE_KEY = 'opendkg_token'
 const THEME_STORAGE_KEY = 'opendkg_theme'
@@ -202,6 +206,13 @@ export function App() {
       }
       if (node.type === 'handoff') {
         navigate({ view: 'inbox' })
+        return
+      }
+      if (node.type === 'whiteboard') {
+        navigate({
+          view: 'whiteboard',
+          whiteboardId: typeof node.meta.whiteboardId === 'string' ? node.meta.whiteboardId : undefined
+        })
         return
       }
       setDrawerNode(node)
@@ -407,6 +418,30 @@ export function App() {
               onOpenNode={openNode}
               onCreatedNote={refreshWorkspace}
             />
+          )}
+
+          {route.view === 'whiteboard' && (
+            <Suspense
+              fallback={
+                <div className="p-6 text-sm" style={{ color: 'var(--text-secondary)' }}>
+                  Loading whiteboard…
+                </div>
+              }
+            >
+              <WhiteboardView
+                api={api}
+                workspaceId={selectedWorkspaceId}
+                projectId={selectedProjectId}
+                moduleId={selectedModuleId}
+                whiteboardId={route.whiteboardId}
+                token={token}
+                principalId={session.principal.id}
+                principalName={session.principal.displayName}
+                nodes={nodes}
+                onOpenDrawer={openDrawer}
+                onNodesChanged={refreshWorkspace}
+              />
+            </Suspense>
           )}
 
           {route.view === 'board' && (

@@ -9,6 +9,7 @@ import {
   createProposalStore,
   createTaskStore,
   createTeamStore,
+  createWhiteboardStore,
   migrate,
   openPgDatabase,
   openSqliteDatabase,
@@ -39,6 +40,7 @@ const ledger = createLedgerStore(handle)
 const notes = createNoteStore(handle)
 const memoryStore = createMemoryStore(handle)
 const notebooks = createNotebookStore(handle)
+const whiteboards = createWhiteboardStore(handle)
 
 const adapter = process.env.DKG_URL
   ? new HttpDkgV10Adapter({
@@ -63,13 +65,14 @@ const server = createApiServer({
   memory,
   memoryStore,
   notebooks,
+  whiteboards,
   githubSecret: process.env.GITHUB_WEBHOOK_SECRET,
   corsOrigin: process.env.CORS_ORIGIN,
   isReady: async () => true,
   bus
 })
 
-const ws = attachWebSocket({ server, store, identity, bus })
+const ws = attachWebSocket({ server, store, identity, bus, whiteboards })
 const worker = startOutboxWorker({
   store,
   intervalMs: 2_000,

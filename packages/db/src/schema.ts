@@ -1,4 +1,4 @@
-import { sqliteTable, text, integer, uniqueIndex, index } from 'drizzle-orm/sqlite-core'
+import { sqliteTable, text, integer, real, uniqueIndex, index } from 'drizzle-orm/sqlite-core'
 
 /** Identity and scope. */
 
@@ -566,4 +566,100 @@ export const notebookMessages = sqliteTable(
     createdAt: text('created_at').notNull()
   },
   (table) => [index('notebook_messages_nb').on(table.notebookId, table.createdAt)]
+)
+
+/** Collaborative Infinite Whiteboard (0011). */
+
+export const whiteboards = sqliteTable(
+  'whiteboards',
+  {
+    id: text('id').primaryKey(),
+    nodeId: text('node_id')
+      .notNull()
+      .unique()
+      .references(() => nodes.id, { onDelete: 'cascade' }),
+    workspaceId: text('workspace_id')
+      .notNull()
+      .references(() => workspaces.id),
+    projectId: text('project_id')
+      .notNull()
+      .references(() => projects.id),
+    moduleId: text('module_id').references(() => modules.id),
+    title: text('title').notNull(),
+    sceneId: text('scene_id').notNull().unique(),
+    snapshotRevision: integer('snapshot_revision').notNull().default(0),
+    pendingUpdatesCount: integer('pending_updates_count').notNull().default(0),
+    createdBy: text('created_by')
+      .notNull()
+      .references(() => principals.id),
+    createdAt: text('created_at').notNull(),
+    updatedAt: text('updated_at').notNull()
+  },
+  (table) => [index('whiteboards_ws').on(table.workspaceId, table.moduleId, table.updatedAt)]
+)
+
+export const whiteboardSnapshots = sqliteTable(
+  'whiteboard_snapshots',
+  {
+    id: text('id').primaryKey(),
+    whiteboardId: text('whiteboard_id')
+      .notNull()
+      .references(() => whiteboards.id, { onDelete: 'cascade' }),
+    revision: integer('revision').notNull(),
+    stateBase64: text('state_base64').notNull(),
+    elementCount: integer('element_count').notNull().default(0),
+    restoredFromRevision: integer('restored_from_revision'),
+    reason: text('reason').notNull().default('manual'),
+    authorPrincipalId: text('author_principal_id')
+      .notNull()
+      .references(() => principals.id),
+    createdAt: text('created_at').notNull()
+  },
+  (table) => [uniqueIndex('whiteboard_snapshots_rev').on(table.whiteboardId, table.revision)]
+)
+
+export const whiteboardUpdates = sqliteTable(
+  'whiteboard_updates',
+  {
+    id: text('id').primaryKey(),
+    whiteboardId: text('whiteboard_id')
+      .notNull()
+      .references(() => whiteboards.id, { onDelete: 'cascade' }),
+    seq: integer('seq').notNull(),
+    updateBase64: text('update_base64').notNull(),
+    authorPrincipalId: text('author_principal_id')
+      .notNull()
+      .references(() => principals.id),
+    createdAt: text('created_at').notNull()
+  },
+  (table) => [uniqueIndex('whiteboard_updates_seq').on(table.whiteboardId, table.seq)]
+)
+
+export const whiteboardCards = sqliteTable(
+  'whiteboard_cards',
+  {
+    id: text('id').primaryKey(),
+    whiteboardId: text('whiteboard_id')
+      .notNull()
+      .references(() => whiteboards.id, { onDelete: 'cascade' }),
+    cardNodeId: text('card_node_id')
+      .notNull()
+      .references(() => nodes.id),
+    elementId: text('element_id').notNull(),
+    refNodeId: text('ref_node_id').references(() => nodes.id),
+    label: text('label').notNull(),
+    x: real('x').notNull().default(0),
+    y: real('y').notNull().default(0),
+    w: real('w').notNull().default(240),
+    h: real('h').notNull().default(120),
+    createdBy: text('created_by')
+      .notNull()
+      .references(() => principals.id),
+    createdAt: text('created_at').notNull(),
+    updatedAt: text('updated_at').notNull()
+  },
+  (table) => [
+    uniqueIndex('whiteboard_cards_elem').on(table.whiteboardId, table.elementId),
+    index('whiteboard_cards_ref').on(table.refNodeId)
+  ]
 )

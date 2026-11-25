@@ -15,6 +15,7 @@ import {
   createProposalStore,
   createTaskStore,
   createTeamStore,
+  createWhiteboardStore,
   migrate
 } from '@opendkg/db'
 import { FakeDkgAdapter, HttpDkgV10Adapter, MemoryService, type DkgAdapter } from '@opendkg/dkg-memory'
@@ -126,6 +127,7 @@ export async function serve(options: ServeOptions = {}): Promise<ServeHandle> {
   const notes = createNoteStore(handle)
   const memoryStore = createMemoryStore(handle)
   const notebooks = createNotebookStore(handle)
+  const whiteboards = createWhiteboardStore(handle)
   const dkgUrl = options.dkgUrl ?? process.env.DKG_URL
   const adapter =
     options.dkgAdapter ??
@@ -151,6 +153,7 @@ export async function serve(options: ServeOptions = {}): Promise<ServeHandle> {
     memory,
     memoryStore,
     notebooks,
+    whiteboards,
     githubSecret: options.githubSecret ?? process.env.GITHUB_WEBHOOK_SECRET,
     corsOrigin: options.corsOrigin ?? process.env.CORS_ORIGIN,
     isReady: async () => true,
@@ -177,7 +180,7 @@ export async function serve(options: ServeOptions = {}): Promise<ServeHandle> {
     }
   }
 
-  const ws = attachWebSocket({ server, store, identity, bus })
+  const ws = attachWebSocket({ server, store, identity, bus, whiteboards })
   const worker = startOutboxWorker({
     store,
     intervalMs: options.workerIntervalMs ?? 2_000,

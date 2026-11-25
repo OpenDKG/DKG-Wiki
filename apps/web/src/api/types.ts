@@ -1,6 +1,13 @@
-import type { LinkRelation, NodeEnvelope, NodeLink, NodeRevision, NodeType } from '@opendkg/shared'
+import type {
+  LinkRelation,
+  NodeEnvelope,
+  NodeLink,
+  NodeRevision,
+  NodeType,
+  SmartCardLabel
+} from '@opendkg/shared'
 
-export type { LinkRelation, NodeEnvelope, NodeLink, NodeRevision, NodeType }
+export type { LinkRelation, NodeEnvelope, NodeLink, NodeRevision, NodeType, SmartCardLabel }
 
 export type Role = 'viewer' | 'member' | 'maintainer' | 'admin'
 
@@ -298,6 +305,83 @@ export interface NotebookDetailResponse {
   sources: NotebookSourceRow[]
   messages: NotebookMessageRow[]
   notes: NotebookNoteRow[]
+}
+
+export type WhiteboardExportFormat = 'svg' | 'png' | 'pdf'
+
+export interface WhiteboardRow {
+  id: string
+  nodeId: string
+  workspaceId: string
+  projectId: string
+  moduleId: string | null
+  title: string
+  sceneId: string
+  snapshotRevision: number
+  pendingUpdatesCount: number
+  createdBy: string
+  createdAt: string
+  updatedAt: string
+}
+
+export interface WhiteboardSnapshotRow {
+  id: string
+  whiteboardId: string
+  revision: number
+  stateBase64: string
+  elementCount: number
+  restoredFromRevision: number | null
+  reason: string
+  authorPrincipalId: string
+  createdAt: string
+}
+
+export interface ResolvedWhiteboardCard {
+  id: string
+  whiteboardId: string
+  cardNodeId: string
+  elementId: string
+  refNodeId: string | null
+  x: number
+  y: number
+  w: number
+  h: number
+  createdBy: string
+  createdAt: string
+  updatedAt: string
+  available: boolean
+  label: string
+  node: {
+    id: string
+    type: string
+    key: string
+    title: string
+    status: string
+    moduleId: string | null
+    updatedAt: string
+    dkgRef: string | null
+    meta: Readonly<Record<string, unknown>>
+  } | null
+}
+
+export interface WhiteboardDetailResponse {
+  whiteboard: WhiteboardRow
+  stateBase64: string
+  snapshotRevision: number
+  pendingUpdatesCount: number
+  cards: ResolvedWhiteboardCard[]
+  snapshots: WhiteboardSnapshotRow[]
+}
+
+export interface WhiteboardExportResponse {
+  fileNode: NodeEnvelope
+  link: NodeLink
+  format: WhiteboardExportFormat
+  mimeType: string
+  byteLength: number
+  fileName: string
+  contentBase64: string
+  contentText?: string
 }
 
 export interface ProblemDetail {

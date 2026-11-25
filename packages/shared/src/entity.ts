@@ -113,3 +113,15 @@ export type DeliveryState = (typeof DELIVERY_STATES)[number]
 export const FIDELITIES = ['confirmed', 'restored', 'partial', 'missing'] as const
 
 export type Fidelity = (typeof FIDELITIES)[number]
+
+export const SMART_CARD_LABELS = [
+  'module',
+  'document',
+  'task',
+  'issue',
+  'pull_request',
+  'decision',
+  'asset'
+] as const
+
+export type SmartCardLabel = (typeof SMART_CARD_LABELS)[number]
