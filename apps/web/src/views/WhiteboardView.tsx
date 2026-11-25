@@ -1,6 +1,12 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type FormEvent, type PointerEvent } from 'react'
 import * as Y from 'yjs'
-import { SMART_CARD_LABELS, type SmartCardLabel, type WhiteboardElement, type WhiteboardElementKind } from '@opendkg/shared'
+import {
+  SMART_CARD_LABELS,
+  type SmartCardLabel,
+  type WhiteboardElement,
+  type WhiteboardElementKind,
+  type WhiteboardPoint
+} from '@opendkg/shared'
 import { formatErrorSentence, type ApiClient } from '../api/client'
 import type {
   NodeEnvelope,
@@ -27,12 +33,25 @@ interface WhiteboardViewProps {
   onNodesChanged: () => Promise<void>
 }
 
-type ToolMode = 'select' | WhiteboardElementKind
+type ToolMode = 'select' | 'pan' | WhiteboardElementKind
+type ResizeDir = 'nw' | 'n' | 'ne' | 'e' | 'se' | 's' | 'sw' | 'w'
 
 const LOCAL_ORIGIN = 'local-user'
 const REMOTE_ORIGIN = 'remote-sync'
+const SNAP_THRESHOLD = 28
 
 const PALETTE_COLORS = ['#6366f1', '#10b981', '#f59e0b', '#ec4899', '#06b6d4', '#8b5cf6']
+
+const RESIZE_HANDLES: { dir: ResizeDir; cursor: string; fx: number; fy: number }[] = [
+  { dir: 'nw', cursor: 'nwse-resize', fx: 0, fy: 0 },
+  { dir: 'n', cursor: 'ns-resize', fx: 0.5, fy: 0 },
+  { dir: 'ne', cursor: 'nesw-resize', fx: 1, fy: 0 },
+  { dir: 'e', cursor: 'ew-resize', fx: 1, fy: 0.5 },
+  { dir: 'se', cursor: 'nwse-resize', fx: 1, fy: 1 },
+  { dir: 's', cursor: 'ns-resize', fx: 0.5, fy: 1 },
+  { dir: 'sw', cursor: 'nesw-resize', fx: 0, fy: 1 },
+  { dir: 'w', cursor: 'ew-resize', fx: 0, fy: 0.5 }
+]
 
 function bytesToBase64(bytes: Uint8Array): string {
   let binary = ''
@@ -69,6 +88,20 @@ function cardLabelForNodeType(type: string): SmartCardLabel {
   }
 }
 
+function parsePoints(raw: unknown): WhiteboardPoint[] | undefined {
+  if (!Array.isArray(raw)) return undefined
+  const pts: WhiteboardPoint[] = []
+  for (const item of raw) {
+    if (item && typeof item === 'object') {
+      const rec = item as Record<string, unknown>
+      if (typeof rec.x === 'number' && typeof rec.y === 'number') {
+        pts.push({ x: rec.x, y: rec.y })
+      }
+    }
+  }
+  return pts.length > 0 ? pts : undefined
+}
+
 function readSceneElements(doc: Y.Doc): WhiteboardElement[] {
   const elementsMap = doc.getMap<Record<string, unknown>>('elements')
   const orderArray = doc.getArray<string>('order')
@@ -88,6 +121,8 @@ function readSceneElements(doc: Y.Doc): WhiteboardElement[] {
       text: typeof raw.text === 'string' ? raw.text : undefined,
       fill: typeof raw.fill === 'string' ? raw.fill : undefined,
       stroke: typeof raw.stroke === 'string' ? raw.stroke : undefined,
+      strokeWidth: typeof raw.strokeWidth === 'number' ? raw.strokeWidth : undefined,
+      points: parsePoints(raw.points),
       fromElementId: typeof raw.fromElementId === 'string' ? raw.fromElementId : null,
       toElementId: typeof raw.toElementId === 'string' ? raw.toElementId : null,
       endX: typeof raw.endX === 'number' ? raw.endX : undefined,
@@ -108,6 +143,113 @@ function readSceneElements(doc: Y.Doc): WhiteboardElement[] {
   return result
 }
 
+function getElementBBox(el: WhiteboardElement): { minX: number; minY: number; maxX: number; maxY: number } {
+  if (el.kind === 'connector') {
+    const x2 = el.endX ?? el.x + el.w
+    const y2 = el.endY ?? el.y + el.h
+    return {
+      minX: Math.min(el.x, x2),
+      minY: Math.min(el.y, y2),
+      maxX: Math.max(el.x, x2),
+      maxY: Math.max(el.y, y2)
+    }
+  }
+  return { minX: el.x, minY: el.y, maxX: el.x + el.w, maxY: el.y + el.h }
+}
+
+function shapeAnchors(el: { x: number; y: number; w: number; h: number }): WhiteboardPoint[] {
+  return [
+    { x: el.x + el.w / 2, y: el.y },
+    { x: el.x + el.w, y: el.y + el.h / 2 },
+    { x: el.x + el.w / 2, y: el.y + el.h },
+    { x: el.x, y: el.y + el.h / 2 }
+  ]
+}
+
+function nearestAnchorOnShape(el: { x: number; y: number; w: number; h: number }, refPt: WhiteboardPoint): WhiteboardPoint {
+  const anchors = shapeAnchors(el)
+  let best = anchors[0]!
+  let bestDist = Number.POSITIVE_INFINITY
+  for (const pt of anchors) {
+    const d = Math.hypot(pt.x - refPt.x, pt.y - refPt.y)
+    if (d < bestDist) {
+      bestDist = d
+      best = pt
+    }
+  }
+  return { x: Math.round(best.x), y: Math.round(best.y) }
+}
+
+function findSnapAnchor(
+  worldPt: WhiteboardPoint,
+  elements: WhiteboardElement[],
+  excludeIds?: Set<string>
+): { elementId: string; x: number; y: number } | null {
+  let best: { elementId: string; x: number; y: number; dist: number } | null = null
+  for (const el of elements) {
+    if (el.kind === 'connector' || el.kind === 'freehand') continue
+    if (excludeIds?.has(el.id)) continue
+    for (const anchor of shapeAnchors(el)) {
+      const d = Math.hypot(anchor.x - worldPt.x, anchor.y - worldPt.y)
+      if (d <= SNAP_THRESHOLD && (!best || d < best.dist)) {
+        best = { elementId: el.id, x: Math.round(anchor.x), y: Math.round(anchor.y), dist: d }
+      }
+    }
+  }
+  return best ? { elementId: best.elementId, x: best.x, y: best.y } : null
+}
+
+function recomputeAttachedConnectors(
+  elementsMap: Y.Map<Record<string, unknown>>,
+  changedShapeIds: Set<string>,
+  skipConnectorIds?: Set<string>
+): void {
+  if (changedShapeIds.size === 0) return
+  for (const [id, raw] of elementsMap.entries()) {
+    if (!raw || raw.kind !== 'connector' || skipConnectorIds?.has(id)) continue
+    const fromId = typeof raw.fromElementId === 'string' ? raw.fromElementId : null
+    const toId = typeof raw.toElementId === 'string' ? raw.toElementId : null
+    if (!((fromId && changedShapeIds.has(fromId)) || (toId && changedShapeIds.has(toId)))) {
+      continue
+    }
+    const updated: Record<string, unknown> = { ...raw }
+    const fromRaw = fromId ? elementsMap.get(fromId) : undefined
+    const toRaw = toId ? elementsMap.get(toId) : undefined
+    const curX2 = Number(raw.endX ?? Number(raw.x ?? 0) + Number(raw.w ?? 0))
+    const curY2 = Number(raw.endY ?? Number(raw.y ?? 0) + Number(raw.h ?? 0))
+    const curX1 = Number(raw.x ?? 0)
+    const curY1 = Number(raw.y ?? 0)
+
+    const targetRefForFrom = toRaw
+      ? { x: Number(toRaw.x ?? 0) + Number(toRaw.w ?? 0) / 2, y: Number(toRaw.y ?? 0) + Number(toRaw.h ?? 0) / 2 }
+      : { x: curX2, y: curY2 }
+    const nextStart =
+      fromRaw && fromId && changedShapeIds.has(fromId)
+        ? nearestAnchorOnShape(
+            { x: Number(fromRaw.x ?? 0), y: Number(fromRaw.y ?? 0), w: Number(fromRaw.w ?? 0), h: Number(fromRaw.h ?? 0) },
+            targetRefForFrom
+          )
+        : { x: curX1, y: curY1 }
+
+    const sourceRefForTo = fromRaw
+      ? { x: Number(fromRaw.x ?? 0) + Number(fromRaw.w ?? 0) / 2, y: Number(fromRaw.y ?? 0) + Number(fromRaw.h ?? 0) / 2 }
+      : nextStart
+    const nextEnd =
+      toRaw && toId && changedShapeIds.has(toId)
+        ? nearestAnchorOnShape(
+            { x: Number(toRaw.x ?? 0), y: Number(toRaw.y ?? 0), w: Number(toRaw.w ?? 0), h: Number(toRaw.h ?? 0) },
+            sourceRefForTo
+          )
+        : { x: curX2, y: curY2 }
+
+    updated.x = nextStart.x
+    updated.y = nextStart.y
+    updated.endX = nextEnd.x
+    updated.endY = nextEnd.y
+    elementsMap.set(id, updated)
+  }
+}
+
 export function WhiteboardView(props: WhiteboardViewProps) {
   const [boards, setBoards] = useState<WhiteboardRow[]>([])
   const [activeBoard, setActiveBoard] = useState<WhiteboardRow | null>(null)
@@ -116,9 +258,21 @@ export function WhiteboardView(props: WhiteboardViewProps) {
   const [elements, setElements] = useState<WhiteboardElement[]>([])
 
   const [tool, setTool] = useState<ToolMode>('select')
-  const [selectedId, setSelectedId] = useState<string | null>(null)
+  const [selectedIds, setSelectedIds] = useState<string[]>([])
   const [zoom, setZoom] = useState(1)
   const [pan, setPan] = useState({ x: 0, y: 0 })
+
+  const [freehandDraft, setFreehandDraft] = useState<WhiteboardPoint[] | null>(null)
+  const [connectorDraft, setConnectorDraft] = useState<{
+    x1: number
+    y1: number
+    x2: number
+    y2: number
+    fromElementId: string | null
+    toElementId: string | null
+  } | null>(null)
+  const [marqueeRect, setMarqueeRect] = useState<{ startX: number; startY: number; curX: number; curY: number } | null>(null)
+  const [snapPreview, setSnapPreview] = useState<{ x: number; y: number; elementId: string } | null>(null)
 
   const [canUndo, setCanUndo] = useState(false)
   const [canRedo, setCanRedo] = useState(false)
@@ -136,18 +290,38 @@ export function WhiteboardView(props: WhiteboardViewProps) {
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState<string | null>(null)
 
+  const canvasRef = useRef<HTMLDivElement | null>(null)
   const docRef = useRef<Y.Doc | null>(null)
   const undoRef = useRef<Y.UndoManager | null>(null)
   const streamRef = useRef<WhiteboardStreamHandle | null>(null)
   const dragRef = useRef<{
-    kind: 'pan' | 'move'
+    kind: 'pan' | 'move' | 'resize' | 'marquee' | 'freehand' | 'connector_create' | 'connector_end'
     startClientX: number
     startClientY: number
-    origX: number
-    origY: number
+    startWorldX: number
+    startWorldY: number
+    curWorldX?: number
+    curWorldY?: number
+    origPanX?: number
+    origPanY?: number
+    origins?: Record<string, { x: number; y: number; endX?: number; endY?: number }>
     elementId?: string
+    resizeDir?: ResizeDir
+    origX?: number
+    origY?: number
+    origW?: number
+    origH?: number
+    points?: WhiteboardPoint[]
+    fromElementId?: string | null
+    toElementId?: string | null
+    endpoint?: 'start' | 'end'
+    moved?: boolean
   } | null>(null)
   const activeBoardIdRef = useRef<string | null>(null)
+  const suppressClickIdRef = useRef<string | null>(null)
+
+  const selectedSet = useMemo(() => new Set(selectedIds), [selectedIds])
+  const selectedId = selectedIds.length === 1 ? selectedIds[0]! : null
 
   const myColor = useMemo(() => {
     let hash = 0
@@ -219,7 +393,7 @@ export function WhiteboardView(props: WhiteboardViewProps) {
       setActiveBoard(detail.whiteboard)
       setCards(detail.cards)
       setSnapshots(detail.snapshots)
-      setSelectedId(null)
+      setSelectedIds([])
       initYjsDoc(detail.whiteboard.id, detail.stateBase64)
     },
     [props.api, initYjsDoc]
@@ -342,7 +516,6 @@ export function WhiteboardView(props: WhiteboardViewProps) {
     }
   }, [activeBoard?.id, props.workspaceId, props.token, props.api])
 
-  // Subscribe to node:<id> topics only for visible Smart Cards, batched & deduplicated
   const cardByElementId = useMemo(() => new Map(cards.map((c) => [c.elementId, c])), [cards])
 
   useEffect(() => {
@@ -367,7 +540,26 @@ export function WhiteboardView(props: WhiteboardViewProps) {
   }, [syncElementsFromDoc])
 
   const createElementAt = useCallback(
-    (kind: WhiteboardElementKind, worldX: number, worldY: number, opts?: { text?: string; cardId?: string; refNodeId?: string | null; cardLabel?: SmartCardLabel; id?: string }) => {
+    (
+      kind: WhiteboardElementKind,
+      worldX: number,
+      worldY: number,
+      opts?: {
+        text?: string
+        cardId?: string
+        refNodeId?: string | null
+        cardLabel?: SmartCardLabel
+        id?: string
+        w?: number
+        h?: number
+        endX?: number
+        endY?: number
+        fromElementId?: string | null
+        toElementId?: string | null
+        points?: WhiteboardPoint[]
+        strokeWidth?: number
+      }
+    ) => {
       const id = opts?.id ?? `el_${crypto.randomUUID().slice(0, 8)}`
       const defaults: Record<WhiteboardElementKind, { w: number; h: number; text: string; fill: string; stroke: string }> = {
         sticky: { w: 180, h: 120, text: 'Sticky note', fill: '#fef08a', stroke: '#ca8a04' },
@@ -376,6 +568,7 @@ export function WhiteboardView(props: WhiteboardViewProps) {
         ellipse: { w: 150, h: 90, text: 'Node', fill: '#dcfce7', stroke: '#16a34a' },
         diamond: { w: 150, h: 100, text: 'Decision', fill: '#fae8ff', stroke: '#a21caf' },
         connector: { w: 140, h: 0, text: '', fill: 'transparent', stroke: '#475569' },
+        freehand: { w: 40, h: 40, text: '', fill: 'transparent', stroke: '#0f172a' },
         frame: { w: 380, h: 260, text: 'Group Frame', fill: '#f1f5f9', stroke: '#64748b' },
         smart_card: { w: 240, h: 112, text: opts?.text ?? 'Smart Card', fill: '#eef2ff', stroke: '#4f46e5' }
       }
@@ -385,15 +578,21 @@ export function WhiteboardView(props: WhiteboardViewProps) {
         kind,
         x: Math.round(worldX),
         y: Math.round(worldY),
-        w: d.w,
-        h: d.h,
+        w: Math.round(opts?.w ?? d.w),
+        h: Math.round(opts?.h ?? d.h),
         text: opts?.text ?? d.text,
         fill: d.fill,
         stroke: d.stroke
       }
       if (kind === 'connector') {
-        element.endX = Math.round(worldX + 140)
-        element.endY = Math.round(worldY + 40)
+        element.endX = Math.round(opts?.endX ?? worldX + 140)
+        element.endY = Math.round(opts?.endY ?? worldY + 40)
+        if (opts?.fromElementId !== undefined) element.fromElementId = opts.fromElementId
+        if (opts?.toElementId !== undefined) element.toElementId = opts.toElementId
+      }
+      if (kind === 'freehand') {
+        element.points = opts?.points ?? [{ x: 0, y: 0 }, { x: 20, y: 12 }]
+        element.strokeWidth = opts?.strokeWidth ?? 2.5
       }
       if (opts?.cardId) element.cardId = opts.cardId
       if (opts?.refNodeId !== undefined) element.refNodeId = opts.refNodeId
@@ -403,11 +602,141 @@ export function WhiteboardView(props: WhiteboardViewProps) {
         elementsMap.set(id, element)
         orderArray.push([id])
       })
-      setSelectedId(id)
+      setSelectedIds([id])
       return id
     },
     [mutateDoc]
   )
+
+  const handleDeleteSelected = useCallback(async () => {
+    if (selectedIds.length === 0 || !activeBoard) return
+    const toDelete = elements.filter((el) => selectedSet.has(el.id))
+    for (const el of toDelete) {
+      if (el.kind === 'smart_card') {
+        const card = cardByElementId.get(el.id)
+        if (card) {
+          try {
+            await props.api.deleteWhiteboardCard(activeBoard.id, card.id)
+            setCards((prev) => prev.filter((c) => c.id !== card.id))
+          } catch (err) {
+            setError(formatErrorSentence(err))
+            return
+          }
+        }
+      }
+    }
+    const idSet = new Set(selectedIds)
+    mutateDoc((elementsMap, orderArray) => {
+      for (const id of idSet) elementsMap.delete(id)
+      const arr = orderArray.toArray()
+      for (let i = arr.length - 1; i >= 0; i -= 1) {
+        if (idSet.has(arr[i]!)) orderArray.delete(i, 1)
+      }
+      // Clear stale snap references pointing at deleted shapes
+      for (const [cid, raw] of elementsMap.entries()) {
+        if (!raw || raw.kind !== 'connector') continue
+        const fromId = typeof raw.fromElementId === 'string' ? raw.fromElementId : null
+        const toId = typeof raw.toElementId === 'string' ? raw.toElementId : null
+        if ((fromId && idSet.has(fromId)) || (toId && idSet.has(toId))) {
+          elementsMap.set(cid, {
+            ...raw,
+            fromElementId: fromId && idSet.has(fromId) ? null : fromId,
+            toElementId: toId && idSet.has(toId) ? null : toId
+          })
+        }
+      }
+    })
+    setSelectedIds([])
+  }, [selectedIds, selectedSet, activeBoard, elements, cardByElementId, props.api, mutateDoc])
+
+  const handleDuplicateSelected = useCallback(() => {
+    if (selectedIds.length === 0) return
+    const clones: string[] = []
+    mutateDoc((elementsMap, orderArray) => {
+      for (const id of selectedIds) {
+        const orig = elementsMap.get(id)
+        if (!orig || orig.kind === 'smart_card') continue
+        const cloneId = `el_${crypto.randomUUID().slice(0, 8)}`
+        const clone: Record<string, unknown> = {
+          ...orig,
+          id: cloneId,
+          x: Number(orig.x ?? 0) + 24,
+          y: Number(orig.y ?? 0) + 24
+        }
+        if (typeof orig.endX === 'number') clone.endX = orig.endX + 24
+        if (typeof orig.endY === 'number') clone.endY = orig.endY + 24
+        elementsMap.set(cloneId, clone)
+        orderArray.push([cloneId])
+        clones.push(cloneId)
+      }
+    })
+    if (clones.length > 0) setSelectedIds(clones)
+  }, [selectedIds, mutateDoc])
+
+  useEffect(() => {
+    const onKeyDown = (ev: KeyboardEvent) => {
+      const target = ev.target as HTMLElement | null
+      if (
+        target &&
+        (target.tagName === 'INPUT' ||
+          target.tagName === 'TEXTAREA' ||
+          target.tagName === 'SELECT' ||
+          target.isContentEditable)
+      ) {
+        return
+      }
+      if ((ev.key === 'Delete' || ev.key === 'Backspace') && selectedIds.length > 0) {
+        ev.preventDefault()
+        void handleDeleteSelected()
+      } else if ((ev.ctrlKey || ev.metaKey) && ev.key.toLowerCase() === 'd' && selectedIds.length > 0) {
+        ev.preventDefault()
+        handleDuplicateSelected()
+      } else if (ev.key === 'Escape') {
+        setSelectedIds([])
+        setTool('select')
+        setSnapPreview(null)
+        setMarqueeRect(null)
+      }
+    }
+    window.addEventListener('keydown', onKeyDown)
+    return () => window.removeEventListener('keydown', onKeyDown)
+  }, [selectedIds.length, handleDeleteSelected, handleDuplicateSelected])
+
+  const worldBounds = useMemo(() => {
+    if (elements.length === 0) return { minX: 0, minY: 0, width: 900, height: 560 }
+    let minX = Number.POSITIVE_INFINITY
+    let minY = Number.POSITIVE_INFINITY
+    let maxX = Number.NEGATIVE_INFINITY
+    let maxY = Number.NEGATIVE_INFINITY
+    for (const el of elements) {
+      const bb = getElementBBox(el)
+      minX = Math.min(minX, bb.minX)
+      minY = Math.min(minY, bb.minY)
+      maxX = Math.max(maxX, bb.maxX)
+      maxY = Math.max(maxY, bb.maxY)
+    }
+    const pad = 60
+    return {
+      minX: minX - pad,
+      minY: minY - pad,
+      width: Math.max(400, maxX - minX + pad * 2),
+      height: Math.max(260, maxY - minY + pad * 2)
+    }
+  }, [elements])
+
+  const fitToScreen = useCallback(() => {
+    const rect = canvasRef.current?.getBoundingClientRect()
+    const vw = rect && rect.width > 50 ? rect.width : 900
+    const vh = rect && rect.height > 50 ? rect.height : 560
+    const nextZoom = Math.min(2, Math.max(0.25, Number(Math.min(vw / worldBounds.width, vh / worldBounds.height).toFixed(2))))
+    const cx = worldBounds.minX + worldBounds.width / 2
+    const cy = worldBounds.minY + worldBounds.height / 2
+    setZoom(nextZoom)
+    setPan({
+      x: Math.round(vw / 2 - cx * nextZoom),
+      y: Math.round(vh / 2 - cy * nextZoom)
+    })
+  }, [worldBounds])
 
   const handleCanvasPointerDown = (e: PointerEvent<HTMLDivElement>) => {
     const rect = e.currentTarget.getBoundingClientRect()
@@ -420,19 +749,80 @@ export function WhiteboardView(props: WhiteboardViewProps) {
       return
     }
 
+    if (tool === 'freehand') {
+      const startPt = { x: Math.round(worldX), y: Math.round(worldY) }
+      setFreehandDraft([startPt])
+      dragRef.current = {
+        kind: 'freehand',
+        startClientX: e.clientX,
+        startClientY: e.clientY,
+        startWorldX: worldX,
+        startWorldY: worldY,
+        points: [startPt]
+      }
+      return
+    }
+
+    if (tool === 'connector') {
+      const snappedStart = findSnapAnchor({ x: worldX, y: worldY }, elements)
+      const x1 = snappedStart ? snappedStart.x : Math.round(worldX)
+      const y1 = snappedStart ? snappedStart.y : Math.round(worldY)
+      const draft = {
+        x1,
+        y1,
+        x2: x1 + 140,
+        y2: y1 + 40,
+        fromElementId: snappedStart?.elementId ?? null,
+        toElementId: null as string | null
+      }
+      setConnectorDraft(draft)
+      setSnapPreview(snappedStart)
+      dragRef.current = {
+        kind: 'connector_create',
+        startClientX: e.clientX,
+        startClientY: e.clientY,
+        startWorldX: x1,
+        startWorldY: y1,
+        curWorldX: x1 + 140,
+        curWorldY: y1 + 40,
+        fromElementId: snappedStart?.elementId ?? null,
+        toElementId: null,
+        moved: false
+      }
+      return
+    }
+
+    if (tool === 'pan' || e.button === 1 || e.altKey) {
+      dragRef.current = {
+        kind: 'pan',
+        startClientX: e.clientX,
+        startClientY: e.clientY,
+        startWorldX: worldX,
+        startWorldY: worldY,
+        origPanX: pan.x,
+        origPanY: pan.y
+      }
+      return
+    }
+
     if (tool !== 'select') {
       createElementAt(tool, worldX, worldY)
       setTool('select')
       return
     }
 
-    setSelectedId(null)
+    // Marquee selection on empty canvas in Select mode
+    if (!e.shiftKey) setSelectedIds([])
+    setMarqueeRect({ startX: worldX, startY: worldY, curX: worldX, curY: worldY })
     dragRef.current = {
-      kind: 'pan',
+      kind: 'marquee',
       startClientX: e.clientX,
       startClientY: e.clientY,
-      origX: pan.x,
-      origY: pan.y
+      startWorldX: worldX,
+      startWorldY: worldY,
+      curWorldX: worldX,
+      curWorldY: worldY,
+      moved: false
     }
   }
 
@@ -445,40 +835,234 @@ export function WhiteboardView(props: WhiteboardViewProps) {
       name: props.principalName,
       color: myColor,
       cursor: { x: worldX, y: worldY },
-      selection: selectedId ? [selectedId] : []
+      selection: selectedIds
     })
 
     const drag = dragRef.current
     if (!drag) return
     const dx = e.clientX - drag.startClientX
     const dy = e.clientY - drag.startClientY
+    if (Math.hypot(dx, dy) > 4) drag.moved = true
 
     if (drag.kind === 'pan') {
-      setPan({ x: drag.origX + dx, y: drag.origY + dy })
-    } else if (drag.kind === 'move' && drag.elementId) {
-      const nextX = Math.round(drag.origX + dx / zoom)
-      const nextY = Math.round(drag.origY + dy / zoom)
+      setPan({ x: (drag.origPanX ?? 0) + dx, y: (drag.origPanY ?? 0) + dy })
+      return
+    }
+
+    if (drag.kind === 'marquee') {
+      drag.curWorldX = worldX
+      drag.curWorldY = worldY
+      setMarqueeRect({ startX: drag.startWorldX, startY: drag.startWorldY, curX: worldX, curY: worldY })
+      return
+    }
+
+    if (drag.kind === 'freehand' && drag.points) {
+      const last = drag.points[drag.points.length - 1]
+      if (!last || Math.hypot(worldX - last.x, worldY - last.y) >= 3) {
+        drag.points.push({ x: worldX, y: worldY })
+        setFreehandDraft([...drag.points])
+      }
+      return
+    }
+
+    if (drag.kind === 'connector_create') {
+      const snappedEnd = findSnapAnchor({ x: worldX, y: worldY }, elements)
+      const x2 = snappedEnd ? snappedEnd.x : worldX
+      const y2 = snappedEnd ? snappedEnd.y : worldY
+      drag.curWorldX = x2
+      drag.curWorldY = y2
+      drag.toElementId = snappedEnd?.elementId ?? null
+      setSnapPreview(snappedEnd)
+      setConnectorDraft({
+        x1: drag.startWorldX,
+        y1: drag.startWorldY,
+        x2,
+        y2,
+        fromElementId: drag.fromElementId ?? null,
+        toElementId: drag.toElementId
+      })
+      return
+    }
+
+    if (drag.kind === 'connector_end' && drag.elementId && drag.endpoint) {
+      const exclude = new Set([drag.elementId])
+      const snapped = findSnapAnchor({ x: worldX, y: worldY }, elements, exclude)
+      const nextX = snapped ? snapped.x : worldX
+      const nextY = snapped ? snapped.y : worldY
+      setSnapPreview(snapped)
       mutateDoc((elementsMap) => {
         const current = elementsMap.get(drag.elementId!)
         if (!current) return
-        const deltaX = nextX - Number(current.x ?? 0)
-        const deltaY = nextY - Number(current.y ?? 0)
-        const updated: Record<string, unknown> = { ...current, x: nextX, y: nextY }
-        if (current.kind === 'connector' && typeof current.endX === 'number' && typeof current.endY === 'number') {
-          updated.endX = current.endX + deltaX
-          updated.endY = current.endY + deltaY
+        if (drag.endpoint === 'start') {
+          elementsMap.set(drag.elementId!, {
+            ...current,
+            x: nextX,
+            y: nextY,
+            fromElementId: snapped?.elementId ?? null
+          })
+        } else {
+          elementsMap.set(drag.elementId!, {
+            ...current,
+            endX: nextX,
+            endY: nextY,
+            toElementId: snapped?.elementId ?? null
+          })
         }
-        elementsMap.set(drag.elementId!, updated)
+      })
+      return
+    }
+
+    if (drag.kind === 'move' && drag.origins) {
+      const worldDx = Math.round(dx / zoom)
+      const worldDy = Math.round(dy / zoom)
+      if (drag.moved && drag.elementId) {
+        suppressClickIdRef.current = drag.elementId
+      }
+      const movedEntries = Object.entries(drag.origins)
+      const movedSet = new Set(Object.keys(drag.origins))
+      mutateDoc((elementsMap) => {
+        const changedShapes = new Set<string>()
+        for (const [id, orig] of movedEntries) {
+          const current = elementsMap.get(id)
+          if (!current) continue
+          const updated: Record<string, unknown> = {
+            ...current,
+            x: orig.x + worldDx,
+            y: orig.y + worldDy
+          }
+          if (current.kind === 'connector' && typeof orig.endX === 'number' && typeof orig.endY === 'number') {
+            updated.endX = orig.endX + worldDx
+            updated.endY = orig.endY + worldDy
+            const prevFrom = typeof current.fromElementId === 'string' ? current.fromElementId : null
+            const prevTo = typeof current.toElementId === 'string' ? current.toElementId : null
+            updated.fromElementId = prevFrom && movedSet.has(prevFrom) ? prevFrom : null
+            updated.toElementId = prevTo && movedSet.has(prevTo) ? prevTo : null
+          } else {
+            changedShapes.add(id)
+          }
+          elementsMap.set(id, updated)
+        }
+        recomputeAttachedConnectors(elementsMap, changedShapes, movedSet)
+      })
+      return
+    }
+
+    if (drag.kind === 'resize' && drag.elementId && drag.resizeDir) {
+      const worldDx = Math.round(dx / zoom)
+      const worldDy = Math.round(dy / zoom)
+      const origX = drag.origX ?? 0
+      const origY = drag.origY ?? 0
+      const origW = drag.origW ?? 160
+      const origH = drag.origH ?? 80
+      let nextX = origX
+      let nextY = origY
+      let nextW = origW
+      let nextH = origH
+      const minW = 40
+      const minH = 32
+      const dir = drag.resizeDir
+
+      if (dir.includes('e')) nextW = Math.max(minW, origW + worldDx)
+      if (dir.includes('s')) nextH = Math.max(minH, origH + worldDy)
+      if (dir.includes('w')) {
+        const maxShift = origW - minW
+        const shift = Math.min(worldDx, maxShift)
+        nextX = origX + shift
+        nextW = origW - shift
+      }
+      if (dir.includes('n')) {
+        const maxShift = origH - minH
+        const shift = Math.min(worldDy, maxShift)
+        nextY = origY + shift
+        nextH = origH - shift
+      }
+
+      mutateDoc((elementsMap) => {
+        const current = elementsMap.get(drag.elementId!)
+        if (!current) return
+        elementsMap.set(drag.elementId!, { ...current, x: nextX, y: nextY, w: nextW, h: nextH })
+        recomputeAttachedConnectors(elementsMap, new Set([drag.elementId!]))
       })
     }
   }
 
   const handleCanvasPointerUp = () => {
+    const drag = dragRef.current
     dragRef.current = null
+    setSnapPreview(null)
+
+    if (!drag) return
+
+    if (drag.kind === 'marquee') {
+      const curX = drag.curWorldX ?? marqueeRect?.curX ?? drag.startWorldX
+      const curY = drag.curWorldY ?? marqueeRect?.curY ?? drag.startWorldY
+      setMarqueeRect(null)
+      if (drag.moved) {
+        const minX = Math.min(drag.startWorldX, curX)
+        const maxX = Math.max(drag.startWorldX, curX)
+        const minY = Math.min(drag.startWorldY, curY)
+        const maxY = Math.max(drag.startWorldY, curY)
+        const hits = elements
+          .filter((el) => {
+            const bb = getElementBBox(el)
+            return !(bb.maxX < minX || bb.minX > maxX || bb.maxY < minY || bb.minY > maxY)
+          })
+          .map((el) => el.id)
+        setSelectedIds(hits)
+      }
+      return
+    }
+
+    if (drag.kind === 'freehand' && drag.points) {
+      const rawPts = drag.points
+      setFreehandDraft(null)
+      let minX = Number.POSITIVE_INFINITY
+      let minY = Number.POSITIVE_INFINITY
+      let maxX = Number.NEGATIVE_INFINITY
+      let maxY = Number.NEGATIVE_INFINITY
+      for (const pt of rawPts) {
+        minX = Math.min(minX, pt.x)
+        minY = Math.min(minY, pt.y)
+        maxX = Math.max(maxX, pt.x)
+        maxY = Math.max(maxY, pt.y)
+      }
+      const relPts =
+        rawPts.length > 1
+          ? rawPts.map((pt) => ({ x: Math.round(pt.x - minX), y: Math.round(pt.y - minY) }))
+          : [{ x: 0, y: 0 }, { x: 16, y: 12 }]
+      createElementAt('freehand', minX, minY, {
+        w: Math.max(16, maxX - minX),
+        h: Math.max(12, maxY - minY),
+        points: relPts,
+        strokeWidth: 2.5
+      })
+      setTool('select')
+      return
+    }
+
+    if (drag.kind === 'connector_create') {
+      const draft = connectorDraft
+      setConnectorDraft(null)
+      const x1 = draft?.x1 ?? drag.startWorldX
+      const y1 = draft?.y1 ?? drag.startWorldY
+      const curX = drag.curWorldX ?? draft?.x2 ?? x1 + 140
+      const curY = drag.curWorldY ?? draft?.y2 ?? y1 + 40
+      const x2 = drag.moved ? curX : x1 + 140
+      const y2 = drag.moved ? curY : y1 + 40
+      createElementAt('connector', x1, y1, {
+        w: Math.max(20, Math.abs(x2 - x1)),
+        h: Math.max(20, Math.abs(y2 - y1)),
+        endX: x2,
+        endY: y2,
+        fromElementId: draft?.fromElementId ?? drag.fromElementId ?? null,
+        toElementId: drag.moved ? drag.toElementId ?? null : null
+      })
+      setTool('select')
+    }
   }
 
   const selectedElement = useMemo(
-    () => elements.find((el) => el.id === selectedId) ?? null,
+    () => (selectedId ? elements.find((el) => el.id === selectedId) ?? null : null),
     [elements, selectedId]
   )
 
@@ -540,30 +1124,6 @@ export function WhiteboardView(props: WhiteboardViewProps) {
     } finally {
       setBusy(false)
     }
-  }
-
-  const handleDeleteSelected = async () => {
-    if (!selectedElement || !activeBoard) return
-    const id = selectedElement.id
-    if (selectedElement.kind === 'smart_card') {
-      const card = cardByElementId.get(id)
-      if (card) {
-        try {
-          await props.api.deleteWhiteboardCard(activeBoard.id, card.id)
-          setCards((prev) => prev.filter((c) => c.id !== card.id))
-        } catch (err) {
-          setError(formatErrorSentence(err))
-          return
-        }
-      }
-    }
-    mutateDoc((elementsMap, orderArray) => {
-      elementsMap.delete(id)
-      const arr = orderArray.toArray()
-      const idx = arr.indexOf(id)
-      if (idx >= 0) orderArray.delete(idx, 1)
-    })
-    setSelectedId(null)
   }
 
   const handleSaveSnapshot = async () => {
@@ -640,6 +1200,39 @@ export function WhiteboardView(props: WhiteboardViewProps) {
     props.onOpenDrawer(targetNode, targetNode.type === 'file' ? 'provenance' : 'chat')
   }
 
+  const beginMoveDrag = (ev: PointerEvent<HTMLElement | SVGElement>, el: WhiteboardElement) => {
+    ev.stopPropagation()
+    let nextSelected: string[]
+    if (ev.shiftKey) {
+      nextSelected = selectedSet.has(el.id) ? selectedIds.filter((id) => id !== el.id) : [...selectedIds, el.id]
+      setSelectedIds(nextSelected)
+    } else if (selectedSet.has(el.id) && selectedIds.length > 1) {
+      nextSelected = selectedIds
+    } else {
+      nextSelected = [el.id]
+      setSelectedIds(nextSelected)
+    }
+
+    const origins: Record<string, { x: number; y: number; endX?: number; endY?: number }> = {}
+    for (const id of nextSelected) {
+      const found = elements.find((item) => item.id === id)
+      if (found) {
+        origins[id] = { x: found.x, y: found.y, endX: found.endX, endY: found.endY }
+      }
+    }
+
+    dragRef.current = {
+      kind: 'move',
+      startClientX: ev.clientX,
+      startClientY: ev.clientY,
+      startWorldX: el.x,
+      startWorldY: el.y,
+      origins,
+      elementId: el.id,
+      moved: false
+    }
+  }
+
   if (loading && !activeBoard) {
     return (
       <div className="p-6 text-sm" style={{ color: 'var(--text-secondary)' }}>
@@ -648,6 +1241,20 @@ export function WhiteboardView(props: WhiteboardViewProps) {
     )
   }
 
+  // Minimap viewport transform
+  const minimapW = 160
+  const minimapH = 98
+  const mmScale = Math.min(minimapW / worldBounds.width, minimapH / worldBounds.height)
+  const mmOffsetX = (minimapW - worldBounds.width * mmScale) / 2
+  const mmOffsetY = (minimapH - worldBounds.height * mmScale) / 2
+  const vpRect = canvasRef.current?.getBoundingClientRect()
+  const vpW = vpRect && vpRect.width > 50 ? vpRect.width : 900
+  const vpH = vpRect && vpRect.height > 50 ? vpRect.height : 560
+  const vpWorldX = -pan.x / zoom
+  const vpWorldY = -pan.y / zoom
+  const vpWorldW = vpW / zoom
+  const vpWorldH = vpH / zoom
+
   return (
     <div className="h-full flex flex-col min-h-0 overflow-hidden" data-testid="whiteboard-view">
       {/* Toolbar */}
@@ -655,7 +1262,7 @@ export function WhiteboardView(props: WhiteboardViewProps) {
         className="px-3 py-2 border-b flex flex-wrap items-center justify-between gap-2 shrink-0"
         style={{ backgroundColor: 'var(--surface-1)', borderColor: 'var(--border)' }}
       >
-        <div className="flex flex-wrap items-center gap-2">
+        <div className="flex flex-wrap items-center gap-1.5">
           <select
             aria-label="Select whiteboard"
             value={activeBoard?.id ?? ''}
@@ -681,17 +1288,19 @@ export function WhiteboardView(props: WhiteboardViewProps) {
             + New board
           </button>
 
-          <div className="h-4 w-px mx-1" style={{ backgroundColor: 'var(--border)' }} />
+          <div className="h-4 w-px mx-0.5" style={{ backgroundColor: 'var(--border)' }} />
 
           {(
             [
               ['select', 'Select'],
+              ['pan', 'Pan'],
               ['sticky', 'Sticky'],
               ['text', 'Text'],
               ['rect', 'Rect'],
               ['ellipse', 'Ellipse'],
               ['diamond', 'Diamond'],
               ['connector', 'Connector'],
+              ['freehand', 'Pen'],
               ['frame', 'Frame'],
               ['smart_card', 'Smart Card']
             ] as [ToolMode, string][]
@@ -740,7 +1349,7 @@ export function WhiteboardView(props: WhiteboardViewProps) {
             Redo
           </button>
 
-          <div className="h-4 w-px mx-1" style={{ backgroundColor: 'var(--border)' }} />
+          <div className="h-4 w-px mx-0.5" style={{ backgroundColor: 'var(--border)' }} />
 
           <button
             type="button"
@@ -771,8 +1380,17 @@ export function WhiteboardView(props: WhiteboardViewProps) {
           >
             +
           </button>
+          <button
+            type="button"
+            aria-label="Fit to screen"
+            onClick={fitToScreen}
+            className="px-2 py-1 rounded-[6px] border text-xs cursor-pointer"
+            style={{ borderColor: 'var(--border)' }}
+          >
+            Fit
+          </button>
 
-          <div className="h-4 w-px mx-1" style={{ backgroundColor: 'var(--border)' }} />
+          <div className="h-4 w-px mx-0.5" style={{ backgroundColor: 'var(--border)' }} />
 
           <button
             type="button"
@@ -851,37 +1469,59 @@ export function WhiteboardView(props: WhiteboardViewProps) {
         </div>
       )}
 
-      {selectedElement && (
+      {selectedIds.length > 0 && (
         <div
           className="px-3 py-1.5 border-b flex flex-wrap items-center gap-2 text-xs"
           style={{ backgroundColor: 'var(--surface-2)', borderColor: 'var(--border)' }}
         >
-          <span className="font-mono uppercase" style={{ color: 'var(--text-secondary)' }}>
-            {selectedElement.kind}
-          </span>
-          {selectedElement.kind !== 'smart_card' && selectedElement.kind !== 'connector' && (
-            <input
-              type="text"
-              aria-label="Selected element text"
-              value={selectedElement.text ?? ''}
-              onChange={(e) => {
-                const value = e.target.value
-                mutateDoc((elementsMap) => {
-                  const cur = elementsMap.get(selectedElement.id)
-                  if (cur) elementsMap.set(selectedElement.id, { ...cur, text: value })
-                })
-              }}
-              className="rounded-[6px] border px-2 py-0.5 text-xs"
-              style={{ backgroundColor: 'var(--surface-1)', borderColor: 'var(--border)', color: 'var(--text-primary)' }}
-            />
+          {selectedElement ? (
+            <>
+              <span className="font-mono uppercase" style={{ color: 'var(--text-secondary)' }}>
+                {selectedElement.kind} ({Math.round(selectedElement.w)}×{Math.round(selectedElement.h)})
+              </span>
+              {selectedElement.kind !== 'smart_card' &&
+                selectedElement.kind !== 'connector' &&
+                selectedElement.kind !== 'freehand' && (
+                  <input
+                    type="text"
+                    aria-label="Selected element text"
+                    value={selectedElement.text ?? ''}
+                    onChange={(e) => {
+                      const value = e.target.value
+                      mutateDoc((elementsMap) => {
+                        const cur = elementsMap.get(selectedElement.id)
+                        if (cur) elementsMap.set(selectedElement.id, { ...cur, text: value })
+                      })
+                    }}
+                    className="rounded-[6px] border px-2 py-0.5 text-xs"
+                    style={{
+                      backgroundColor: 'var(--surface-1)',
+                      borderColor: 'var(--border)',
+                      color: 'var(--text-primary)'
+                    }}
+                  />
+                )}
+            </>
+          ) : (
+            <span className="font-mono" style={{ color: 'var(--text-secondary)' }}>
+              {selectedIds.length} selected
+            </span>
           )}
+          <button
+            type="button"
+            onClick={handleDuplicateSelected}
+            className="px-2 py-0.5 rounded-[6px] border text-xs cursor-pointer"
+            style={{ borderColor: 'var(--border)', color: 'var(--text-primary)' }}
+          >
+            Duplicate
+          </button>
           <button
             type="button"
             onClick={() => void handleDeleteSelected()}
             className="px-2 py-0.5 rounded-[6px] border text-xs cursor-pointer"
             style={{ borderColor: 'var(--danger)', color: 'var(--danger)' }}
           >
-            Delete element
+            {selectedIds.length > 1 ? `Delete (${selectedIds.length})` : 'Delete element'}
           </button>
         </div>
       )}
@@ -889,6 +1529,7 @@ export function WhiteboardView(props: WhiteboardViewProps) {
       {/* Canvas + Optional History Panel */}
       <div className="flex-1 flex min-h-0 overflow-hidden relative">
         <div
+          ref={canvasRef}
           role="region"
           aria-label="Infinite whiteboard canvas"
           data-testid="whiteboard-canvas"
@@ -904,7 +1545,9 @@ export function WhiteboardView(props: WhiteboardViewProps) {
               setPan((p) => ({ x: p.x - e.deltaX * 0.5, y: p.y - e.deltaY * 0.5 }))
             }
           }}
-          className="flex-1 relative overflow-hidden select-none cursor-crosshair"
+          className={`flex-1 relative overflow-hidden select-none ${
+            tool === 'pan' ? 'cursor-grab' : tool === 'select' ? 'cursor-default' : 'cursor-crosshair'
+          }`}
           style={{
             backgroundColor: 'var(--bg)',
             backgroundImage: 'radial-gradient(var(--border) 1px, transparent 1px)',
@@ -918,6 +1561,7 @@ export function WhiteboardView(props: WhiteboardViewProps) {
             style={{ backgroundColor: 'var(--surface-1)', borderColor: 'var(--border)', color: 'var(--text-secondary)' }}
           >
             {streamConnected ? 'CRDT Live' : 'Local CRDT'} · {elements.length} elements
+            {selectedIds.length > 1 ? ` · ${selectedIds.length} selected` : ''}
             {elements.length > 2000 ? ' (consider splitting into frames or a second board)' : ''}
           </div>
 
@@ -926,7 +1570,7 @@ export function WhiteboardView(props: WhiteboardViewProps) {
             className="absolute inset-0 origin-top-left"
             style={{ transform: `translate(${pan.x}px, ${pan.y}px) scale(${zoom})` }}
           >
-            {/* SVG Layer for shapes and connectors */}
+            {/* SVG Layer for connectors, freehand strokes, connector handles, snap rings, marquee */}
             <svg className="overflow-visible absolute top-0 left-0 w-1 h-1 pointer-events-none">
               <defs>
                 <marker
@@ -941,44 +1585,181 @@ export function WhiteboardView(props: WhiteboardViewProps) {
                   <path d="M 0 1 L 10 5 L 0 9 z" fill="#64748b" />
                 </marker>
               </defs>
+
               {elements
                 .filter((el) => el.kind === 'connector')
-                .map((el) => (
-                  <line
-                    key={el.id}
-                    x1={el.x}
-                    y1={el.y}
-                    x2={el.endX ?? el.x + el.w}
-                    y2={el.endY ?? el.y + el.h}
-                    stroke={selectedId === el.id ? '#6366f1' : el.stroke ?? '#64748b'}
-                    strokeWidth={2.5}
-                    markerEnd="url(#canvas-arrow)"
-                    className="pointer-events-auto cursor-pointer"
-                    onPointerDown={(ev) => {
-                      ev.stopPropagation()
-                      setSelectedId(el.id)
-                    }}
-                  />
-                ))}
+                .map((el) => {
+                  const isSel = selectedSet.has(el.id)
+                  const x2 = el.endX ?? el.x + el.w
+                  const y2 = el.endY ?? el.y + el.h
+                  return (
+                    <g key={el.id}>
+                      <line
+                        x1={el.x}
+                        y1={el.y}
+                        x2={x2}
+                        y2={y2}
+                        stroke={isSel ? '#6366f1' : el.stroke ?? '#64748b'}
+                        strokeWidth={isSel ? 3 : 2.5}
+                        markerEnd="url(#canvas-arrow)"
+                        className="pointer-events-auto cursor-pointer"
+                        onPointerDown={(ev) => beginMoveDrag(ev, el)}
+                      />
+                      {selectedId === el.id && (
+                        <>
+                          <circle
+                            data-testid="connector-handle-start"
+                            cx={el.x}
+                            cy={el.y}
+                            r={5}
+                            fill="#ffffff"
+                            stroke="#6366f1"
+                            strokeWidth={2}
+                            className="pointer-events-auto cursor-grab"
+                            onPointerDown={(ev) => {
+                              ev.stopPropagation()
+                              dragRef.current = {
+                                kind: 'connector_end',
+                                elementId: el.id,
+                                endpoint: 'start',
+                                startClientX: ev.clientX,
+                                startClientY: ev.clientY,
+                                startWorldX: el.x,
+                                startWorldY: el.y
+                              }
+                            }}
+                          />
+                          <circle
+                            data-testid="connector-handle-end"
+                            cx={x2}
+                            cy={y2}
+                            r={5}
+                            fill="#ffffff"
+                            stroke="#6366f1"
+                            strokeWidth={2}
+                            className="pointer-events-auto cursor-grab"
+                            onPointerDown={(ev) => {
+                              ev.stopPropagation()
+                              dragRef.current = {
+                                kind: 'connector_end',
+                                elementId: el.id,
+                                endpoint: 'end',
+                                startClientX: ev.clientX,
+                                startClientY: ev.clientY,
+                                startWorldX: x2,
+                                startWorldY: y2
+                              }
+                            }}
+                          />
+                        </>
+                      )}
+                    </g>
+                  )
+                })}
+
+              {connectorDraft && (
+                <line
+                  x1={connectorDraft.x1}
+                  y1={connectorDraft.y1}
+                  x2={connectorDraft.x2}
+                  y2={connectorDraft.y2}
+                  stroke="#6366f1"
+                  strokeWidth={2.5}
+                  strokeDasharray="4 3"
+                  markerEnd="url(#canvas-arrow)"
+                />
+              )}
+
+              {elements
+                .filter((el) => el.kind === 'freehand')
+                .map((el) => {
+                  const pts = el.points && el.points.length > 0 ? el.points : [{ x: 0, y: 0 }, { x: el.w, y: el.h }]
+                  const d = pts
+                    .map((pt, idx) => `${idx === 0 ? 'M' : 'L'} ${el.x + pt.x} ${el.y + pt.y}`)
+                    .join(' ')
+                  const isSel = selectedSet.has(el.id)
+                  return (
+                    <path
+                      key={el.id}
+                      data-testid={`freehand-${el.id}`}
+                      d={d}
+                      fill="none"
+                      stroke={isSel ? '#6366f1' : el.stroke ?? '#0f172a'}
+                      strokeWidth={(el.strokeWidth ?? 2.5) + (isSel ? 1 : 0)}
+                      strokeLinecap="round"
+                      strokeLinejoin="round"
+                      className="pointer-events-auto cursor-pointer"
+                      onPointerDown={(ev) => beginMoveDrag(ev, el)}
+                    />
+                  )
+                })}
+
+              {freehandDraft && freehandDraft.length > 0 && (
+                <path
+                  d={freehandDraft.map((pt, idx) => `${idx === 0 ? 'M' : 'L'} ${pt.x} ${pt.y}`).join(' ')}
+                  fill="none"
+                  stroke="#6366f1"
+                  strokeWidth={2.5}
+                  strokeLinecap="round"
+                  strokeLinejoin="round"
+                />
+              )}
+
+              {snapPreview && (
+                <circle
+                  data-testid="snap-indicator"
+                  cx={snapPreview.x}
+                  cy={snapPreview.y}
+                  r={7}
+                  fill="rgba(99, 102, 241, 0.25)"
+                  stroke="#6366f1"
+                  strokeWidth={2}
+                />
+              )}
             </svg>
 
-            {/* Interactive HTML/SVG elements */}
+            {/* Interactive HTML Elements */}
             {elements
-              .filter((el) => el.kind !== 'connector')
+              .filter((el) => el.kind !== 'connector' && el.kind !== 'freehand')
               .map((el) => {
-                const isSelected = selectedId === el.id
-                const onElementPointerDown = (ev: PointerEvent<HTMLElement>) => {
-                  ev.stopPropagation()
-                  setSelectedId(el.id)
-                  dragRef.current = {
-                    kind: 'move',
-                    startClientX: ev.clientX,
-                    startClientY: ev.clientY,
-                    origX: el.x,
-                    origY: el.y,
-                    elementId: el.id
-                  }
-                }
+                const isSelected = selectedSet.has(el.id)
+                const isSingleSelected = selectedId === el.id
+                const onElementPointerDown = (ev: PointerEvent<HTMLElement>) => beginMoveDrag(ev, el)
+
+                const resizeOverlay = isSingleSelected ? (
+                  <>
+                    {RESIZE_HANDLES.map((hDef) => (
+                      <div
+                        key={hDef.dir}
+                        data-testid={`resize-handle-${hDef.dir}`}
+                        onPointerDown={(ev) => {
+                          ev.stopPropagation()
+                          dragRef.current = {
+                            kind: 'resize',
+                            elementId: el.id,
+                            resizeDir: hDef.dir,
+                            startClientX: ev.clientX,
+                            startClientY: ev.clientY,
+                            startWorldX: el.x,
+                            startWorldY: el.y,
+                            origX: el.x,
+                            origY: el.y,
+                            origW: el.w,
+                            origH: el.h
+                          }
+                        }}
+                        className="absolute w-2.5 h-2.5 rounded-[2px] border z-20"
+                        style={{
+                          left: el.w * hDef.fx - 5,
+                          top: el.h * hDef.fy - 5,
+                          backgroundColor: '#ffffff',
+                          borderColor: '#6366f1',
+                          cursor: hDef.cursor
+                        }}
+                      />
+                    ))}
+                  </>
+                ) : null
 
                 if (el.kind === 'smart_card') {
                   const card = cardByElementId.get(el.id)
@@ -995,6 +1776,10 @@ export function WhiteboardView(props: WhiteboardViewProps) {
                       onPointerDown={onElementPointerDown}
                       onClick={(ev) => {
                         ev.stopPropagation()
+                        if (suppressClickIdRef.current === el.id) {
+                          suppressClickIdRef.current = null
+                          return
+                        }
                         if (card && card.available && card.node) {
                           openSmartCardNode(card)
                         }
@@ -1029,6 +1814,7 @@ export function WhiteboardView(props: WhiteboardViewProps) {
                           </span>
                         </div>
                       )}
+                      {resizeOverlay}
                     </div>
                   )
                 }
@@ -1051,6 +1837,7 @@ export function WhiteboardView(props: WhiteboardViewProps) {
                       <div className="text-xs font-semibold" style={{ color: 'var(--text-secondary)' }}>
                         {el.text ?? 'Frame'}
                       </div>
+                      {resizeOverlay}
                     </div>
                   )
                 }
@@ -1064,12 +1851,14 @@ export function WhiteboardView(props: WhiteboardViewProps) {
                       style={{
                         left: el.x,
                         top: el.y,
-                        minWidth: el.w,
+                        width: el.w,
+                        minHeight: el.h,
                         outline: isSelected ? '2px solid var(--accent)' : 'none',
                         color: 'var(--text-primary)'
                       }}
                     >
                       {el.text ?? 'Text'}
+                      {resizeOverlay}
                     </div>
                   )
                 }
@@ -1081,6 +1870,7 @@ export function WhiteboardView(props: WhiteboardViewProps) {
                 return (
                   <div
                     key={el.id}
+                    data-testid={`wb-element-${el.id}`}
                     onPointerDown={onElementPointerDown}
                     className="absolute flex items-center justify-center p-2 text-xs font-medium cursor-move shadow-sm"
                     style={{
@@ -1098,9 +1888,26 @@ export function WhiteboardView(props: WhiteboardViewProps) {
                     <span style={{ transform: isDiamond ? 'rotate(-45deg)' : undefined }} className="text-center break-words">
                       {el.text ?? ''}
                     </span>
+                    {resizeOverlay}
                   </div>
                 )
               })}
+
+            {/* Marquee selection rectangle */}
+            {marqueeRect && (
+              <div
+                data-testid="selection-marquee"
+                className="absolute pointer-events-none z-30 border"
+                style={{
+                  left: Math.min(marqueeRect.startX, marqueeRect.curX),
+                  top: Math.min(marqueeRect.startY, marqueeRect.curY),
+                  width: Math.abs(marqueeRect.curX - marqueeRect.startX),
+                  height: Math.abs(marqueeRect.curY - marqueeRect.startY),
+                  borderColor: 'var(--accent)',
+                  backgroundColor: 'rgba(99, 102, 241, 0.14)'
+                }}
+              />
+            )}
 
             {/* Multi-user Awareness Cursors */}
             {Object.values(awareness).map((peer) => {
@@ -1123,6 +1930,62 @@ export function WhiteboardView(props: WhiteboardViewProps) {
                 </div>
               )
             })}
+          </div>
+
+          {/* Interactive Minimap */}
+          <div
+            data-testid="whiteboard-minimap"
+            onPointerDown={(ev) => {
+              ev.stopPropagation()
+              const rect = ev.currentTarget.getBoundingClientRect()
+              const clickX = ev.clientX - rect.left
+              const clickY = ev.clientY - rect.top
+              const wx = (clickX - mmOffsetX) / mmScale + worldBounds.minX
+              const wy = (clickY - mmOffsetY) / mmScale + worldBounds.minY
+              setPan({
+                x: Math.round(vpW / 2 - wx * zoom),
+                y: Math.round(vpH / 2 - wy * zoom)
+              })
+            }}
+            className="absolute bottom-3 right-3 z-20 rounded-[8px] border shadow-md overflow-hidden cursor-pointer"
+            style={{
+              width: minimapW,
+              height: minimapH,
+              backgroundColor: 'var(--surface-1)',
+              borderColor: 'var(--border)',
+              opacity: 0.94
+            }}
+            title="Whiteboard minimap (click to pan)"
+          >
+            <svg width={minimapW} height={minimapH}>
+              {elements.map((el) => {
+                const bb = getElementBBox(el)
+                const mx = mmOffsetX + (bb.minX - worldBounds.minX) * mmScale
+                const my = mmOffsetY + (bb.minY - worldBounds.minY) * mmScale
+                const mw = Math.max(3, (bb.maxX - bb.minX) * mmScale)
+                const mh = Math.max(2, (bb.maxY - bb.minY) * mmScale)
+                return (
+                  <rect
+                    key={el.id}
+                    x={mx}
+                    y={my}
+                    width={mw}
+                    height={mh}
+                    fill={selectedSet.has(el.id) ? 'var(--accent)' : 'var(--border-strong)'}
+                    opacity={0.75}
+                  />
+                )
+              })}
+              <rect
+                x={mmOffsetX + (vpWorldX - worldBounds.minX) * mmScale}
+                y={mmOffsetY + (vpWorldY - worldBounds.minY) * mmScale}
+                width={Math.max(8, vpWorldW * mmScale)}
+                height={Math.max(8, vpWorldH * mmScale)}
+                fill="none"
+                stroke="var(--accent)"
+                strokeWidth={1.2}
+              />
+            </svg>
           </div>
         </div>
 

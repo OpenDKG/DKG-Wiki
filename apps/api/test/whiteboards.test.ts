@@ -1,3 +1,4 @@
+import { inflateSync } from 'node:zlib'
 import { afterEach, describe, expect, it } from 'vitest'
 import type { AddressInfo } from 'node:net'
 import type { Server } from 'node:http'
@@ -506,5 +507,146 @@ describe('Whiteboard API, Yjs WS sync/awareness, RBAC Smart Cards, Snapshots, an
       headers: { authorization: `Bearer ${ctx.tokens.stranger}` }
     })
     expect(strangerDl.status).toBe(403)
+  })
+
+  it('rasterizes text labels, Smart Cards, true ellipses, diamonds, freehand strokes, and arrowheads in PNG exports (#108)', async () => {
+    const ctx = await startWhiteboardApi()
+    activeCtx = ctx
+
+    const wbRes = await req(ctx, 'POST', '/api/v1/whiteboards', ctx.tokens.admin, {
+      workspaceId: ctx.ids.workspaceId,
+      projectId: ctx.ids.projectId,
+      moduleId: ctx.ids.publicModuleId,
+      title: 'Shape Fidelity Board'
+    })
+    const wb = wbRes.json.whiteboard as { id: string }
+
+    const publicTask = await ctx.store.create({
+      type: 'task',
+      workspaceId: ctx.ids.workspaceId,
+      projectId: ctx.ids.projectId,
+      moduleId: ctx.ids.publicModuleId,
+      key: 'task/png-1',
+      title: 'Visible Card',
+      status: 'in_progress',
+      createdBy: ctx.ids.adminId
+    })
+    const secretNode = await ctx.store.create({
+      type: 'page',
+      workspaceId: ctx.ids.workspaceId,
+      projectId: ctx.ids.projectId,
+      moduleId: ctx.ids.secretModuleId,
+      key: 'secret/png-hidden',
+      title: 'Top Secret Node',
+      status: 'published',
+      createdBy: ctx.ids.adminId
+    })
+
+    await req(ctx, 'POST', `/api/v1/whiteboards/${wb.id}/cards`, ctx.tokens.admin, {
+      elementId: 'card-vis',
+      refNodeId: publicTask.id,
+      label: 'task',
+      x: 400,
+      y: 260,
+      w: 220,
+      h: 110
+    })
+    await req(ctx, 'POST', `/api/v1/whiteboards/${wb.id}/cards`, ctx.tokens.admin, {
+      elementId: 'card-sec',
+      refNodeId: secretNode.id,
+      label: 'decision',
+      x: 400,
+      y: 400,
+      w: 220,
+      h: 110
+    })
+
+    const doc = new Y.Doc()
+    doc.transact(() => {
+      doc.getMap('elements').set('ell-1', { id: 'ell-1', kind: 'ellipse', x: 60, y: 80, w: 160, h: 100, text: 'EL' })
+      doc.getMap('elements').set('dia-1', { id: 'dia-1', kind: 'diamond', x: 260, y: 80, w: 140, h: 100, text: 'OK' })
+      doc.getMap('elements').set('conn-1', { id: 'conn-1', kind: 'connector', x: 220, y: 130, w: 40, h: 0, endX: 260, endY: 130, stroke: '#dc2626' })
+      doc.getMap('elements').set('free-1', {
+        id: 'free-1',
+        kind: 'freehand',
+        x: 60,
+        y: 240,
+        w: 120,
+        h: 40,
+        stroke: '#9333ea',
+        points: [
+          { x: 0, y: 20 },
+          { x: 60, y: 0 },
+          { x: 120, y: 35 }
+        ]
+      })
+      doc.getMap('elements').set('card-vis', { id: 'card-vis', kind: 'smart_card', x: 400, y: 260, w: 220, h: 110, refNodeId: publicTask.id, cardLabel: 'task' })
+      doc.getMap('elements').set('card-sec', { id: 'card-sec', kind: 'smart_card', x: 400, y: 400, w: 220, h: 110, refNodeId: secretNode.id, cardLabel: 'decision' })
+      doc.getArray('order').push(['ell-1', 'dia-1', 'conn-1', 'free-1', 'card-vis', 'card-sec'])
+    })
+    await req(ctx, 'POST', `/api/v1/whiteboards/${wb.id}/updates`, ctx.tokens.admin, {
+      updateBase64: Buffer.from(Y.encodeStateAsUpdate(doc)).toString('base64')
+    })
+    doc.destroy()
+
+    // Export as modPublicMember (cannot read secretNode)
+    const pngExp = await req(ctx, 'POST', `/api/v1/whiteboards/${wb.id}/export`, ctx.tokens.modPublicMember, { format: 'png' })
+    expect(pngExp.status).toBe(201)
+    const png = Buffer.from(String(pngExp.json.contentBase64), 'base64')
+
+    // Parse IHDR & IDAT chunks to inspect exact RGBA pixels
+    const pngWidth = png.readUInt32BE(16)
+    const pngHeight = png.readUInt32BE(20)
+    expect(pngWidth).toBeGreaterThanOrEqual(640)
+    expect(pngHeight).toBeGreaterThanOrEqual(420)
+
+    const idatStart = png.indexOf(Buffer.from('IDAT'))
+    expect(idatStart).toBeGreaterThan(8)
+    const idatLen = png.readUInt32BE(idatStart - 4)
+    const rawScanlines = inflateSync(png.subarray(idatStart + 4, idatStart + 4 + idatLen))
+    const stride = pngWidth * 4 + 1
+    const pixelAt = (px: number, py: number): [number, number, number] => {
+      const idx = py * stride + 1 + px * 4
+      return [rawScanlines[idx]!, rawScanlines[idx + 1]!, rawScanlines[idx + 2]!]
+    }
+
+    // Bounds offset puts minX = 60 - 48 = 12, minY = 80 - 56 = 24
+    const ox = 12
+    const oy = 24
+
+    // 1. Header text renders dark ink pixels inside header bar (y in 8..22)
+    let headerDarkPixels = 0
+    for (let x = 10; x < 240; x += 1) {
+      for (let y = 8; y <= 22; y += 1) {
+        const [r, g, b] = pixelAt(x, y)
+        if (r < 60 && g < 60 && b < 80) headerDarkPixels += 1
+      }
+    }
+    expect(headerDarkPixels).toBeGreaterThan(30)
+
+    // 2. Ellipse: bbox corner stays pure white (255,255,255), center-ish inside stays green-tinted (#dcfce7 = 220,252,231)
+    expect(pixelAt(60 - ox + 2, 80 - oy + 2)).toEqual([255, 255, 255])
+    expect(pixelAt(60 - ox + 40, 80 - oy + 20)).toEqual([220, 252, 231])
+
+    // 3. Diamond: bbox corner stays white, interior upper-mid stays diamond fill (#fae8ff = 250,232,255)
+    expect(pixelAt(260 - ox + 3, 80 - oy + 3)).toEqual([255, 255, 255])
+    expect(pixelAt(260 - ox + 70, 80 - oy + 25)).toEqual([250, 232, 255])
+
+    // 4. Connector arrowhead: red pixels (#dc2626 = 220,38,38) appear symmetrically above & below tip shaft
+    expect(pixelAt(260 - ox - 5, 130 - oy - 2)).toEqual([220, 38, 38])
+    expect(pixelAt(260 - ox - 5, 130 - oy + 2)).toEqual([220, 38, 38])
+
+    // 5. Freehand stroke draws purple (#9333ea = 147,51,234) at intermediate segment point (90, 250)
+    expect(pixelAt(60 - ox, 240 - oy + 20)).toEqual([147, 51, 234])
+
+    // 6. Smart Card renders text ink pixels inside title region (y = 260-oy+29 .. 260-oy+43)
+    let cardTextPixels = 0
+    for (let x = 400 - ox + 10; x < 400 - ox + 180; x += 1) {
+      for (let y = 260 - oy + 29; y <= 260 - oy + 43; y += 1) {
+        const [r, g, b] = pixelAt(x, y)
+        if (r < 40 && g < 40 && b < 60) cardTextPixels += 1
+      }
+    }
+    expect(cardTextPixels).toBeGreaterThan(20)
   })
 })

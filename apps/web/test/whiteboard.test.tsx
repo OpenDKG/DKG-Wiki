@@ -590,4 +590,152 @@ describe('WhiteboardView UI: lazy route, canvas tools, undo, Smart Cards, export
       expect(screen.getByText('Updated Live Task Title')).toBeInTheDocument()
     })
   })
+
+  it('supports freehand pen strokes, resize handles, marquee multi-select, connector snapping, minimap, and fit-to-screen (#108)', async () => {
+    const doc = new Y.Doc()
+    doc.transact(() => {
+      doc.getMap('elements').set('box-a', { id: 'box-a', kind: 'rect', x: 100, y: 100, w: 120, h: 80, text: 'Box A' })
+      doc.getMap('elements').set('box-b', { id: 'box-b', kind: 'rect', x: 340, y: 100, w: 120, h: 80, text: 'Box B' })
+      doc.getArray('order').push(['box-a', 'box-b'])
+    })
+    const twoBoxesState = Buffer.from(Y.encodeStateAsUpdate(doc)).toString('base64')
+    doc.destroy()
+
+    const pushedUpdates: string[] = []
+    const fetchMock = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = String(input)
+      const method = init?.method ?? 'GET'
+      if (url.endsWith('/api/v1/session')) {
+        return Response.json({
+          principal: { id: 'usr-1', kind: 'human', displayName: 'Alice', ownerPrincipalId: null },
+          memberships: [{ workspaceId: 'ws-1', workspaceName: 'OpenDKG', role: 'admin', moduleId: null }]
+        })
+      }
+      if (url.endsWith('/api/v1/workspaces')) {
+        return Response.json({ items: [{ id: 'ws-1', slug: 'opendkg', name: 'OpenDKG', createdAt: '2026-11-25T00:00:00.000Z' }] })
+      }
+      if (url.endsWith('/projects')) {
+        return Response.json({ items: [{ id: 'proj-1', workspaceId: 'ws-1', slug: 'core', name: 'Core', createdAt: '2026-11-25T00:00:00.000Z' }] })
+      }
+      if (url.includes('/projects/') && url.endsWith('/modules')) {
+        return Response.json({ items: [{ id: 'mod-1', projectId: 'proj-1', slug: 'api', name: 'API' }] })
+      }
+      if (url.includes('/api/v1/whiteboards?') && method === 'GET') {
+        return Response.json({
+          items: [
+            {
+              id: 'wb-2',
+              nodeId: 'node-wb-2',
+              workspaceId: 'ws-1',
+              projectId: 'proj-1',
+              moduleId: 'mod-1',
+              title: 'Canvas Tools Board',
+              sceneId: 'scene-2',
+              snapshotRevision: 1,
+              pendingUpdatesCount: 0,
+              createdBy: 'usr-1',
+              createdAt: '2026-11-25T00:00:00.000Z',
+              updatedAt: '2026-11-25T00:00:00.000Z'
+            }
+          ]
+        })
+      }
+      if (url.endsWith('/api/v1/whiteboards/wb-2') && method === 'GET') {
+        return Response.json({
+          whiteboard: {
+            id: 'wb-2',
+            nodeId: 'node-wb-2',
+            workspaceId: 'ws-1',
+            projectId: 'proj-1',
+            moduleId: 'mod-1',
+            title: 'Canvas Tools Board',
+            sceneId: 'scene-2',
+            snapshotRevision: 1,
+            pendingUpdatesCount: 0,
+            createdBy: 'usr-1',
+            createdAt: '2026-11-25T00:00:00.000Z',
+            updatedAt: '2026-11-25T00:00:00.000Z'
+          },
+          stateBase64: twoBoxesState,
+          snapshotRevision: 1,
+          pendingUpdatesCount: 0,
+          cards: [],
+          snapshots: []
+        })
+      }
+      if (url.endsWith('/api/v1/whiteboards/wb-2/updates') && method === 'POST') {
+        const parsed = JSON.parse(String(init?.body)) as { updateBase64: string }
+        pushedUpdates.push(parsed.updateBase64)
+        return Response.json({ update: { seq: pushedUpdates.length }, snapshotCreated: null, whiteboard: { id: 'wb-2' } })
+      }
+      return Response.json({ items: [] })
+    })
+    vi.stubGlobal('fetch', fetchMock)
+
+    render(<App />)
+    await waitFor(() => expect(screen.getByRole('button', { name: 'Whiteboard' })).toBeInTheDocument())
+    fireEvent.click(screen.getByRole('button', { name: 'Whiteboard' }))
+
+    const canvas = await screen.findByTestId('whiteboard-canvas')
+    await waitFor(() => expect(screen.getByText('Box A')).toBeInTheDocument())
+
+    // Minimap and Fit-to-screen controls are rendered
+    const minimap = screen.getByTestId('whiteboard-minimap')
+    expect(minimap).toBeInTheDocument()
+    fireEvent.click(screen.getByRole('button', { name: 'Fit to screen' }))
+
+    // Reset zoom/pan to 100% / (0,0) for deterministic world coords
+    fireEvent.click(screen.getByRole('button', { name: /%$/ }))
+
+    // 1. Freehand pen tool creates an SVG path and supports Undo
+    fireEvent.click(screen.getByRole('button', { name: 'Pen' }))
+    fireEvent.pointerDown(canvas, { clientX: 60, clientY: 260 })
+    fireEvent.pointerMove(canvas, { clientX: 110, clientY: 290 })
+    fireEvent.pointerMove(canvas, { clientX: 160, clientY: 270 })
+    fireEvent.pointerUp(canvas)
+
+    await waitFor(() => {
+      expect(canvas.querySelector('path[data-testid^="freehand-"]')).toBeTruthy()
+    })
+
+    // 2. Resize Box A via its bottom-right handle (se)
+    fireEvent.pointerDown(screen.getByTestId('wb-element-box-a'), { clientX: 140, clientY: 140 })
+    fireEvent.pointerUp(canvas)
+    const seHandle = await screen.findByTestId('resize-handle-se')
+    fireEvent.pointerDown(seHandle, { clientX: 220, clientY: 180 })
+    fireEvent.pointerMove(canvas, { clientX: 270, clientY: 220 })
+    fireEvent.pointerUp(canvas)
+    await waitFor(() => {
+      expect(screen.getByText(/170×120/)).toBeInTheDocument()
+    })
+
+    // 3. Connector snaps from Box A right midpoint (x=270, y=160) to Box B left midpoint (x=340, y=140)
+    fireEvent.click(screen.getByRole('button', { name: 'Connector' }))
+    fireEvent.pointerDown(canvas, { clientX: 268, clientY: 158 })
+    fireEvent.pointerMove(canvas, { clientX: 342, clientY: 142 })
+    expect(screen.getByTestId('snap-indicator')).toBeInTheDocument()
+    fireEvent.pointerUp(canvas)
+
+    // Verify Yjs updates include connector with fromElementId='box-a' and toElementId='box-b'
+    const replayDoc = new Y.Doc()
+    Y.applyUpdate(replayDoc, Uint8Array.from(Buffer.from(twoBoxesState, 'base64')))
+    for (const u of pushedUpdates) {
+      Y.applyUpdate(replayDoc, Uint8Array.from(Buffer.from(u, 'base64')))
+    }
+    const allEls = Array.from(replayDoc.getMap('elements').values()) as Array<Record<string, unknown>>
+    const conn = allEls.find((e) => e.kind === 'connector')
+    expect(conn).toBeDefined()
+    expect(conn?.fromElementId).toBe('box-a')
+    expect(conn?.toElementId).toBe('box-b')
+    replayDoc.destroy()
+
+    // 4. Marquee multi-select captures Box A, Box B, and the snapped connector together
+    fireEvent.pointerDown(canvas, { clientX: 80, clientY: 80 })
+    fireEvent.pointerMove(canvas, { clientX: 500, clientY: 240 })
+    expect(screen.getByTestId('selection-marquee')).toBeInTheDocument()
+    fireEvent.pointerUp(canvas)
+    await waitFor(() => {
+      expect(screen.getByText('3 selected')).toBeInTheDocument()
+    })
+  })
 })

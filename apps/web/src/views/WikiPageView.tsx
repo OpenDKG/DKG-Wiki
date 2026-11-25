@@ -67,6 +67,7 @@ export function WikiPageView(props: WikiPageViewProps) {
   const [backlinks, setBacklinks] = useState<BacklinkItem[]>([])
   const [annotations, setAnnotations] = useState<AnnotationItem[]>([])
   const [annotationFilter, setAnnotationFilter] = useState<'all' | 'open' | 'resolved'>('all')
+  const [activeAnnotationId, setActiveAnnotationId] = useState<string | null>(null)
   const [annotationBody, setAnnotationBody] = useState('')
   const [anchorQuote, setAnchorQuote] = useState('')
   const [lineStart, setLineStart] = useState('')
@@ -123,6 +124,7 @@ export function WikiPageView(props: WikiPageViewProps) {
     setLineStart('')
     setLineEnd('')
     setSelectedText(null)
+    setActiveAnnotationId(null)
     setNotice(null)
     setError(null)
     let cancelled = false
@@ -588,6 +590,12 @@ export function WikiPageView(props: WikiPageViewProps) {
                   else props.onSelectNodeKey(key)
                 }}
                 onSelectionInfo={setSelectedText}
+                annotations={annotations}
+                activeAnnotationId={activeAnnotationId}
+                onSelectAnnotation={(ann) => {
+                  setActiveAnnotationId(ann.id)
+                  if (ann.meta.resolved === true) setAnnotationFilter('all')
+                }}
               />
             </div>
           )}
@@ -717,10 +725,18 @@ export function WikiPageView(props: WikiPageViewProps) {
                   return (
                     <li
                       key={item.id}
-                      className="rounded-[8px] border p-2.5 space-y-1.5"
+                      data-annotation-card-id={item.id}
+                      data-active={activeAnnotationId === item.id ? 'true' : undefined}
+                      onClick={() => setActiveAnnotationId(item.id)}
+                      className="rounded-[8px] border p-2.5 space-y-1.5 cursor-pointer"
                       style={{
                         backgroundColor: 'var(--surface-2)',
-                        borderColor: isResolved ? 'var(--border)' : 'var(--accent)'
+                        borderColor:
+                          activeAnnotationId === item.id
+                            ? 'var(--warning)'
+                            : isResolved
+                              ? 'var(--border)'
+                              : 'var(--accent)'
                       }}
                     >
                       <div className="flex flex-wrap items-center justify-between gap-2">
