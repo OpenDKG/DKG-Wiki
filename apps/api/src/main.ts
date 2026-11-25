@@ -44,6 +44,7 @@ const server = createApiServer({
   github,
   ledger,
   githubSecret: process.env.GITHUB_WEBHOOK_SECRET,
+  corsOrigin: process.env.CORS_ORIGIN,
   isReady: async () => true,
   bus
 })

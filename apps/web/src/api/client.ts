@@ -1,0 +1,474 @@
+import type {
+  AgentRow,
+  BacklinkItem,
+  GithubObjectRow,
+  GithubRepositoryRow,
+  HeatmapCell,
+  LedgerEventRow,
+  LinkRelation,
+  MemberRow,
+  ModuleRow,
+  ModuleSummaryRow,
+  NodeEnvelope,
+  NodeLink,
+  NodeRevision,
+  NodeType,
+  ProblemDetail,
+  ProjectRow,
+  ProposalRow,
+  ProvenanceInfo,
+  RadarEntry,
+  Role,
+  SessionInfo,
+  TreeNode,
+  WorkspaceRow
+} from './types'
+
+export class ApiError extends Error {
+  readonly status: number
+  readonly code: string
+  readonly title: string
+  readonly detail?: string
+
+  constructor(problem: ProblemDetail) {
+    super(problem.detail ?? problem.title)
+    this.name = 'ApiError'
+    this.status = problem.status
+    this.code = problem.code ?? 'api_error'
+    this.title = problem.title
+    this.detail = problem.detail
+  }
+
+  /** Errors are sentences: what failed, what is unchanged, and next step (08 §6). */
+  toSentence(): string {
+    if (this.status === 401) {
+      return 'Your session token was not accepted. Nothing changed. Sign in with a valid token.'
+    }
+    if (this.status === 403 && this.code === 'human_approval_required') {
+      return `${this.title}. The published item was left unchanged. Submit a proposal or ask a human teammate to approve.`
+    }
+    if (this.status === 403) {
+      return `Permission denied (${this.title}). Nothing changed. Switch scope or ask a workspace admin for access.`
+    }
+    if (this.status === 409) {
+      return `${this.title}. Your local view may be out of date; reload the item and retry.`
+    }
+    return `${this.title}${this.detail ? `: ${this.detail}` : ''}. No changes were saved; check your inputs and try again.`
+  }
+}
+
+export function formatErrorSentence(error: unknown): string {
+  if (error instanceof ApiError) return error.toSentence()
+  if (error instanceof Error) return `${error.message}. Nothing was saved; check your connection and try again.`
+  return 'Request failed. Nothing was saved; please try again.'
+}
+
+export class ApiClient {
+  private readonly token: string
+  private readonly baseUrl: string
+
+  constructor(token: string, baseUrl = '') {
+    this.token = token
+    this.baseUrl = baseUrl
+  }
+
+  private async request<T>(path: string, init: RequestInit = {}): Promise<T> {
+    const headers = new Headers(init.headers)
+    headers.set('authorization', `Bearer ${this.token}`)
+    if (init.body !== undefined && !headers.has('content-type')) {
+      headers.set('content-type', 'application/json')
+    }
+    const response = await fetch(`${this.baseUrl}${path}`, { ...init, headers })
+    if (!response.ok) {
+      let problem: ProblemDetail = { title: response.statusText || 'Request failed', status: response.status }
+      try {
+        const parsed = (await response.json()) as Partial<ProblemDetail>
+        problem = {
+          title: parsed.title ?? problem.title,
+          status: parsed.status ?? response.status,
+          code: parsed.code,
+          detail: parsed.detail
+        }
+      } catch {
+        // non-JSON error body
+      }
+      throw new ApiError(problem)
+    }
+    return (await response.json()) as T
+  }
+
+  session(): Promise<SessionInfo> {
+    return this.request('/api/v1/session')
+  }
+
+  listWorkspaces(): Promise<{ items: WorkspaceRow[] }> {
+    return this.request('/api/v1/workspaces')
+  }
+
+  listProjects(workspaceId: string): Promise<{ items: ProjectRow[] }> {
+    return this.request(`/api/v1/workspaces/${encodeURIComponent(workspaceId)}/projects`)
+  }
+
+  createProject(workspaceId: string, input: { slug: string; name: string }): Promise<ProjectRow> {
+    return this.request(`/api/v1/workspaces/${encodeURIComponent(workspaceId)}/projects`, {
+      method: 'POST',
+      body: JSON.stringify(input)
+    })
+  }
+
+  listModules(projectId: string): Promise<{ items: ModuleRow[] }> {
+    return this.request(`/api/v1/projects/${encodeURIComponent(projectId)}/modules`)
+  }
+
+  createModule(projectId: string, input: { slug: string; name: string }): Promise<ModuleRow> {
+    return this.request(`/api/v1/projects/${encodeURIComponent(projectId)}/modules`, {
+      method: 'POST',
+      body: JSON.stringify(input)
+    })
+  }
+
+  getRadar(workspaceId: string): Promise<{ items: RadarEntry[] }> {
+    return this.request(`/api/v1/workspaces/${encodeURIComponent(workspaceId)}/radar`)
+  }
+
+  updateModuleSummary(moduleId: string, summary: string): Promise<ModuleSummaryRow> {
+    return this.request(`/api/v1/modules/${encodeURIComponent(moduleId)}/summary`, {
+      method: 'PUT',
+      body: JSON.stringify({ summary })
+    })
+  }
+
+  listMembers(workspaceId: string): Promise<{ items: MemberRow[] }> {
+    return this.request(`/api/v1/workspaces/${encodeURIComponent(workspaceId)}/members`)
+  }
+
+  addMember(
+    workspaceId: string,
+    input: { principalId: string; role: Role; moduleId?: string | null }
+  ): Promise<MemberRow> {
+    return this.request(`/api/v1/workspaces/${encodeURIComponent(workspaceId)}/members`, {
+      method: 'POST',
+      body: JSON.stringify(input)
+    })
+  }
+
+  removeMember(workspaceId: string, membershipId: string): Promise<{ removed: boolean }> {
+    return this.request(
+      `/api/v1/workspaces/${encodeURIComponent(workspaceId)}/members/${encodeURIComponent(membershipId)}`,
+      { method: 'DELETE' }
+    )
+  }
+
+  createInvitation(
+    workspaceId: string,
+    input: { role: Role; moduleId?: string | null; label?: string; expiresInHours?: number }
+  ): Promise<{ id: string; token: string; role: Role; moduleId: string | null; expiresAt: string }> {
+    return this.request(`/api/v1/workspaces/${encodeURIComponent(workspaceId)}/invitations`, {
+      method: 'POST',
+      body: JSON.stringify(input)
+    })
+  }
+
+  acceptInvitation(token: string): Promise<{ workspace: WorkspaceRow | null; role: Role; moduleId: string | null }> {
+    return this.request('/api/v1/invitations/accept', {
+      method: 'POST',
+      body: JSON.stringify({ token })
+    })
+  }
+
+  search(workspaceId: string, q: string, moduleId?: string | null, limit = 20): Promise<{ items: NodeEnvelope[] }> {
+    const params = new URLSearchParams({ workspaceId, q, limit: String(limit) })
+    if (moduleId) params.set('moduleId', moduleId)
+    return this.request(`/api/v1/search?${params.toString()}`)
+  }
+
+  listNodes(
+    workspaceId: string,
+    opts: { type?: NodeType; moduleId?: string | null; limit?: number } = {}
+  ): Promise<{ items: NodeEnvelope[] }> {
+    const params = new URLSearchParams({ workspaceId, limit: String(opts.limit ?? 100) })
+    if (opts.type) params.set('type', opts.type)
+    if (opts.moduleId) params.set('moduleId', opts.moduleId)
+    return this.request(`/api/v1/nodes?${params.toString()}`)
+  }
+
+  getNode(id: string): Promise<NodeEnvelope> {
+    return this.request(`/api/v1/nodes/${encodeURIComponent(id)}`)
+  }
+
+  createNode(input: {
+    type: NodeType
+    workspaceId: string
+    projectId: string
+    moduleId?: string | null
+    key: string
+    title?: string
+    body?: string
+    status: string
+    meta?: Record<string, unknown>
+  }): Promise<NodeEnvelope> {
+    return this.request('/api/v1/nodes', {
+      method: 'POST',
+      body: JSON.stringify(input)
+    })
+  }
+
+  updateNode(
+    id: string,
+    version: number,
+    patch: { title?: string; body?: string; status?: string; meta?: Record<string, unknown> }
+  ): Promise<NodeEnvelope> {
+    return this.request(`/api/v1/nodes/${encodeURIComponent(id)}`, {
+      method: 'PATCH',
+      headers: { 'if-match': `"${version}"` },
+      body: JSON.stringify(patch)
+    })
+  }
+
+  deleteNode(id: string, version: number): Promise<NodeEnvelope> {
+    return this.request(`/api/v1/nodes/${encodeURIComponent(id)}`, {
+      method: 'DELETE',
+      headers: { 'if-match': `"${version}"` }
+    })
+  }
+
+  getLinks(nodeId: string): Promise<{ outgoing: NodeLink[]; incoming: NodeLink[] }> {
+    return this.request(`/api/v1/nodes/${encodeURIComponent(nodeId)}/links`)
+  }
+
+  createLink(fromNodeId: string, toNodeId: string, relation: LinkRelation): Promise<NodeLink> {
+    return this.request(`/api/v1/nodes/${encodeURIComponent(fromNodeId)}/links`, {
+      method: 'POST',
+      body: JSON.stringify({ toNodeId, relation })
+    })
+  }
+
+  getRevisions(nodeId: string): Promise<{ items: NodeRevision[] }> {
+    return this.request(`/api/v1/nodes/${encodeURIComponent(nodeId)}/revisions`)
+  }
+
+  getProvenance(nodeId: string): Promise<ProvenanceInfo> {
+    return this.request(`/api/v1/nodes/${encodeURIComponent(nodeId)}/provenance`)
+  }
+
+  getBacklinks(nodeId: string): Promise<{ items: BacklinkItem[] }> {
+    return this.request(`/api/v1/nodes/${encodeURIComponent(nodeId)}/backlinks`)
+  }
+
+  listProposals(nodeId: string, status?: ProposalRow['status']): Promise<{ items: ProposalRow[] }> {
+    const query = status ? `?status=${encodeURIComponent(status)}` : ''
+    return this.request(`/api/v1/nodes/${encodeURIComponent(nodeId)}/proposals${query}`)
+  }
+
+  createProposal(nodeId: string, body: string, summary?: string): Promise<ProposalRow> {
+    return this.request(`/api/v1/nodes/${encodeURIComponent(nodeId)}/proposals`, {
+      method: 'POST',
+      body: JSON.stringify({ body, summary })
+    })
+  }
+
+  acceptProposal(proposalId: string, note?: string): Promise<{ node: NodeEnvelope; proposal: ProposalRow }> {
+    return this.request(`/api/v1/proposals/${encodeURIComponent(proposalId)}/accept`, {
+      method: 'POST',
+      body: JSON.stringify({ note })
+    })
+  }
+
+  rejectProposal(proposalId: string, note?: string): Promise<ProposalRow> {
+    return this.request(`/api/v1/proposals/${encodeURIComponent(proposalId)}/reject`, {
+      method: 'POST',
+      body: JSON.stringify({ note })
+    })
+  }
+
+  listChat(nodeId: string): Promise<{ items: NodeEnvelope[] }> {
+    return this.request(`/api/v1/nodes/${encodeURIComponent(nodeId)}/chat`)
+  }
+
+  sendChat(nodeId: string, body: string): Promise<NodeEnvelope> {
+    return this.request(`/api/v1/nodes/${encodeURIComponent(nodeId)}/chat`, {
+      method: 'POST',
+      body: JSON.stringify({ body })
+    })
+  }
+
+  getTree(workspaceId: string): Promise<{ items: TreeNode[] }> {
+    return this.request(`/api/v1/workspaces/${encodeURIComponent(workspaceId)}/tree`)
+  }
+
+  listNotes(workspaceId: string, opts: { tag?: string; pinned?: boolean } = {}): Promise<{ items: NodeEnvelope[] }> {
+    const params = new URLSearchParams({ workspaceId })
+    if (opts.tag) params.set('tag', opts.tag)
+    if (opts.pinned) params.set('pinned', 'true')
+    return this.request(`/api/v1/notes?${params.toString()}`)
+  }
+
+  pinNote(noteId: string, pinned: boolean, order?: number): Promise<NodeEnvelope> {
+    return this.request(`/api/v1/notes/${encodeURIComponent(noteId)}/pin`, {
+      method: 'POST',
+      body: JSON.stringify({ pinned, order })
+    })
+  }
+
+  listAgents(workspaceId: string): Promise<{ items: AgentRow[] }> {
+    return this.request(`/api/v1/agents?workspaceId=${encodeURIComponent(workspaceId)}`)
+  }
+
+  registerAgent(input: {
+    workspaceId: string
+    moduleId?: string | null
+    displayName: string
+    capabilities?: string[]
+  }): Promise<{ id: string; displayName: string }> {
+    return this.request('/api/v1/agents', {
+      method: 'POST',
+      body: JSON.stringify(input)
+    })
+  }
+
+  issueAgentToken(agentId: string): Promise<{ tokenId: string; token: string; expiresAt: string | null }> {
+    return this.request(`/api/v1/agents/${encodeURIComponent(agentId)}/token`, {
+      method: 'POST',
+      body: JSON.stringify({})
+    })
+  }
+
+  revokeAgent(agentId: string): Promise<{ revoked: boolean }> {
+    return this.request(`/api/v1/agents/${encodeURIComponent(agentId)}`, { method: 'DELETE' })
+  }
+
+  listTasks(workspaceId: string, opts: { status?: string; assignee?: string } = {}): Promise<{ items: NodeEnvelope[] }> {
+    const params = new URLSearchParams({ workspaceId })
+    if (opts.status) params.set('status', opts.status)
+    if (opts.assignee) params.set('assignee', opts.assignee)
+    return this.request(`/api/v1/tasks?${params.toString()}`)
+  }
+
+  createTask(input: {
+    workspaceId: string
+    projectId: string
+    moduleId?: string | null
+    title: string
+    acceptanceCriteria?: string[]
+    assignee?: string | null
+  }): Promise<NodeEnvelope> {
+    return this.request('/api/v1/tasks', {
+      method: 'POST',
+      body: JSON.stringify(input)
+    })
+  }
+
+  claimTask(taskId: string): Promise<NodeEnvelope> {
+    return this.request(`/api/v1/tasks/${encodeURIComponent(taskId)}/claim`, {
+      method: 'POST',
+      body: JSON.stringify({})
+    })
+  }
+
+  releaseTask(taskId: string): Promise<{ released: boolean }> {
+    return this.request(`/api/v1/tasks/${encodeURIComponent(taskId)}/release`, {
+      method: 'POST',
+      body: JSON.stringify({})
+    })
+  }
+
+  transitionTask(taskId: string, to: string, reason?: string): Promise<NodeEnvelope> {
+    return this.request(`/api/v1/tasks/${encodeURIComponent(taskId)}/transition`, {
+      method: 'POST',
+      body: JSON.stringify({ to, reason })
+    })
+  }
+
+  listInbox(workspaceId: string): Promise<{ items: NodeEnvelope[] }> {
+    return this.request(`/api/v1/inbox?workspaceId=${encodeURIComponent(workspaceId)}`)
+  }
+
+  createHandoff(input: {
+    workspaceId: string
+    projectId: string
+    moduleId?: string | null
+    toPrincipalId: string
+    summary: string
+    blockers?: string[]
+    nextSteps?: string[]
+  }): Promise<NodeEnvelope> {
+    return this.request('/api/v1/handoffs', {
+      method: 'POST',
+      body: JSON.stringify(input)
+    })
+  }
+
+  ackHandoff(id: string): Promise<NodeEnvelope> {
+    return this.request(`/api/v1/handoffs/${encodeURIComponent(id)}/ack`, {
+      method: 'POST',
+      body: JSON.stringify({})
+    })
+  }
+
+  closeHandoff(id: string): Promise<NodeEnvelope> {
+    return this.request(`/api/v1/handoffs/${encodeURIComponent(id)}/close`, {
+      method: 'POST',
+      body: JSON.stringify({})
+    })
+  }
+
+  listGithubRepos(workspaceId: string): Promise<{ items: GithubRepositoryRow[] }> {
+    return this.request(`/api/v1/github/repositories?workspaceId=${encodeURIComponent(workspaceId)}`)
+  }
+
+  linkGithubRepo(input: {
+    workspaceId: string
+    moduleId?: string | null
+    fullName: string
+    defaultBranch?: string
+  }): Promise<GithubRepositoryRow> {
+    return this.request('/api/v1/github/repositories', {
+      method: 'POST',
+      body: JSON.stringify(input)
+    })
+  }
+
+  listGithubObjects(workspaceId: string, repoId?: string): Promise<{ items: GithubObjectRow[] }> {
+    const params = new URLSearchParams({ workspaceId })
+    if (repoId) params.set('repoId', repoId)
+    return this.request(`/api/v1/github/objects?${params.toString()}`)
+  }
+
+  linkGithubObject(objectId: string, nodeId: string): Promise<{ node: NodeEnvelope; link: NodeLink }> {
+    return this.request(`/api/v1/github/objects/${encodeURIComponent(objectId)}/link`, {
+      method: 'POST',
+      body: JSON.stringify({ nodeId })
+    })
+  }
+
+  getGithubCapabilities(): Promise<{ items: string[] }> {
+    return this.request('/api/v1/github/capabilities')
+  }
+
+  listLedger(
+    workspaceId: string,
+    opts: { principalId?: string; moduleId?: string; type?: string; limit?: number } = {}
+  ): Promise<{ items: LedgerEventRow[] }> {
+    const params = new URLSearchParams({ workspaceId, limit: String(opts.limit ?? 100) })
+    if (opts.principalId) params.set('principalId', opts.principalId)
+    if (opts.moduleId) params.set('moduleId', opts.moduleId)
+    if (opts.type) params.set('type', opts.type)
+    return this.request(`/api/v1/ledger?${params.toString()}`)
+  }
+
+  getHeatmap(
+    workspaceId: string,
+    groupBy: 'principal' | 'module' = 'principal'
+  ): Promise<{ from: string; to: string; groupBy: string; items: HeatmapCell[] }> {
+    return this.request(
+      `/api/v1/ledger/heatmap?workspaceId=${encodeURIComponent(workspaceId)}&groupBy=${groupBy}`
+    )
+  }
+
+  rollbackNode(nodeId: string, version: number): Promise<NodeEnvelope> {
+    return this.request(`/api/v1/nodes/${encodeURIComponent(nodeId)}/rollback`, {
+      method: 'POST',
+      body: JSON.stringify({ version })
+    })
+  }
+}

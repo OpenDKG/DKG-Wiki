@@ -1,0 +1,515 @@
+import { useEffect, useState, type FormEvent } from 'react'
+import { formatErrorSentence, type ApiClient } from '../api/client'
+import type { AgentRow, MemberRow, ModuleRow, ProjectRow, Role } from '../api/types'
+
+interface SettingsViewProps {
+  api: ApiClient
+  workspaceId: string
+  projectId: string
+  members: MemberRow[]
+  projects: ProjectRow[]
+  modules: ModuleRow[]
+  onUpdated: () => Promise<void>
+}
+
+export function SettingsView(props: SettingsViewProps) {
+  const [agents, setAgents] = useState<AgentRow[]>([])
+  const [inviteRole, setInviteRole] = useState<Role>('member')
+  const [inviteLabel, setInviteLabel] = useState('')
+  const [issuedInviteToken, setIssuedInviteToken] = useState<string | null>(null)
+  const [acceptToken, setAcceptToken] = useState('')
+  const [agentName, setAgentName] = useState('')
+  const [agentTokenOut, setAgentTokenOut] = useState<string | null>(null)
+  const [projectName, setProjectName] = useState('')
+  const [projectSlug, setProjectSlug] = useState('')
+  const [moduleName, setModuleName] = useState('')
+  const [moduleSlug, setModuleSlug] = useState('')
+  const [repoName, setRepoName] = useState('')
+  const [moduleIdForSummary, setModuleIdForSummary] = useState('')
+  const [summaryText, setSummaryText] = useState('')
+  const [busy, setBusy] = useState(false)
+  const [error, setError] = useState<string | null>(null)
+  const [notice, setNotice] = useState<string | null>(null)
+
+  const loadAgents = async () => {
+    try {
+      const res = await props.api.listAgents(props.workspaceId)
+      setAgents(res.items)
+    } catch {
+      // handled on action
+    }
+  }
+
+  useEffect(() => {
+    void loadAgents()
+  }, [props.workspaceId])
+
+  const createInvite = async (event: FormEvent) => {
+    event.preventDefault()
+    setBusy(true)
+    setError(null)
+    setNotice(null)
+    try {
+      const res = await props.api.createInvitation(props.workspaceId, {
+        role: inviteRole,
+        label: inviteLabel
+      })
+      setIssuedInviteToken(res.token)
+      setInviteLabel('')
+      setNotice('Invitation created. Copy the one-time token now.')
+    } catch (err) {
+      setError(formatErrorSentence(err))
+    } finally {
+      setBusy(false)
+    }
+  }
+
+  const acceptInvite = async (event: FormEvent) => {
+    event.preventDefault()
+    setBusy(true)
+    setError(null)
+    try {
+      await props.api.acceptInvitation(acceptToken.trim())
+      setAcceptToken('')
+      setNotice('Invitation accepted.')
+      await props.onUpdated()
+    } catch (err) {
+      setError(formatErrorSentence(err))
+    } finally {
+      setBusy(false)
+    }
+  }
+
+  const registerAgent = async (event: FormEvent) => {
+    event.preventDefault()
+    if (!agentName.trim()) return
+    setBusy(true)
+    setError(null)
+    try {
+      await props.api.registerAgent({
+        workspaceId: props.workspaceId,
+        displayName: agentName.trim(),
+        capabilities: ['task.transition']
+      })
+      setAgentName('')
+      setNotice('Agent registered.')
+      await loadAgents()
+    } catch (err) {
+      setError(formatErrorSentence(err))
+    } finally {
+      setBusy(false)
+    }
+  }
+
+  const issueToken = async (agentId: string) => {
+    setBusy(true)
+    setError(null)
+    try {
+      const res = await props.api.issueAgentToken(agentId)
+      setAgentTokenOut(res.token)
+      setNotice('Agent token issued (shown once).')
+    } catch (err) {
+      setError(formatErrorSentence(err))
+    } finally {
+      setBusy(false)
+    }
+  }
+
+  const revoke = async (agentId: string) => {
+    setBusy(true)
+    setError(null)
+    try {
+      await props.api.revokeAgent(agentId)
+      setNotice('Agent revoked.')
+      await loadAgents()
+    } catch (err) {
+      setError(formatErrorSentence(err))
+    } finally {
+      setBusy(false)
+    }
+  }
+
+  const createProject = async (event: FormEvent) => {
+    event.preventDefault()
+    if (!projectName.trim() || !projectSlug.trim()) return
+    setBusy(true)
+    setError(null)
+    try {
+      await props.api.createProject(props.workspaceId, {
+        slug: projectSlug.trim(),
+        name: projectName.trim()
+      })
+      setProjectName('')
+      setProjectSlug('')
+      setNotice('Project created.')
+      await props.onUpdated()
+    } catch (err) {
+      setError(formatErrorSentence(err))
+    } finally {
+      setBusy(false)
+    }
+  }
+
+  const createModule = async (event: FormEvent) => {
+    event.preventDefault()
+    if (!props.projectId || !moduleName.trim() || !moduleSlug.trim()) return
+    setBusy(true)
+    setError(null)
+    try {
+      await props.api.createModule(props.projectId, {
+        slug: moduleSlug.trim(),
+        name: moduleName.trim()
+      })
+      setModuleName('')
+      setModuleSlug('')
+      setNotice('Module created.')
+      await props.onUpdated()
+    } catch (err) {
+      setError(formatErrorSentence(err))
+    } finally {
+      setBusy(false)
+    }
+  }
+
+  const linkRepo = async (event: FormEvent) => {
+    event.preventDefault()
+    if (!repoName.trim()) return
+    setBusy(true)
+    setError(null)
+    try {
+      await props.api.linkGithubRepo({
+        workspaceId: props.workspaceId,
+        fullName: repoName.trim()
+      })
+      setRepoName('')
+      setNotice('Repository linked.')
+    } catch (err) {
+      setError(formatErrorSentence(err))
+    } finally {
+      setBusy(false)
+    }
+  }
+
+  const saveSummary = async (event: FormEvent) => {
+    event.preventDefault()
+    if (!moduleIdForSummary || !summaryText.trim()) return
+    setBusy(true)
+    setError(null)
+    try {
+      await props.api.updateModuleSummary(moduleIdForSummary, summaryText.trim())
+      setSummaryText('')
+      setNotice('Module status summary updated.')
+      await props.onUpdated()
+    } catch (err) {
+      setError(formatErrorSentence(err))
+    } finally {
+      setBusy(false)
+    }
+  }
+
+  return (
+    <section className="max-w-[1100px] mx-auto p-6 space-y-6">
+      <div>
+        <h1 className="text-xl font-semibold">Workspace Settings</h1>
+        <p className="text-xs mt-0.5" style={{ color: 'var(--text-secondary)' }}>
+          Members, invitations, agent identities, GitHub links, and module summaries.
+        </p>
+      </div>
+
+      {error && (
+        <div role="alert" className="rounded-[6px] border px-3 py-2 text-xs" style={{ borderColor: 'var(--danger)', color: 'var(--danger)' }}>
+          {error}
+        </div>
+      )}
+      {notice && (
+        <div className="rounded-[6px] border px-3 py-2 text-xs" style={{ borderColor: 'var(--success)', color: 'var(--success)' }}>
+          {notice}
+        </div>
+      )}
+
+      {/* Projects & Modules */}
+      <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+        <form
+          onSubmit={(e) => void createProject(e)}
+          className="rounded-[10px] border p-4 space-y-2"
+          style={{ backgroundColor: 'var(--surface-1)', borderColor: 'var(--border)' }}
+        >
+          <h2 className="text-sm font-semibold">Projects ({props.projects.length})</h2>
+          <div className="flex gap-2">
+            <input
+              type="text"
+              value={projectName}
+              onChange={(e) => setProjectName(e.target.value)}
+              placeholder="Project name…"
+              className="flex-1 rounded-[6px] border px-2.5 py-1.5 text-xs"
+              style={{ backgroundColor: 'var(--surface-2)', borderColor: 'var(--border)', color: 'var(--text-primary)' }}
+            />
+            <input
+              type="text"
+              value={projectSlug}
+              onChange={(e) => setProjectSlug(e.target.value)}
+              placeholder="slug"
+              className="w-24 rounded-[6px] border px-2.5 py-1.5 text-xs font-mono"
+              style={{ backgroundColor: 'var(--surface-2)', borderColor: 'var(--border)', color: 'var(--text-primary)' }}
+            />
+            <button
+              type="submit"
+              disabled={busy}
+              className="px-3 py-1.5 rounded-[6px] text-xs font-medium text-white cursor-pointer"
+              style={{ backgroundColor: 'var(--accent)' }}
+            >
+              Add
+            </button>
+          </div>
+        </form>
+
+        <form
+          onSubmit={(e) => void createModule(e)}
+          className="rounded-[10px] border p-4 space-y-2"
+          style={{ backgroundColor: 'var(--surface-1)', borderColor: 'var(--border)' }}
+        >
+          <h2 className="text-sm font-semibold">Modules in active project ({props.modules.length})</h2>
+          <div className="flex gap-2">
+            <input
+              type="text"
+              value={moduleName}
+              onChange={(e) => setModuleName(e.target.value)}
+              placeholder="Module name…"
+              className="flex-1 rounded-[6px] border px-2.5 py-1.5 text-xs"
+              style={{ backgroundColor: 'var(--surface-2)', borderColor: 'var(--border)', color: 'var(--text-primary)' }}
+            />
+            <input
+              type="text"
+              value={moduleSlug}
+              onChange={(e) => setModuleSlug(e.target.value)}
+              placeholder="slug"
+              className="w-24 rounded-[6px] border px-2.5 py-1.5 text-xs font-mono"
+              style={{ backgroundColor: 'var(--surface-2)', borderColor: 'var(--border)', color: 'var(--text-primary)' }}
+            />
+            <button
+              type="submit"
+              disabled={busy || !props.projectId}
+              className="px-3 py-1.5 rounded-[6px] text-xs font-medium text-white cursor-pointer disabled:opacity-50"
+              style={{ backgroundColor: 'var(--accent)' }}
+            >
+              Add
+            </button>
+          </div>
+        </form>
+      </div>
+
+      {/* Members */}
+      <div className="rounded-[10px] border p-4 space-y-3" style={{ backgroundColor: 'var(--surface-1)', borderColor: 'var(--border)' }}>
+        <h2 className="text-sm font-semibold">Members ({props.members.length})</h2>
+        <ul className="divide-y text-xs" style={{ borderColor: 'var(--border)' }}>
+          {props.members.map((m) => (
+            <li key={m.membershipId} className="py-2 flex items-center justify-between gap-2">
+              <span>
+                <strong>{m.displayName}</strong> · {m.kind} · {m.role}
+                {m.moduleId ? ` · module ${m.moduleId.slice(0, 8)}` : ''}
+              </span>
+              <button
+                type="button"
+                disabled={busy}
+                onClick={() => void props.api.removeMember(props.workspaceId, m.membershipId).then(props.onUpdated).catch((e) => setError(formatErrorSentence(e)))}
+                className="px-2 py-0.5 rounded border text-xs cursor-pointer"
+                style={{ borderColor: 'var(--border)', color: 'var(--danger)' }}
+              >
+                Remove
+              </button>
+            </li>
+          ))}
+        </ul>
+
+        <div className="grid grid-cols-1 md:grid-cols-2 gap-4 pt-2">
+          <form onSubmit={(e) => void createInvite(e)} className="space-y-2">
+            <div className="text-xs font-medium">Create invitation</div>
+            <div className="flex gap-2">
+              <select
+                value={inviteRole}
+                onChange={(e) => setInviteRole(e.target.value as Role)}
+                className="rounded-[6px] border px-2 py-1 text-xs"
+                style={{ backgroundColor: 'var(--surface-2)', borderColor: 'var(--border)', color: 'var(--text-primary)' }}
+              >
+                <option value="viewer">viewer</option>
+                <option value="member">member</option>
+                <option value="maintainer">maintainer</option>
+                <option value="admin">admin</option>
+              </select>
+              <input
+                type="text"
+                value={inviteLabel}
+                onChange={(e) => setInviteLabel(e.target.value)}
+                placeholder="Label…"
+                className="flex-1 rounded-[6px] border px-2 py-1 text-xs"
+                style={{ backgroundColor: 'var(--surface-2)', borderColor: 'var(--border)', color: 'var(--text-primary)' }}
+              />
+              <button
+                type="submit"
+                disabled={busy}
+                className="px-3 py-1 rounded-[6px] text-xs font-medium text-white cursor-pointer"
+                style={{ backgroundColor: 'var(--accent)' }}
+              >
+                Invite
+              </button>
+            </div>
+            {issuedInviteToken && (
+              <div className="text-xs font-mono p-2 rounded border break-all" style={{ borderColor: 'var(--border)', backgroundColor: 'var(--surface-2)' }}>
+                {issuedInviteToken}
+              </div>
+            )}
+          </form>
+
+          <form onSubmit={(e) => void acceptInvite(e)} className="space-y-2">
+            <div className="text-xs font-medium">Accept invitation</div>
+            <div className="flex gap-2">
+              <input
+                type="text"
+                value={acceptToken}
+                onChange={(e) => setAcceptToken(e.target.value)}
+                placeholder="Paste invitation token…"
+                className="flex-1 rounded-[6px] border px-2 py-1 text-xs font-mono"
+                style={{ backgroundColor: 'var(--surface-2)', borderColor: 'var(--border)', color: 'var(--text-primary)' }}
+              />
+              <button
+                type="submit"
+                disabled={busy}
+                className="px-3 py-1 rounded-[6px] border text-xs cursor-pointer"
+                style={{ borderColor: 'var(--border)' }}
+              >
+                Accept
+              </button>
+            </div>
+          </form>
+        </div>
+      </div>
+
+      {/* Agents */}
+      <div className="rounded-[10px] border p-4 space-y-3" style={{ backgroundColor: 'var(--surface-1)', borderColor: 'var(--border)' }}>
+        <h2 className="text-sm font-semibold">Agent Registry ({agents.length})</h2>
+        <form onSubmit={(e) => void registerAgent(e)} className="flex gap-2">
+          <input
+            type="text"
+            value={agentName}
+            onChange={(e) => setAgentName(e.target.value)}
+            placeholder="Agent display name…"
+            className="flex-1 rounded-[6px] border px-2.5 py-1.5 text-xs"
+            style={{ backgroundColor: 'var(--surface-2)', borderColor: 'var(--border)', color: 'var(--text-primary)' }}
+          />
+          <button
+            type="submit"
+            disabled={busy}
+            className="px-3 py-1.5 rounded-[6px] text-xs font-medium text-white cursor-pointer"
+            style={{ backgroundColor: 'var(--accent)' }}
+          >
+            Register agent
+          </button>
+        </form>
+
+        {agentTokenOut && (
+          <div className="text-xs font-mono p-2 rounded border break-all" style={{ borderColor: 'var(--border)', backgroundColor: 'var(--surface-2)' }}>
+            New agent token: {agentTokenOut}
+          </div>
+        )}
+
+        <ul className="divide-y text-xs" style={{ borderColor: 'var(--border)' }}>
+          {agents.map((agent) => (
+            <li key={agent.id} className="py-2 flex flex-wrap items-center justify-between gap-2">
+              <span>
+                <strong>{agent.displayName}</strong> · {agent.status} · {agent.role}
+              </span>
+              <div className="flex gap-2">
+                <button
+                  type="button"
+                  disabled={busy}
+                  onClick={() => void issueToken(agent.id)}
+                  className="px-2 py-0.5 rounded border cursor-pointer"
+                  style={{ borderColor: 'var(--border)' }}
+                >
+                  Issue token
+                </button>
+                <button
+                  type="button"
+                  disabled={busy}
+                  onClick={() => void revoke(agent.id)}
+                  className="px-2 py-0.5 rounded border cursor-pointer"
+                  style={{ borderColor: 'var(--border)', color: 'var(--danger)' }}
+                >
+                  Revoke
+                </button>
+              </div>
+            </li>
+          ))}
+        </ul>
+      </div>
+
+      {/* GitHub Repo + Module Summary */}
+      <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+        <form
+          onSubmit={(e) => void linkRepo(e)}
+          className="rounded-[10px] border p-4 space-y-2"
+          style={{ backgroundColor: 'var(--surface-1)', borderColor: 'var(--border)' }}
+        >
+          <h2 className="text-sm font-semibold">Link GitHub repository</h2>
+          <div className="flex gap-2">
+            <input
+              type="text"
+              value={repoName}
+              onChange={(e) => setRepoName(e.target.value)}
+              placeholder="owner/repo"
+              className="flex-1 rounded-[6px] border px-2.5 py-1.5 text-xs"
+              style={{ backgroundColor: 'var(--surface-2)', borderColor: 'var(--border)', color: 'var(--text-primary)' }}
+            />
+            <button
+              type="submit"
+              disabled={busy}
+              className="px-3 py-1.5 rounded-[6px] text-xs font-medium text-white cursor-pointer"
+              style={{ backgroundColor: 'var(--accent)' }}
+            >
+              Link
+            </button>
+          </div>
+        </form>
+
+        <form
+          onSubmit={(e) => void saveSummary(e)}
+          className="rounded-[10px] border p-4 space-y-2"
+          style={{ backgroundColor: 'var(--surface-1)', borderColor: 'var(--border)' }}
+        >
+          <h2 className="text-sm font-semibold">Module status summary</h2>
+          <select
+            value={moduleIdForSummary}
+            onChange={(e) => setModuleIdForSummary(e.target.value)}
+            className="w-full rounded-[6px] border px-2.5 py-1.5 text-xs"
+            style={{ backgroundColor: 'var(--surface-2)', borderColor: 'var(--border)', color: 'var(--text-primary)' }}
+          >
+            <option value="">Select module…</option>
+            {props.modules.map((mod) => (
+              <option key={mod.id} value={mod.id}>
+                {mod.name}
+              </option>
+            ))}
+          </select>
+          <div className="flex gap-2">
+            <input
+              type="text"
+              value={summaryText}
+              onChange={(e) => setSummaryText(e.target.value)}
+              placeholder="Interface or blocker update…"
+              className="flex-1 rounded-[6px] border px-2.5 py-1.5 text-xs"
+              style={{ backgroundColor: 'var(--surface-2)', borderColor: 'var(--border)', color: 'var(--text-primary)' }}
+            />
+            <button
+              type="submit"
+              disabled={busy || !moduleIdForSummary}
+              className="px-3 py-1.5 rounded-[6px] text-xs font-medium text-white cursor-pointer disabled:opacity-50"
+              style={{ backgroundColor: 'var(--accent)' }}
+            >
+              Update
+            </button>
+          </div>
+        </form>
+      </div>
+    </section>
+  )
+}

@@ -1,5 +1,6 @@
 import { randomUUID } from 'node:crypto'
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from 'node:http'
+import { canonicalJson, sha256Hex } from '@opendkg/core'
 import type { LinkRelation } from '@opendkg/shared'
 import {
   DuplicateMembershipError,
@@ -37,6 +38,7 @@ export interface ApiOptions {
   readonly ledger: LedgerStore
   /** Webhook secret; without it the endpoint refuses rather than trusting a payload. */
   readonly githubSecret?: string
+  readonly corsOrigin?: string
   readonly isReady?: () => boolean | Promise<boolean>
   readonly bus?: { publish(event: unknown): void }
 }
@@ -164,6 +166,18 @@ export function createApiServer(options: ApiOptions): Server {
   const { store, identity, teams, proposals, tasks, github, ledger } = options
 
   return createServer((request, response) => {
+    if (options.corsOrigin) {
+      response.setHeader('access-control-allow-origin', options.corsOrigin)
+      response.setHeader('access-control-allow-methods', 'GET,POST,PATCH,PUT,DELETE,OPTIONS')
+      response.setHeader('access-control-allow-headers', 'authorization,content-type,if-match')
+      response.setHeader('access-control-expose-headers', 'etag,location')
+      if (request.method === 'OPTIONS') {
+        response.writeHead(204)
+        response.end()
+        return
+      }
+    }
+
     void (async () => {
       const url = new URL(request.url ?? '/', 'http://localhost')
       const segments = url.pathname.split('/').filter(Boolean)
@@ -651,6 +665,30 @@ export function createApiServer(options: ApiOptions): Server {
         if (child === 'revisions' && request.method === 'GET') {
           if (await denied('read', node.workspaceId, node.moduleId)) return
           sendJson(response, 200, { items: await store.revisions(id) })
+          return
+        }
+
+        if (child === 'provenance' && request.method === 'GET') {
+          if (await denied('read', node.workspaceId, node.moduleId)) return
+          const revisions = await store.revisions(id)
+          const latest = revisions[0] ?? null
+          const hash = latest ? `sha256:${sha256Hex(canonicalJson(latest.snapshot))}` : null
+          sendJson(response, 200, {
+            nodeId: node.id,
+            version: node.version,
+            dkgRef: node.dkgRef,
+            deliveryState: node.dkgRef ? 'CONFIRMED' : 'LOCAL_ONLY',
+            fidelity: node.dkgRef ? 'confirmed' : 'local_only',
+            latestRevision: latest
+              ? {
+                  version: latest.version,
+                  authorPrincipalId: latest.authorPrincipalId,
+                  createdAt: latest.createdAt,
+                  hash
+                }
+              : null,
+            revisionCount: revisions.length
+          })
           return
         }
 

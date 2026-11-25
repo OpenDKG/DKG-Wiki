@@ -1,0 +1,602 @@
+import { useCallback, useEffect, useMemo, useState, type FormEvent } from 'react'
+import { ApiClient, formatErrorSentence } from './api/client'
+import type {
+  MemberRow,
+  ModuleRow,
+  NodeEnvelope,
+  ProjectRow,
+  RadarEntry,
+  SessionInfo,
+  WorkspaceRow
+} from './api/types'
+import { connectWorkspaceStream, type StreamStatus } from './api/ws'
+import { AuthGate } from './components/AuthGate'
+import { CommandPalette } from './components/CommandPalette'
+import { ContextDrawer, type DrawerTab } from './components/ContextDrawer'
+import { Sidebar } from './components/Sidebar'
+import { Topbar } from './components/Topbar'
+import { useKeyboardShortcuts } from './hooks/useKeyboardShortcuts'
+import { parseRoute, routeToPath, type AppRoute } from './lib/routes'
+import { GitHubView } from './views/GitHubView'
+import { InboxView } from './views/InboxView'
+import { LedgerView } from './views/LedgerView'
+import { ModuleHomeView } from './views/ModuleHomeView'
+import { NotebookView } from './views/NotebookView'
+import { NotesGridView } from './views/NotesGridView'
+import { SettingsView } from './views/SettingsView'
+import { TaskBoardView } from './views/TaskBoardView'
+import { WikiPageView } from './views/WikiPageView'
+
+const TOKEN_STORAGE_KEY = 'opendkg_token'
+const THEME_STORAGE_KEY = 'opendkg_theme'
+
+export function App() {
+  const [token, setToken] = useState<string | null>(() => localStorage.getItem(TOKEN_STORAGE_KEY))
+  const [theme, setTheme] = useState<'dark' | 'light'>(() => {
+    const saved = localStorage.getItem(THEME_STORAGE_KEY)
+    return saved === 'light' ? 'light' : 'dark'
+  })
+
+  const [session, setSession] = useState<SessionInfo | null>(null)
+  const [workspaces, setWorkspaces] = useState<WorkspaceRow[]>([])
+  const [selectedWorkspaceId, setSelectedWorkspaceId] = useState<string>('')
+  const [projects, setProjects] = useState<ProjectRow[]>([])
+  const [selectedProjectId, setSelectedProjectId] = useState<string>('')
+  const [modules, setModules] = useState<ModuleRow[]>([])
+  const [selectedModuleId, setSelectedModuleId] = useState<string | null>(null)
+
+  const [nodes, setNodes] = useState<NodeEnvelope[]>([])
+  const [inbox, setInbox] = useState<NodeEnvelope[]>([])
+  const [members, setMembers] = useState<MemberRow[]>([])
+  const [radar, setRadar] = useState<RadarEntry[]>([])
+
+  const [route, setRoute] = useState<AppRoute>(() => parseRoute(window.location.pathname))
+  const [sidebarCollapsed, setSidebarCollapsed] = useState(false)
+  const [paletteOpen, setPaletteOpen] = useState(false)
+  const [shortcutsOpen, setShortcutsOpen] = useState(false)
+  const [newPageOpen, setNewPageOpen] = useState(false)
+  const [newPageTitle, setNewPageTitle] = useState('')
+  const [newPageKey, setNewPageKey] = useState('')
+  const [captureNoteNonce, setCaptureNoteNonce] = useState(0)
+
+  const [drawerOpen, setDrawerOpen] = useState(false)
+  const [drawerTab, setDrawerTab] = useState<DrawerTab>('chat')
+  const [drawerNode, setDrawerNode] = useState<NodeEnvelope | null>(null)
+
+  const [streamStatus, setStreamStatus] = useState<StreamStatus>('disconnected')
+  const [streamGapNotice, setStreamGapNotice] = useState<string | null>(null)
+  const [loadError, setLoadError] = useState<string | null>(null)
+
+  const api = useMemo(() => (token ? new ApiClient(token) : null), [token])
+
+  useEffect(() => {
+    document.documentElement.setAttribute('data-theme', theme)
+    localStorage.setItem(THEME_STORAGE_KEY, theme)
+  }, [theme])
+
+  useEffect(() => {
+    const onPopState = () => setRoute(parseRoute(window.location.pathname))
+    window.addEventListener('popstate', onPopState)
+    return () => window.removeEventListener('popstate', onPopState)
+  }, [])
+
+  const navigate = useCallback((next: AppRoute) => {
+    const path = routeToPath(next)
+    if (window.location.pathname !== path) {
+      window.history.pushState({}, '', path)
+    }
+    setRoute(next)
+  }, [])
+
+  const loadWorkspaceData = useCallback(
+    async (client: ApiClient, wsId: string) => {
+      try {
+        const [projRes, nodesRes, inboxRes, membersRes, radarRes] = await Promise.all([
+          client.listProjects(wsId),
+          client.listNodes(wsId, { limit: 200 }),
+          client.listInbox(wsId),
+          client.listMembers(wsId),
+          client.getRadar(wsId)
+        ])
+        setProjects(projRes.items)
+        const firstProjId = projRes.items[0]?.id ?? ''
+        setSelectedProjectId((prev) =>
+          projRes.items.some((p) => p.id === prev) ? prev : firstProjId
+        )
+        setNodes(nodesRes.items)
+        setInbox(inboxRes.items)
+        setMembers(membersRes.items)
+        setRadar(radarRes.items)
+        setLoadError(null)
+      } catch (err) {
+        setLoadError(formatErrorSentence(err))
+      }
+    },
+    []
+  )
+
+  const bootstrapSession = useCallback(
+    async (bearer: string) => {
+      const client = new ApiClient(bearer)
+      const [sess, wsRes] = await Promise.all([client.session(), client.listWorkspaces()])
+      setSession(sess)
+      setWorkspaces(wsRes.items)
+      localStorage.setItem(TOKEN_STORAGE_KEY, bearer)
+      setToken(bearer)
+
+      const initialWsId =
+        (route.view === 'overview' || route.view === 'module') && route.workspaceId
+          ? route.workspaceId
+          : wsRes.items[0]?.id ?? ''
+
+      if (initialWsId) {
+        setSelectedWorkspaceId(initialWsId)
+        setSidebarCollapsed(localStorage.getItem(`opendkg_sidebar_${initialWsId}`) === '1')
+        if (route.view === 'module') setSelectedModuleId(route.moduleId)
+        await loadWorkspaceData(client, initialWsId)
+      }
+    },
+    [loadWorkspaceData, route]
+  )
+
+  useEffect(() => {
+    if (!token) return
+    void bootstrapSession(token).catch(() => {
+      localStorage.removeItem(TOKEN_STORAGE_KEY)
+      setToken(null)
+      setSession(null)
+    })
+  }, [])
+
+  useEffect(() => {
+    if (!api || !selectedProjectId) {
+      setModules([])
+      return
+    }
+    let cancelled = false
+    void api
+      .listModules(selectedProjectId)
+      .then((res) => {
+        if (!cancelled) setModules(res.items)
+      })
+      .catch(() => {
+        if (!cancelled) setModules([])
+      })
+    return () => {
+      cancelled = true
+    }
+  }, [api, selectedProjectId])
+
+  useEffect(() => {
+    if (!token || !selectedWorkspaceId || !api) return
+    return connectWorkspaceStream({
+      workspaceId: selectedWorkspaceId,
+      token,
+      onStatus: setStreamStatus,
+      onGap: () => setStreamGapNotice('Missed events gap detected; refreshed workspace'),
+      onEvent: () => {
+        void loadWorkspaceData(api, selectedWorkspaceId)
+      }
+    })
+  }, [token, selectedWorkspaceId, api, loadWorkspaceData])
+
+  const openNode = useCallback(
+    (node: NodeEnvelope) => {
+      if (node.type === 'page' || node.type === 'decision') {
+        navigate({ view: 'page', nodeKey: node.key })
+        return
+      }
+      if (node.type === 'note') {
+        navigate({ view: 'notes' })
+        setDrawerNode(node)
+        setDrawerTab('provenance')
+        setDrawerOpen(true)
+        return
+      }
+      if (node.type === 'task') {
+        navigate({ view: 'board' })
+        setDrawerNode(node)
+        setDrawerTab('chat')
+        setDrawerOpen(true)
+        return
+      }
+      if (node.type === 'handoff') {
+        navigate({ view: 'inbox' })
+        return
+      }
+      setDrawerNode(node)
+      setDrawerTab('chat')
+      setDrawerOpen(true)
+    },
+    [navigate]
+  )
+
+  const openDrawer = useCallback((node: NodeEnvelope, tab: DrawerTab) => {
+    setDrawerNode(node)
+    setDrawerTab(tab)
+    setDrawerOpen(true)
+  }, [])
+
+  const shortcutHandlers = useMemo(
+    () => ({
+      onCommandPalette: () => setPaletteOpen((v) => !v),
+      onGoModule: () =>
+        navigate(
+          selectedModuleId
+            ? { view: 'module', workspaceId: selectedWorkspaceId, moduleId: selectedModuleId }
+            : { view: 'overview', workspaceId: selectedWorkspaceId }
+        ),
+      onGoInbox: () => navigate({ view: 'inbox' }),
+      onGoLedger: () => navigate({ view: 'ledger' }),
+      onCaptureNote: () => {
+        navigate({ view: 'notes' })
+        setCaptureNoteNonce((n) => n + 1)
+      },
+      onNewPage: () => setNewPageOpen(true),
+      onHistoryBack: () => window.history.back(),
+      onHistoryForward: () => window.history.forward(),
+      onToggleHelp: () => setShortcutsOpen((v) => !v)
+    }),
+    [navigate, selectedModuleId, selectedWorkspaceId]
+  )
+
+  useKeyboardShortcuts(shortcutHandlers)
+
+  if (!token || !session || !api) {
+    return <AuthGate onAuthenticate={bootstrapSession} />
+  }
+
+  const currentWorkspace = workspaces.find((w) => w.id === selectedWorkspaceId)
+  const currentProject = projects.find((p) => p.id === selectedProjectId)
+  const currentModule = modules.find((m) => m.id === selectedModuleId) ?? null
+
+  const pages = nodes.filter((n) => n.type === 'page' || n.type === 'decision')
+  const notes = nodes.filter((n) => n.type === 'note')
+  const tasks = nodes.filter((n) => n.type === 'task')
+  const sources = [...pages, ...notes]
+
+  const refreshWorkspace = async () => {
+    if (selectedWorkspaceId) {
+      await loadWorkspaceData(api, selectedWorkspaceId)
+    }
+  }
+
+  const createNewPage = async (event: FormEvent) => {
+    event.preventDefault()
+    if (!selectedWorkspaceId || !selectedProjectId || !newPageKey.trim()) return
+    try {
+      const created = await api.createNode({
+        type: 'page',
+        workspaceId: selectedWorkspaceId,
+        projectId: selectedProjectId,
+        moduleId: selectedModuleId,
+        key: newPageKey.trim(),
+        title: newPageTitle.trim() || newPageKey.trim(),
+        body: `# ${newPageTitle.trim() || newPageKey.trim()}\n\n`,
+        status: 'draft'
+      })
+      setNewPageOpen(false)
+      setNewPageTitle('')
+      setNewPageKey('')
+      await refreshWorkspace()
+      navigate({ view: 'page', nodeKey: created.key })
+    } catch (err) {
+      setLoadError(formatErrorSentence(err))
+    }
+  }
+
+  return (
+    <div className="h-screen flex flex-col overflow-hidden" style={{ backgroundColor: 'var(--bg)', color: 'var(--text-primary)' }}>
+      <Topbar
+        workspaceName={currentWorkspace?.name ?? 'Workspace'}
+        projectName={currentProject?.name ?? ''}
+        moduleName={currentModule?.name ?? null}
+        principalName={session.principal.displayName}
+        principalKind={session.principal.kind}
+        theme={theme}
+        streamStatus={streamStatus}
+        streamGapNotice={streamGapNotice}
+        onToggleSidebar={() => {
+          setSidebarCollapsed((prev) => {
+            const next = !prev
+            if (selectedWorkspaceId) {
+              localStorage.setItem(`opendkg_sidebar_${selectedWorkspaceId}`, next ? '1' : '0')
+            }
+            return next
+          })
+        }}
+        onOpenPalette={() => setPaletteOpen(true)}
+        onToggleTheme={() => setTheme((prev) => (prev === 'dark' ? 'light' : 'dark'))}
+        onToggleShortcuts={() => setShortcutsOpen((prev) => !prev)}
+        onSignOut={() => {
+          localStorage.removeItem(TOKEN_STORAGE_KEY)
+          setToken(null)
+          setSession(null)
+        }}
+      />
+
+      <div className="flex-1 flex min-h-0 overflow-hidden">
+        <Sidebar
+          collapsed={sidebarCollapsed}
+          workspaces={workspaces}
+          projects={projects}
+          modules={modules}
+          selectedWorkspaceId={selectedWorkspaceId}
+          selectedProjectId={selectedProjectId}
+          selectedModuleId={selectedModuleId}
+          route={route}
+          inboxUnread={inbox.length}
+          onSelectWorkspace={(wsId) => {
+            setSelectedWorkspaceId(wsId)
+            setSelectedModuleId(null)
+            setSidebarCollapsed(localStorage.getItem(`opendkg_sidebar_${wsId}`) === '1')
+            void loadWorkspaceData(api, wsId)
+            navigate({ view: 'overview', workspaceId: wsId })
+          }}
+          onSelectProject={(projId) => {
+            setSelectedProjectId(projId)
+            setSelectedModuleId(null)
+          }}
+          onSelectModule={setSelectedModuleId}
+          onNavigate={navigate}
+        />
+
+        <main className="flex-1 overflow-y-auto min-w-0">
+          {loadError && (
+            <div
+              role="alert"
+              className="m-4 rounded-[6px] border px-3 py-2 text-xs"
+              style={{ borderColor: 'var(--danger)', color: 'var(--danger)', backgroundColor: 'var(--surface-2)' }}
+            >
+              {loadError}
+            </div>
+          )}
+
+          {(route.view === 'overview' || route.view === 'module') && (
+            <ModuleHomeView
+              workspaceId={selectedWorkspaceId}
+              hasProject={Boolean(selectedProjectId)}
+              selectedModule={currentModule}
+              nodes={nodes}
+              inbox={inbox}
+              radar={radar}
+              onOpenNode={openNode}
+              onNavigate={navigate}
+              onNewPage={() => setNewPageOpen(true)}
+            />
+          )}
+
+          {route.view === 'page' && (
+            <WikiPageView
+              api={api}
+              workspaceId={selectedWorkspaceId}
+              projectId={selectedProjectId}
+              moduleId={selectedModuleId}
+              principalKind={session.principal.kind}
+              selectedNodeKey={route.nodeKey}
+              pages={pages}
+              onSelectNodeKey={(key) => navigate({ view: 'page', nodeKey: key })}
+              onOpenNode={openNode}
+              onOpenDrawer={openDrawer}
+              onNodeChanged={refreshWorkspace}
+              onNewPage={() => setNewPageOpen(true)}
+            />
+          )}
+
+          {route.view === 'notes' && (
+            <NotesGridView
+              api={api}
+              workspaceId={selectedWorkspaceId}
+              projectId={selectedProjectId}
+              moduleId={selectedModuleId}
+              captureRequested={captureNoteNonce}
+              onOpenDrawer={openDrawer}
+              onNotesChanged={refreshWorkspace}
+            />
+          )}
+
+          {route.view === 'notebook' && (
+            <NotebookView
+              api={api}
+              workspaceId={selectedWorkspaceId}
+              projectId={selectedProjectId}
+              moduleId={selectedModuleId}
+              notebookId={route.notebookId}
+              sources={sources}
+              notes={notes}
+              onOpenNode={openNode}
+              onCreatedNote={refreshWorkspace}
+            />
+          )}
+
+          {route.view === 'board' && (
+            <TaskBoardView
+              api={api}
+              workspaceId={selectedWorkspaceId}
+              projectId={selectedProjectId}
+              moduleId={selectedModuleId}
+              principalId={session.principal.id}
+              tasks={tasks}
+              onOpenDrawer={openDrawer}
+              onTasksChanged={refreshWorkspace}
+            />
+          )}
+
+          {route.view === 'inbox' && (
+            <InboxView
+              api={api}
+              workspaceId={selectedWorkspaceId}
+              projectId={selectedProjectId}
+              moduleId={selectedModuleId}
+              members={members}
+              handoffs={inbox}
+              onOpenDrawer={openDrawer}
+              onChanged={refreshWorkspace}
+            />
+          )}
+
+          {route.view === 'github' && (
+            <GitHubView
+              api={api}
+              workspaceId={selectedWorkspaceId}
+              nodes={nodes}
+              onLinked={refreshWorkspace}
+            />
+          )}
+
+          {route.view === 'ledger' && (
+            <LedgerView
+              api={api}
+              workspaceId={selectedWorkspaceId}
+              members={members}
+              modules={modules}
+              onRolledBack={refreshWorkspace}
+            />
+          )}
+
+          {route.view === 'settings' && (
+            <SettingsView
+              api={api}
+              workspaceId={selectedWorkspaceId}
+              projectId={selectedProjectId}
+              members={members}
+              projects={projects}
+              modules={modules}
+              onUpdated={refreshWorkspace}
+            />
+          )}
+        </main>
+
+        <ContextDrawer
+          open={drawerOpen}
+          tab={drawerTab}
+          node={drawerNode}
+          api={api}
+          allNodes={nodes}
+          onSelectTab={setDrawerTab}
+          onClose={() => setDrawerOpen(false)}
+          onNodeUpdated={(updated) => {
+            setDrawerNode(updated)
+            void refreshWorkspace()
+          }}
+          onOpenNode={openNode}
+        />
+      </div>
+
+      <CommandPalette
+        open={paletteOpen}
+        api={api}
+        workspaceId={selectedWorkspaceId}
+        moduleId={selectedModuleId}
+        onClose={() => setPaletteOpen(false)}
+        onNavigate={navigate}
+        onOpenNode={openNode}
+        onTriggerNewPage={() => setNewPageOpen(true)}
+        onTriggerNewNote={() => {
+          navigate({ view: 'notes' })
+          setCaptureNoteNonce((n) => n + 1)
+        }}
+      />
+
+      {newPageOpen && (
+        <div
+          className="fixed inset-0 z-50 flex items-center justify-center p-4"
+          style={{ backgroundColor: 'rgba(0,0,0,0.55)' }}
+          onClick={() => setNewPageOpen(false)}
+        >
+          <form
+            role="dialog"
+            aria-modal="true"
+            aria-label="Create new page"
+            onClick={(e) => e.stopPropagation()}
+            onSubmit={(e) => void createNewPage(e)}
+            className="w-full max-w-md rounded-[14px] border p-5 space-y-3"
+            style={{ backgroundColor: 'var(--surface-1)', borderColor: 'var(--border-strong)' }}
+          >
+            <h2 className="text-base font-semibold">New page</h2>
+            <div>
+              <label className="block text-xs mb-1" style={{ color: 'var(--text-secondary)' }}>
+                Title
+              </label>
+              <input
+                type="text"
+                value={newPageTitle}
+                onChange={(e) => setNewPageTitle(e.target.value)}
+                placeholder="Getting started"
+                className="w-full rounded-[6px] border px-3 py-1.5 text-sm"
+                style={{ backgroundColor: 'var(--surface-2)', borderColor: 'var(--border)', color: 'var(--text-primary)' }}
+              />
+            </div>
+            <div>
+              <label className="block text-xs mb-1" style={{ color: 'var(--text-secondary)' }}>
+                Slug key (slash path)
+              </label>
+              <input
+                type="text"
+                required
+                value={newPageKey}
+                onChange={(e) => setNewPageKey(e.target.value)}
+                placeholder="guide/getting-started"
+                className="w-full rounded-[6px] border px-3 py-1.5 text-sm font-mono"
+                style={{ backgroundColor: 'var(--surface-2)', borderColor: 'var(--border)', color: 'var(--text-primary)' }}
+              />
+            </div>
+            <div className="flex justify-end gap-2 pt-2">
+              <button
+                type="button"
+                onClick={() => setNewPageOpen(false)}
+                className="px-3 py-1.5 rounded-[6px] border text-xs cursor-pointer"
+                style={{ borderColor: 'var(--border)' }}
+              >
+                Cancel
+              </button>
+              <button
+                type="submit"
+                className="px-3 py-1.5 rounded-[6px] text-xs font-medium text-white cursor-pointer"
+                style={{ backgroundColor: 'var(--accent)' }}
+              >
+                Create page
+              </button>
+            </div>
+          </form>
+        </div>
+      )}
+
+      {shortcutsOpen && (
+        <div
+          className="fixed inset-0 z-50 flex items-center justify-center p-4"
+          style={{ backgroundColor: 'rgba(0,0,0,0.55)' }}
+          onClick={() => setShortcutsOpen(false)}
+        >
+          <div
+            role="dialog"
+            aria-modal="true"
+            aria-label="Keyboard shortcuts"
+            onClick={(e) => e.stopPropagation()}
+            className="w-full max-w-sm rounded-[14px] border p-5 space-y-3 text-xs"
+            style={{ backgroundColor: 'var(--surface-1)', borderColor: 'var(--border-strong)' }}
+          >
+            <h2 className="text-sm font-semibold">Keyboard shortcuts</h2>
+            <ul className="space-y-1.5">
+              <li className="flex justify-between"><span>Command palette</span><kbd className="font-mono">⌘ / Ctrl + K</kbd></li>
+              <li className="flex justify-between"><span>Module home</span><kbd className="font-mono">G then M</kbd></li>
+              <li className="flex justify-between"><span>Handoff Inbox</span><kbd className="font-mono">G then I</kbd></li>
+              <li className="flex justify-between"><span>Activity Ledger</span><kbd className="font-mono">G then L</kbd></li>
+              <li className="flex justify-between"><span>Capture note</span><kbd className="font-mono">C</kbd></li>
+              <li className="flex justify-between"><span>New page</span><kbd className="font-mono">N</kbd></li>
+              <li className="flex justify-between"><span>Back / Forward</span><kbd className="font-mono">[ / ]</kbd></li>
+            </ul>
+            <button
+              type="button"
+              onClick={() => setShortcutsOpen(false)}
+              className="w-full py-1.5 rounded-[6px] border text-xs cursor-pointer"
+              style={{ borderColor: 'var(--border)' }}
+            >
+              Close
+            </button>
+          </div>
+        </div>
+      )}
+    </div>
+  )
+}

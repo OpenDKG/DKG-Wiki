@@ -12,7 +12,9 @@
   "scripts": {
     "typecheck": "pnpm -r typecheck",
     "test": "pnpm -r test",
-    "dev:api": "pnpm --filter @opendkg/api dev"
+    "dev:api": "pnpm --filter @opendkg/api dev",
+    "dev:web": "pnpm --filter @opendkg/web dev",
+    "build:web": "pnpm --filter @opendkg/web build"
   },
   "devDependencies": {
     "@types/better-sqlite3": "^9.6.0",
