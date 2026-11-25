@@ -102,7 +102,7 @@ export function createMemoryOutboxHandlers(input: {
       await memory.putWM(ref)
 
       const peers = await memory.listActivePeers(node.workspaceId)
-      if (peers.length > 0 || node.moduleId !== null) {
+      if (peers.length > 0 || node.moduleId !== null || node.type === 'handoff') {
         await memory.promoteToSWM(
           ref,
           peers.map((peer) => peer.id)

@@ -13,6 +13,7 @@ import {
   createTeamStore,
   migrate,
   openSqliteDatabase,
+  type IdentityStore,
   type MemoryStore,
   type NodeStore
 } from '@opendkg/db'
@@ -32,6 +33,7 @@ import { drainOutbox } from '../src/worker.js'
 interface Ctx {
   base: string
   store: NodeStore
+  identity: IdentityStore
   memoryStore: MemoryStore
   adapter: FakeDkgAdapter
   memory: MemoryService
@@ -41,6 +43,8 @@ interface Ctx {
     workspaceId: string
     projectId: string
     moduleId: string
+    memberId: string
+    agentId: string
   }
   close(): Promise<void>
 }
@@ -116,6 +120,7 @@ async function startCtx(): Promise<Ctx> {
   return {
     base: `http://127.0.0.1:${port}`,
     store,
+    identity,
     memoryStore,
     adapter,
     memory,
@@ -124,7 +129,9 @@ async function startCtx(): Promise<Ctx> {
     ids: {
       workspaceId: workspace.id,
       projectId: project.id,
-      moduleId: mod.id
+      moduleId: mod.id,
+      memberId: member.id,
+      agentId: agent.id
     },
     async close() {
       await new Promise<void>((resolve) => server.close(() => resolve()))
@@ -284,5 +291,85 @@ describe('memory routes, outbox handler, acks, publish, rehydrate (#76)', () => 
     expect(rehydrateBody.fidelity).toBe('restored')
     expect(rehydrateBody.hashMatches).toBe(true)
     expect((await ctx.memory.verify(receipt.revisionId)).fidelity).toBe('confirmed')
+  })
+
+  it('always promotes handoff nodes to SWM without peers/module and completes Agent A -> Agent B ACK -> Human archive (#43)', async () => {
+    // Dedicated workspace with zero active peers to prove handoff promotes to SWM even without peers or moduleId
+    const ws = await ctx.identity.createWorkspace({ slug: 'handoff-ws', name: 'Handoff WS' })
+    const proj = await ctx.identity.createProject({ workspaceId: ws.id, slug: 'core', name: 'Core' })
+    const human = await ctx.identity.createPrincipal({ kind: 'human', displayName: 'Reviewer' })
+    const agentA = await ctx.identity.createPrincipal({
+      kind: 'agent',
+      displayName: 'Agent A',
+      ownerPrincipalId: human.id
+    })
+    const agentB = await ctx.identity.createPrincipal({
+      kind: 'agent',
+      displayName: 'Agent B',
+      ownerPrincipalId: human.id
+    })
+    for (const p of [human, agentA, agentB]) {
+      await ctx.identity.createMembership({ workspaceId: ws.id, principalId: p.id, role: 'admin' })
+    }
+    const humanTok = generateToken()
+    const agentATok = generateToken()
+    const agentBTok = generateToken()
+    await ctx.identity.createToken({ principalId: human.id, tokenHash: hashToken(humanTok), label: 'h' })
+    await ctx.identity.createToken({ principalId: agentA.id, tokenHash: hashToken(agentATok), label: 'a' })
+    await ctx.identity.createToken({ principalId: agentB.id, tokenHash: hashToken(agentBTok), label: 'b' })
+
+    const handoffRes = await fetch(`${ctx.base}/api/v1/handoffs`, {
+      method: 'POST',
+      headers: auth(agentATok),
+      body: JSON.stringify({
+        workspaceId: ws.id,
+        projectId: proj.id,
+        moduleId: null,
+        toPrincipalId: agentB.id,
+        summary: 'Review auth state machine',
+        nextSteps: ['Verify lease contention tests']
+      })
+    })
+    expect(handoffRes.status).toBe(201)
+    const handoff = (await handoffRes.json()) as NodeEnvelope
+
+    const drained = await drainOutbox({
+      store: ctx.store,
+      leaseOwner: 'handoff-worker',
+      handlers: createMemoryOutboxHandlers({ store: ctx.store, memory: ctx.memory }),
+      strictConsumers: ['memory.publish']
+    })
+    expect(drained.failed).toBe(0)
+
+    const receipts = await ctx.memory.queryMemory(ws.id)
+    expect(receipts).toHaveLength(1)
+    expect(receipts[0]?.tier).toBe('swm')
+    expect(receipts[0]?.deliveryState).toBe('LOCAL_ONLY')
+    expect(receipts[0]?.dkgRef).toContain('swm://')
+
+    // Agent B receives and acknowledges the handoff
+    const ackRes = await fetch(`${ctx.base}/api/v1/handoffs/${handoff.id}/ack`, {
+      method: 'POST',
+      headers: auth(agentBTok)
+    })
+    expect(ackRes.status).toBe(200)
+    expect(((await ackRes.json()) as NodeEnvelope).status).toBe('acknowledged')
+
+    // Human reviews and publishes handoff to Persistent Archive
+    const pubRes = await fetch(`${ctx.base}/api/v1/nodes/${handoff.id}/publish`, {
+      method: 'POST',
+      headers: auth(humanTok)
+    })
+    expect(pubRes.status).toBe(200)
+    const pubData = (await pubRes.json()) as { manifest: { state: string; dkgRef: string } }
+    expect(pubData.manifest.state).toBe('CONFIRMED')
+    expect(pubData.manifest.dkgRef).toContain('ual://')
+
+    const prov = (await (
+      await fetch(`${ctx.base}/api/v1/nodes/${handoff.id}/provenance`, { headers: auth(humanTok) })
+    ).json()) as { archiveState: string | null; dkgRef: string | null; fidelity: string }
+    expect(prov.archiveState).toBe('CONFIRMED')
+    expect(prov.dkgRef).toBe(pubData.manifest.dkgRef)
+    expect(prov.fidelity).toBe('confirmed')
   })
 })
