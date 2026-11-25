@@ -34,6 +34,15 @@ export interface InvitationRow {
   revokedAt: string | null
 }
 
+export interface AgentRow {
+  id: string
+  displayName: string
+  ownerPrincipalId: string | null
+  status: 'active' | 'suspended' | 'revoked'
+  capabilities: string[]
+  role: Role
+}
+
 export interface ModuleSummaryRow {
   moduleId: string
   workspaceId: string
@@ -50,6 +59,7 @@ export interface TeamStore {
   listModules(projectId: string): Promise<ModuleRow[]>
   listModulesForWorkspace(workspaceId: string): Promise<ModuleRow[]>
   listMembers(workspaceId: string): Promise<MemberRow[]>
+  listAgents(workspaceId: string): Promise<AgentRow[]>
   removeMembership(workspaceId: string, membershipId: string): Promise<boolean>
   createInvitation(input: {
     workspaceId: string
@@ -190,6 +200,26 @@ function createPgTeamStore(handle: Extract<DbHandle, { dialect: 'postgres' }>): 
       return rows.map((row) => mapMember(row as Record<string, unknown>))
     },
 
+    async listAgents(workspaceId) {
+      const { rows } = await pool.query(
+        `SELECT DISTINCT p.id, p.display_name, p.owner_principal_id, p.status, p.capabilities_json, m.role
+           FROM principals p JOIN memberships m ON m.principal_id = p.id
+          WHERE m.workspace_id = $1 AND p.kind = 'agent'
+          ORDER BY p.display_name`,
+        [workspaceId]
+      )
+      return rows.map((row) => ({
+        id: String(row.id),
+        displayName: String(row.display_name),
+        ownerPrincipalId: (row.owner_principal_id ?? null) as string | null,
+        status: row.status as AgentRow['status'],
+        capabilities: Array.isArray(row.capabilities_json)
+          ? (row.capabilities_json as string[])
+          : (JSON.parse(String(row.capabilities_json ?? '[]')) as string[]),
+        role: row.role as Role
+      }))
+    },
+
     async removeMembership(workspaceId, membershipId) {
       const { rowCount } = await pool.query('DELETE FROM memberships WHERE id = $1 AND workspace_id = $2', [
         membershipId,
@@ -314,6 +344,24 @@ function createSqliteTeamStore(handle: Extract<DbHandle, { dialect: 'sqlite' }>)
           WHERE m.workspace_id = ? ORDER BY p.display_name`,
         workspaceId
       ).map(mapMember)
+    },
+
+    async listAgents(workspaceId) {
+      const rows = all(
+        `SELECT DISTINCT p.id, p.display_name, p.owner_principal_id, p.status, p.capabilities_json, m.role
+            FROM principals p JOIN memberships m ON m.principal_id = p.id
+           WHERE m.workspace_id = ? AND p.kind = 'agent'
+           ORDER BY p.display_name`,
+        workspaceId
+      )
+      return rows.map((row) => ({
+        id: String(row.id),
+        displayName: String(row.display_name),
+        ownerPrincipalId: (row.owner_principal_id ?? null) as string | null,
+        status: row.status as AgentRow['status'],
+        capabilities: JSON.parse(String(row.capabilities_json ?? '[]')) as string[],
+        role: row.role as Role
+      }))
     },
 
     async removeMembership(workspaceId, membershipId) {

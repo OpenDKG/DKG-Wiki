@@ -9,6 +9,7 @@ export interface PrincipalRow {
   displayName: string
   ownerPrincipalId: string | null
   status: 'active' | 'suspended' | 'revoked'
+  capabilities: string[]
 }
 
 export interface MembershipRow {
@@ -57,7 +58,9 @@ export interface IdentityStore {
     kind: PrincipalRow['kind']
     displayName: string
     ownerPrincipalId?: string | null
+    capabilities?: string[]
   }): Promise<PrincipalRow>
+  revokePrincipal(id: string): Promise<void>
   createMembership(input: {
     workspaceId: string
     principalId: string
@@ -82,13 +85,20 @@ function iso(value: Raw): string | null {
   return Number.isNaN(parsed.getTime()) ? value : parsed.toISOString()
 }
 
+function readCapabilities(value: unknown): string[] {
+  if (Array.isArray(value)) return value as string[]
+  if (typeof value === 'string') return JSON.parse(value) as string[]
+  return []
+}
+
 function mapPrincipal(row: Record<string, unknown>): PrincipalRow {
   return {
     id: String(row.id),
     kind: row.kind as PrincipalRow['kind'],
     displayName: String(row.display_name ?? row.displayName),
     ownerPrincipalId: (row.owner_principal_id ?? row.ownerPrincipalId ?? null) as string | null,
-    status: row.status as PrincipalRow['status']
+    status: row.status as PrincipalRow['status'],
+    capabilities: readCapabilities(row.capabilities_json ?? row.capabilitiesJson ?? row.capabilities)
   }
 }
 
@@ -192,11 +202,12 @@ function createPgIdentityStore(handle: Extract<DbHandle, { dialect: 'postgres' }
         kind: input.kind,
         displayName: input.displayName,
         ownerPrincipalId: input.ownerPrincipalId ?? null,
-        status: 'active'
+        status: 'active',
+        capabilities: input.capabilities ?? []
       }
       await pool.query(
-        'INSERT INTO principals (id, kind, display_name, owner_principal_id, status, created_at) VALUES ($1,$2,$3,$4,$5,$6)',
-        [row.id, row.kind, row.displayName, row.ownerPrincipalId, row.status, now()]
+        'INSERT INTO principals (id, kind, display_name, owner_principal_id, status, capabilities_json, created_at) VALUES ($1,$2,$3,$4,$5,$6::jsonb,$7)',
+        [row.id, row.kind, row.displayName, row.ownerPrincipalId, row.status, JSON.stringify(row.capabilities), now()]
       )
       return row
     },
@@ -214,6 +225,10 @@ function createPgIdentityStore(handle: Extract<DbHandle, { dialect: 'postgres' }
         [row.id, row.workspaceId, row.principalId, row.role, row.moduleId, now()]
       )
       return row
+    },
+
+    async revokePrincipal(id) {
+      await pool.query("UPDATE principals SET status = 'revoked' WHERE id = $1", [id])
     },
 
     async createToken(input) {
@@ -307,13 +322,14 @@ function createSqliteIdentityStore(handle: Extract<DbHandle, { dialect: 'sqlite'
         kind: input.kind,
         displayName: input.displayName,
         ownerPrincipalId: input.ownerPrincipalId ?? null,
-        status: 'active'
+        status: 'active',
+        capabilities: input.capabilities ?? []
       }
       raw
         .prepare(
-          'INSERT INTO principals (id, kind, display_name, owner_principal_id, status, created_at) VALUES (?,?,?,?,?,?)'
+          'INSERT INTO principals (id, kind, display_name, owner_principal_id, status, capabilities_json, created_at) VALUES (?,?,?,?,?,?,?)'
         )
-        .run(row.id, row.kind, row.displayName, row.ownerPrincipalId, row.status, now())
+        .run(row.id, row.kind, row.displayName, row.ownerPrincipalId, row.status, JSON.stringify(row.capabilities), now())
       return row
     },
 
@@ -331,6 +347,10 @@ function createSqliteIdentityStore(handle: Extract<DbHandle, { dialect: 'sqlite'
         )
         .run(row.id, row.workspaceId, row.principalId, row.role, row.moduleId, now())
       return row
+    },
+
+    async revokePrincipal(id) {
+      raw.prepare("UPDATE principals SET status = 'revoked' WHERE id = ?").run(id)
     },
 
     async createToken(input) {

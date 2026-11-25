@@ -11,6 +11,7 @@
     "start": "node --experimental-strip-types src/main.ts"
   },
   "dependencies": {
+    "@opendkg/agents": "workspace:*",
     "@opendkg/db": "workspace:*",
     "@opendkg/identity": "workspace:*",
     "@opendkg/shared": "workspace:*",

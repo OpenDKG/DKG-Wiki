@@ -118,6 +118,8 @@ export function createSqliteStore(handle: SqliteHandle): NodeStore {
         updatedAt: now,
         deletedAt: null,
         dkgRef: null,
+        leaseOwner: null,
+        leaseExpiresAt: null,
         metaJson: JSON.stringify(input.meta ?? {})
       }
 

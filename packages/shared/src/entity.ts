@@ -72,6 +72,9 @@ export interface NodeEnvelope {
   readonly deletedAt: string | null
   /** Set only once the revision reached persistent provenance. */
   readonly dkgRef: string | null
+  /** Operational lease for tasks; not part of the entity version. */
+  readonly leaseOwner: string | null
+  readonly leaseExpiresAt: string | null
   readonly meta: Readonly<Record<string, unknown>>
 }
 

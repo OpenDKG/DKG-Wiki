@@ -49,6 +49,7 @@ export const principals = pgTable('principals', {
   kind: text('kind', { enum: ['human', 'agent', 'system'] }).notNull(),
   displayName: text('display_name').notNull(),
   ownerPrincipalId: text('owner_principal_id'),
+  capabilitiesJson: jsonb('capabilities_json').$type<string[]>().notNull().default([]),
   status: text('status', { enum: ['active', 'suspended', 'revoked'] })
     .notNull()
     .default('active'),
@@ -101,6 +102,8 @@ export const nodes = pgTable(
     updatedAt: at('updated_at').notNull(),
     deletedAt: at('deleted_at'),
     dkgRef: text('dkg_ref'),
+    leaseOwner: text('lease_owner'),
+    leaseExpiresAt: at('lease_expires_at'),
     metaJson: jsonb('meta_json').$type<Record<string, unknown>>().notNull().default({})
   },
   (table) => [

@@ -32,7 +32,8 @@ const MIGRATIONS = [
   '0003_memory.sql',
   '0004_identity.sql',
   '0005_teams.sql',
-  '0006_knowledge.sql'
+  '0006_knowledge.sql',
+  '0007_agents.sql'
 ]
 
 /** Local mode: one file, WAL, foreign keys enforced. */
