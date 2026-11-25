@@ -4,11 +4,13 @@ import type { Server } from 'node:http'
 import {
   createIdentityStore,
   createNodeStore,
+  createTeamStore,
   migrate,
   openSqliteDatabase,
   type DbHandle,
   type IdentityStore,
-  type NodeStore
+  type NodeStore,
+  type TeamStore
 } from '@opendkg/db'
 import { generateToken, hashToken } from '@opendkg/identity'
 import type { NodeEnvelope } from '@opendkg/shared'
@@ -19,7 +21,8 @@ interface Ctx {
   handle: DbHandle
   store: NodeStore
   identity: IdentityStore
-  tokens: Record<'admin' | 'member' | 'viewer' | 'agent' | 'stranger', string>
+  teams: TeamStore
+  tokens: Record<'admin' | 'member' | 'viewer' | 'agent' | 'stranger' | 'invitee', string>
   ids: {
     workspaceId: string
     projectId: string
@@ -36,6 +39,7 @@ async function startApi(): Promise<Ctx> {
   await migrate(handle)
   const store = createNodeStore(handle)
   const identity = createIdentityStore(handle)
+  const teams = createTeamStore(handle)
 
   const workspace = await identity.createWorkspace({ slug: 'team', name: 'Team' })
   const project = await identity.createProject({ workspaceId: workspace.id, slug: 'core', name: 'Core' })
@@ -46,6 +50,7 @@ async function startApi(): Promise<Ctx> {
   const member = await identity.createPrincipal({ kind: 'human', displayName: 'Member' })
   const viewer = await identity.createPrincipal({ kind: 'human', displayName: 'Viewer' })
   const stranger = await identity.createPrincipal({ kind: 'human', displayName: 'Stranger' })
+  const invitee = await identity.createPrincipal({ kind: 'human', displayName: 'Invitee' })
   const agent = await identity.createPrincipal({
     kind: 'agent',
     displayName: 'Agent',
@@ -58,7 +63,7 @@ async function startApi(): Promise<Ctx> {
   await identity.createMembership({ workspaceId: workspace.id, principalId: agent.id, role: 'member' })
 
   const tokens = {} as Ctx['tokens']
-  for (const [name, principal] of Object.entries({ admin, member, viewer, agent, stranger })) {
+  for (const [name, principal] of Object.entries({ admin, member, viewer, agent, stranger, invitee })) {
     const token = generateToken()
     await identity.createToken({ principalId: principal.id, tokenHash: hashToken(token), label: name })
     tokens[name as keyof Ctx['tokens']] = token
@@ -69,7 +74,7 @@ async function startApi(): Promise<Ctx> {
     expiresAt: new Date(Date.now() - 60_000).toISOString()
   })
 
-  const server: Server = createApiServer({ version: '0.0.0', store, identity })
+  const server: Server = createApiServer({ version: '0.0.0', store, identity, teams })
   await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve))
   const { port } = server.address() as AddressInfo
 
@@ -78,6 +83,7 @@ async function startApi(): Promise<Ctx> {
     handle,
     store,
     identity,
+    teams,
     tokens,
     ids: {
       workspaceId: workspace.id,
@@ -264,5 +270,113 @@ describe('authentication and authorization', () => {
       body: JSON.stringify({ title: 'Stale' })
     })
     expect(stale.status).toBe(409)
+  })
+})
+
+describe('teams, invitations and radar', () => {
+  it('lets an admin create projects and modules while a member cannot', async () => {
+    const created = await fetch(`${ctx.base}/api/v1/workspaces/${ctx.ids.workspaceId}/projects`, {
+      method: 'POST',
+      headers: auth(ctx.tokens.admin),
+      body: JSON.stringify({ slug: 'second', name: 'Second' })
+    })
+    expect(created.status).toBe(201)
+    const project = (await created.json()) as { id: string }
+
+    const module = await fetch(`${ctx.base}/api/v1/projects/${project.id}/modules`, {
+      method: 'POST',
+      headers: auth(ctx.tokens.admin),
+      body: JSON.stringify({ slug: 'worker', name: 'Worker' })
+    })
+    expect(module.status).toBe(201)
+
+    const denied = await fetch(`${ctx.base}/api/v1/workspaces/${ctx.ids.workspaceId}/projects`, {
+      method: 'POST',
+      headers: auth(ctx.tokens.member),
+      body: JSON.stringify({ slug: 'nope', name: 'Nope' })
+    })
+    expect(denied.status).toBe(403)
+  })
+
+  it('lists members for any reader and lets only an admin change them', async () => {
+    const list = await fetch(`${ctx.base}/api/v1/workspaces/${ctx.ids.workspaceId}/members`, {
+      headers: auth(ctx.tokens.viewer)
+    })
+    expect(list.status).toBe(200)
+    const body = (await list.json()) as { items: { displayName: string }[] }
+    expect(body.items.map((item) => item.displayName)).toContain('Member')
+
+    const session = await fetch(`${ctx.base}/api/v1/session`, { headers: auth(ctx.tokens.admin) })
+    const adminSession = (await session.json()) as { principal: { id: string } }
+
+    const denied = await fetch(`${ctx.base}/api/v1/workspaces/${ctx.ids.workspaceId}/members`, {
+      method: 'POST',
+      headers: auth(ctx.tokens.member),
+      body: JSON.stringify({ principalId: ctx.ids.memberId, role: 'admin' })
+    })
+    expect(denied.status).toBe(403)
+
+    const added = await fetch(`${ctx.base}/api/v1/workspaces/${ctx.ids.workspaceId}/members`, {
+      method: 'POST',
+      headers: auth(ctx.tokens.admin),
+      body: JSON.stringify({ principalId: adminSession.principal.id, role: 'maintainer' })
+    })
+    expect(added.status).toBe(201)
+  })
+
+  it('issues an invitation and lets another principal accept it', async () => {
+    const before = await fetch(`${ctx.base}/api/v1/workspaces?`, { headers: auth(ctx.tokens.invitee) })
+    const beforeBody = (await before.json()) as { items: unknown[] }
+    expect(beforeBody.items).toHaveLength(0)
+
+    const created = await fetch(`${ctx.base}/api/v1/workspaces/${ctx.ids.workspaceId}/invitations`, {
+      method: 'POST',
+      headers: auth(ctx.tokens.admin),
+      body: JSON.stringify({ role: 'member', label: 'invite' })
+    })
+    expect(created.status).toBe(201)
+    const invitation = (await created.json()) as { token: string }
+
+    const accepted = await fetch(`${ctx.base}/api/v1/invitations/accept`, {
+      method: 'POST',
+      headers: auth(ctx.tokens.invitee),
+      body: JSON.stringify({ token: invitation.token })
+    })
+    expect(accepted.status).toBe(200)
+
+    const after = await fetch(`${ctx.base}/api/v1/workspaces`, { headers: auth(ctx.tokens.invitee) })
+    const afterBody = (await after.json()) as { items: { id: string }[] }
+    expect(afterBody.items).toHaveLength(1)
+
+    const reuse = await fetch(`${ctx.base}/api/v1/invitations/accept`, {
+      method: 'POST',
+      headers: auth(ctx.tokens.invitee),
+      body: JSON.stringify({ token: invitation.token })
+    })
+    expect(reuse.status).toBe(404)
+  })
+
+  it('publishes a module summary to the radar for admins only', async () => {
+    const denied = await fetch(`${ctx.base}/api/v1/modules/${ctx.ids.moduleId}/summary`, {
+      method: 'PUT',
+      headers: auth(ctx.tokens.member),
+      body: JSON.stringify({ summary: 'blocked on auth' })
+    })
+    expect(denied.status).toBe(403)
+
+    const ok = await fetch(`${ctx.base}/api/v1/modules/${ctx.ids.moduleId}/summary`, {
+      method: 'PUT',
+      headers: auth(ctx.tokens.admin),
+      body: JSON.stringify({ summary: 'auth contract frozen' })
+    })
+    expect(ok.status).toBe(200)
+
+    const radar = await fetch(`${ctx.base}/api/v1/workspaces/${ctx.ids.workspaceId}/radar`, {
+      headers: auth(ctx.tokens.viewer)
+    })
+    expect(radar.status).toBe(200)
+    const body = (await radar.json()) as { items: { module: { id: string }; summary: { summary: string } | null }[] }
+    const entry = body.items.find((item) => item.module.id === ctx.ids.moduleId)
+    expect(entry?.summary?.summary).toBe('auth contract frozen')
   })
 })

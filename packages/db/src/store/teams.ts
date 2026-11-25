@@ -1,0 +1,386 @@
+import { uuidv7 } from '@opendkg/core'
+import type { DbHandle } from '../client.js'
+import type { ModuleRow, Role, WorkspaceRow } from './identity.js'
+
+export interface ProjectRow {
+  id: string
+  workspaceId: string
+  slug: string
+  name: string
+  createdAt: string
+}
+
+export interface MemberRow {
+  membershipId: string
+  principalId: string
+  displayName: string
+  kind: 'human' | 'agent' | 'system'
+  role: Role
+  moduleId: string | null
+}
+
+export interface InvitationRow {
+  id: string
+  workspaceId: string
+  role: Role
+  moduleId: string | null
+  tokenHash: string
+  label: string
+  createdBy: string
+  createdAt: string
+  expiresAt: string
+  acceptedAt: string | null
+  acceptedBy: string | null
+  revokedAt: string | null
+}
+
+export interface ModuleSummaryRow {
+  moduleId: string
+  workspaceId: string
+  summary: string
+  updatedBy: string
+  updatedAt: string
+}
+
+export interface TeamStore {
+  listWorkspacesForPrincipal(principalId: string): Promise<WorkspaceRow[]>
+  getProject(id: string): Promise<ProjectRow | null>
+  listProjects(workspaceId: string): Promise<ProjectRow[]>
+  getModule(id: string): Promise<ModuleRow | null>
+  listModules(projectId: string): Promise<ModuleRow[]>
+  listModulesForWorkspace(workspaceId: string): Promise<ModuleRow[]>
+  listMembers(workspaceId: string): Promise<MemberRow[]>
+  removeMembership(workspaceId: string, membershipId: string): Promise<boolean>
+  createInvitation(input: {
+    workspaceId: string
+    role: Role
+    moduleId?: string | null
+    tokenHash: string
+    label?: string
+    createdBy: string
+    expiresAt: string
+  }): Promise<InvitationRow>
+  findInvitation(tokenHash: string): Promise<InvitationRow | null>
+  acceptInvitation(id: string, principalId: string): Promise<void>
+  upsertSummary(input: {
+    moduleId: string
+    workspaceId: string
+    summary: string
+    updatedBy: string
+  }): Promise<ModuleSummaryRow>
+  listSummaries(workspaceId: string): Promise<ModuleSummaryRow[]>
+}
+
+type Raw = string | Date | null
+
+function iso(value: Raw): string | null {
+  if (value === null) return null
+  if (value instanceof Date) return value.toISOString()
+  const parsed = new Date(value)
+  return Number.isNaN(parsed.getTime()) ? value : parsed.toISOString()
+}
+
+const mapProject = (row: Record<string, unknown>): ProjectRow => ({
+  id: String(row.id),
+  workspaceId: String(row.workspace_id ?? row.workspaceId),
+  slug: String(row.slug),
+  name: String(row.name),
+  createdAt: iso(row.created_at as Raw ?? row.createdAt as Raw)!
+})
+
+const mapModule = (row: Record<string, unknown>): ModuleRow => ({
+  id: String(row.id),
+  projectId: String(row.project_id ?? row.projectId),
+  slug: String(row.slug),
+  name: String(row.name)
+})
+
+const mapMember = (row: Record<string, unknown>): MemberRow => ({
+  membershipId: String(row.membership_id ?? row.membershipId),
+  principalId: String(row.principal_id ?? row.principalId),
+  displayName: String(row.display_name ?? row.displayName),
+  kind: (row.kind ?? 'human') as MemberRow['kind'],
+  role: row.role as Role,
+  moduleId: (row.module_id ?? row.moduleId ?? null) as string | null
+})
+
+const mapInvitation = (row: Record<string, unknown>): InvitationRow => ({
+  id: String(row.id),
+  workspaceId: String(row.workspace_id ?? row.workspaceId),
+  role: row.role as Role,
+  moduleId: (row.module_id ?? row.moduleId ?? null) as string | null,
+  tokenHash: String(row.token_hash ?? row.tokenHash),
+  label: String(row.label ?? ''),
+  createdBy: String(row.created_by ?? row.createdBy),
+  createdAt: iso(row.created_at as Raw ?? row.createdAt as Raw)!,
+  expiresAt: iso(row.expires_at as Raw ?? row.expiresAt as Raw)!,
+  acceptedAt: iso((row.accepted_at ?? row.acceptedAt ?? null) as Raw),
+  acceptedBy: (row.accepted_by ?? row.acceptedBy ?? null) as string | null,
+  revokedAt: iso((row.revoked_at ?? row.revokedAt ?? null) as Raw)
+})
+
+const mapSummary = (row: Record<string, unknown>): ModuleSummaryRow => ({
+  moduleId: String(row.module_id ?? row.moduleId),
+  workspaceId: String(row.workspace_id ?? row.workspaceId),
+  summary: String(row.summary),
+  updatedBy: String(row.updated_by ?? row.updatedBy),
+  updatedAt: iso(row.updated_at as Raw ?? row.updatedAt as Raw)!
+})
+
+function createPgTeamStore(handle: Extract<DbHandle, { dialect: 'postgres' }>): TeamStore {
+  const { pool } = handle
+
+  return {
+    async listWorkspacesForPrincipal(principalId) {
+      const { rows } = await pool.query(
+        `SELECT DISTINCT w.* FROM workspaces w
+           JOIN memberships m ON m.workspace_id = w.id
+          WHERE m.principal_id = $1
+          ORDER BY w.name`,
+        [principalId]
+      )
+      return rows.map((row) => ({
+        id: String(row.id),
+        slug: String(row.slug),
+        name: String(row.name),
+        createdAt: iso(row.created_at as Raw)!
+      }))
+    },
+
+    async getProject(id) {
+      const { rows } = await pool.query('SELECT * FROM projects WHERE id = $1', [id])
+      return rows[0] ? mapProject(rows[0] as Record<string, unknown>) : null
+    },
+
+    async listProjects(workspaceId) {
+      const { rows } = await pool.query('SELECT * FROM projects WHERE workspace_id = $1 ORDER BY name', [
+        workspaceId
+      ])
+      return rows.map((row) => mapProject(row as Record<string, unknown>))
+    },
+
+    async getModule(id) {
+      const { rows } = await pool.query('SELECT * FROM modules WHERE id = $1', [id])
+      return rows[0] ? mapModule(rows[0] as Record<string, unknown>) : null
+    },
+
+    async listModules(projectId) {
+      const { rows } = await pool.query('SELECT * FROM modules WHERE project_id = $1 ORDER BY name', [
+        projectId
+      ])
+      return rows.map((row) => mapModule(row as Record<string, unknown>))
+    },
+
+    async listModulesForWorkspace(workspaceId) {
+      const { rows } = await pool.query(
+        `SELECT m.* FROM modules m JOIN projects p ON p.id = m.project_id
+          WHERE p.workspace_id = $1 ORDER BY m.name`,
+        [workspaceId]
+      )
+      return rows.map((row) => mapModule(row as Record<string, unknown>))
+    },
+
+    async listMembers(workspaceId) {
+      const { rows } = await pool.query(
+        `SELECT m.id AS membership_id, m.principal_id, m.role, m.module_id, p.display_name, p.kind
+           FROM memberships m JOIN principals p ON p.id = m.principal_id
+          WHERE m.workspace_id = $1 ORDER BY p.display_name`,
+        [workspaceId]
+      )
+      return rows.map((row) => mapMember(row as Record<string, unknown>))
+    },
+
+    async removeMembership(workspaceId, membershipId) {
+      const { rowCount } = await pool.query('DELETE FROM memberships WHERE id = $1 AND workspace_id = $2', [
+        membershipId,
+        workspaceId
+      ])
+      return (rowCount ?? 0) > 0
+    },
+
+    async createInvitation(input) {
+      const row: InvitationRow = {
+        id: uuidv7(),
+        workspaceId: input.workspaceId,
+        role: input.role,
+        moduleId: input.moduleId ?? null,
+        tokenHash: input.tokenHash,
+        label: input.label ?? '',
+        createdBy: input.createdBy,
+        createdAt: new Date().toISOString(),
+        expiresAt: input.expiresAt,
+        acceptedAt: null,
+        acceptedBy: null,
+        revokedAt: null
+      }
+      await pool.query(
+        `INSERT INTO invitations (id, workspace_id, role, module_id, token_hash, label, created_by, created_at, expires_at)
+         VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9)`,
+        [row.id, row.workspaceId, row.role, row.moduleId, row.tokenHash, row.label, row.createdBy, row.createdAt, row.expiresAt]
+      )
+      return row
+    },
+
+    async findInvitation(tokenHash) {
+      const { rows } = await pool.query('SELECT * FROM invitations WHERE token_hash = $1', [tokenHash])
+      return rows[0] ? mapInvitation(rows[0] as Record<string, unknown>) : null
+    },
+
+    async acceptInvitation(id, principalId) {
+      await pool.query('UPDATE invitations SET accepted_at = $2, accepted_by = $3 WHERE id = $1', [
+        id,
+        new Date().toISOString(),
+        principalId
+      ])
+    },
+
+    async upsertSummary(input) {
+      const row: ModuleSummaryRow = {
+        moduleId: input.moduleId,
+        workspaceId: input.workspaceId,
+        summary: input.summary,
+        updatedBy: input.updatedBy,
+        updatedAt: new Date().toISOString()
+      }
+      await pool.query(
+        `INSERT INTO module_summaries (module_id, workspace_id, summary, updated_by, updated_at)
+         VALUES ($1,$2,$3,$4,$5)
+         ON CONFLICT (module_id) DO UPDATE SET
+           summary = EXCLUDED.summary, updated_by = EXCLUDED.updated_by, updated_at = EXCLUDED.updated_at`,
+        [row.moduleId, row.workspaceId, row.summary, row.updatedBy, row.updatedAt]
+      )
+      return row
+    },
+
+    async listSummaries(workspaceId) {
+      const { rows } = await pool.query('SELECT * FROM module_summaries WHERE workspace_id = $1', [
+        workspaceId
+      ])
+      return rows.map((row) => mapSummary(row as Record<string, unknown>))
+    }
+  }
+}
+
+function createSqliteTeamStore(handle: Extract<DbHandle, { dialect: 'sqlite' }>): TeamStore {
+  const { raw } = handle
+  const all = (sql: string, ...params: unknown[]) => raw.prepare(sql).all(...params) as Record<string, unknown>[]
+
+  return {
+    async listWorkspacesForPrincipal(principalId) {
+      return all(
+        `SELECT DISTINCT w.* FROM workspaces w
+           JOIN memberships m ON m.workspace_id = w.id
+          WHERE m.principal_id = ?
+          ORDER BY w.name`,
+        principalId
+      ).map((row) => ({
+        id: String(row.id),
+        slug: String(row.slug),
+        name: String(row.name),
+        createdAt: iso(row.created_at as Raw)!
+      }))
+    },
+
+    async getProject(id) {
+      const row = raw.prepare('SELECT * FROM projects WHERE id = ?').get(id)
+      return row ? mapProject(row as Record<string, unknown>) : null
+    },
+
+    async listProjects(workspaceId) {
+      return all('SELECT * FROM projects WHERE workspace_id = ? ORDER BY name', workspaceId).map(mapProject)
+    },
+
+    async getModule(id) {
+      const row = raw.prepare('SELECT * FROM modules WHERE id = ?').get(id)
+      return row ? mapModule(row as Record<string, unknown>) : null
+    },
+
+    async listModules(projectId) {
+      return all('SELECT * FROM modules WHERE project_id = ? ORDER BY name', projectId).map(mapModule)
+    },
+
+    async listModulesForWorkspace(workspaceId) {
+      return all(
+        `SELECT m.* FROM modules m JOIN projects p ON p.id = m.project_id
+          WHERE p.workspace_id = ? ORDER BY m.name`,
+        workspaceId
+      ).map(mapModule)
+    },
+
+    async listMembers(workspaceId) {
+      return all(
+        `SELECT m.id AS membership_id, m.principal_id, m.role, m.module_id, p.display_name, p.kind
+           FROM memberships m JOIN principals p ON p.id = m.principal_id
+          WHERE m.workspace_id = ? ORDER BY p.display_name`,
+        workspaceId
+      ).map(mapMember)
+    },
+
+    async removeMembership(workspaceId, membershipId) {
+      const info = raw.prepare('DELETE FROM memberships WHERE id = ? AND workspace_id = ?').run(membershipId, workspaceId)
+      return info.changes > 0
+    },
+
+    async createInvitation(input) {
+      const row: InvitationRow = {
+        id: uuidv7(),
+        workspaceId: input.workspaceId,
+        role: input.role,
+        moduleId: input.moduleId ?? null,
+        tokenHash: input.tokenHash,
+        label: input.label ?? '',
+        createdBy: input.createdBy,
+        createdAt: new Date().toISOString(),
+        expiresAt: input.expiresAt,
+        acceptedAt: null,
+        acceptedBy: null,
+        revokedAt: null
+      }
+      raw
+        .prepare(
+          `INSERT INTO invitations (id, workspace_id, role, module_id, token_hash, label, created_by, created_at, expires_at)
+           VALUES (?,?,?,?,?,?,?,?,?)`
+        )
+        .run(row.id, row.workspaceId, row.role, row.moduleId, row.tokenHash, row.label, row.createdBy, row.createdAt, row.expiresAt)
+      return row
+    },
+
+    async findInvitation(tokenHash) {
+      const row = raw.prepare('SELECT * FROM invitations WHERE token_hash = ?').get(tokenHash)
+      return row ? mapInvitation(row as Record<string, unknown>) : null
+    },
+
+    async acceptInvitation(id, principalId) {
+      raw
+        .prepare('UPDATE invitations SET accepted_at = ?, accepted_by = ? WHERE id = ?')
+        .run(new Date().toISOString(), principalId, id)
+    },
+
+    async upsertSummary(input) {
+      const row: ModuleSummaryRow = {
+        moduleId: input.moduleId,
+        workspaceId: input.workspaceId,
+        summary: input.summary,
+        updatedBy: input.updatedBy,
+        updatedAt: new Date().toISOString()
+      }
+      raw
+        .prepare(
+          `INSERT INTO module_summaries (module_id, workspace_id, summary, updated_by, updated_at)
+           VALUES (?,?,?,?,?)
+           ON CONFLICT (module_id) DO UPDATE SET
+             summary = excluded.summary, updated_by = excluded.updated_by, updated_at = excluded.updated_at`
+        )
+        .run(row.moduleId, row.workspaceId, row.summary, row.updatedBy, row.updatedAt)
+      return row
+    },
+
+    async listSummaries(workspaceId) {
+      return all('SELECT * FROM module_summaries WHERE workspace_id = ?', workspaceId).map(mapSummary)
+    }
+  }
+}
+
+export function createTeamStore(handle: DbHandle): TeamStore {
+  return handle.dialect === 'sqlite' ? createSqliteTeamStore(handle) : createPgTeamStore(handle)
+}
