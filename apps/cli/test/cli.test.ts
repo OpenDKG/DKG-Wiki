@@ -1,4 +1,4 @@
-import { mkdtempSync, mkdirSync, rmSync, existsSync, writeFileSync } from 'node:fs'
+import { readFileSync, mkdtempSync, mkdirSync, rmSync, existsSync, writeFileSync } from 'node:fs'
 import type { AddressInfo } from 'node:net'
 import { tmpdir } from 'node:os'
 import { join as joinPath } from 'node:path'
@@ -21,6 +21,7 @@ import { doctor } from '../src/doctor.js'
 import { init } from '../src/init.js'
 import { join, setup } from '../src/onboard.js'
 import { serve } from '../src/serve.js'
+import { generateServiceConfig, writeServiceConfig } from '../src/service.js'
 import { exportToFile, importFromFile } from '../src/transfer.js'
 
 const dir = mkdtempSync(joinPath(tmpdir(), 'opendkg-cli-'))
@@ -274,5 +275,33 @@ describe('opendkg setup, join, and serve (#47)', () => {
     } finally {
       await running.close()
     }
+  })
+
+  it('generates and writes systemd unit and Windows PowerShell startup service wrappers', () => {
+    const systemd = generateServiceConfig({
+      target: 'systemd',
+      workDir: '/srv/opendkg',
+      databaseUrl: 'postgres://opendkg:pass@127.0.0.1:5432/opendkg',
+      host: '0.0.0.0',
+      port: 4100
+    })
+    expect(systemd.filename).toBe('opendkg.service')
+    expect(systemd.content).toContain('WorkingDirectory=/srv/opendkg')
+    expect(systemd.content).toContain('--host 0.0.0.0 --port 4100')
+    expect(systemd.content).toContain('Restart=on-failure')
+
+    const windows = generateServiceConfig({
+      target: 'windows',
+      workDir: '/srv/opendkg',
+      port: 4100
+    })
+    expect(windows.filename).toBe('install-opendkg-service.ps1')
+    expect(windows.content).toContain('Register-ScheduledTask')
+    expect(windows.content).toContain('Unregister-ScheduledTask')
+
+    const outPath = joinPath(dir, 'services', 'opendkg.service')
+    const written = writeServiceConfig({ target: 'systemd', workDir: '/srv/opendkg', outPath })
+    expect(written.path).toBe(outPath)
+    expect(readFileSync(outPath, 'utf8')).toContain('WorkingDirectory=/srv/opendkg')
   })
 })

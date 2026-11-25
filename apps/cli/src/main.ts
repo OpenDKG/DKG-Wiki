@@ -3,6 +3,7 @@ import { init } from './init.js'
 import { migrateMode, MIGRATION_MODES, type MigrationMode } from './migrate-mode.js'
 import { join, setup } from './onboard.js'
 import { serve } from './serve.js'
+import { generateServiceConfig, writeServiceConfig, type ServiceTarget } from './service.js'
 import { exportToFile, importFromFile } from './transfer.js'
 
 function arg(name: string): string | undefined {
@@ -25,6 +26,7 @@ Usage:
   opendkg export  [--database <url>] [--out <file>]
   opendkg import  [--database <url>] --in <file>
   opendkg migrate <local-to-self-hosted|local-to-hybrid|self-hosted-to-local> --from <url> --to <url> [--relay-url <url>] [--peer-id <id>] [--verify-only]
+  opendkg service <systemd|windows> [--out <file>] [--database <url>] [--host <host>] [--port <port>] [--workdir <dir>] [--web-dir <dir>]
 
 DATABASE_URL defaults to ./opendkg.db (SQLite) and accepts postgres:// URLs.
 The token printed by init/setup is shown once; only its hash is stored.
@@ -130,6 +132,29 @@ async function main(): Promise<void> {
             : undefined
       })
       console.log(JSON.stringify(result, null, 2))
+      return
+    }
+    case 'service': {
+      const target = process.argv[3] as ServiceTarget | undefined
+      if (target !== 'systemd' && target !== 'windows') {
+        throw new Error('service target must be one of: systemd, windows')
+      }
+      const portArg = arg('port')
+      const outPath = arg('out')
+      const serviceOptions = {
+        target,
+        databaseUrl,
+        host: arg('host'),
+        port: portArg !== undefined ? Number(portArg) : undefined,
+        workDir: arg('workdir'),
+        webDir: arg('web-dir'),
+        serviceName: arg('name')
+      }
+      if (outPath) {
+        console.log(JSON.stringify(writeServiceConfig({ ...serviceOptions, outPath }), null, 2))
+      } else {
+        process.stdout.write(generateServiceConfig(serviceOptions).content)
+      }
       return
     }
     default:

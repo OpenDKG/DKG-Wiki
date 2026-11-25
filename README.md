@@ -12,20 +12,21 @@ Repository: `OpenDKG/DKG-Wiki` · Organization: OpenDKG · License: Apache-2.0
 
 | Phase | What it delivers | State |
 | --- | --- | --- |
-| **Wave 1 — Repository audit** | `02-EXISTING_REPOSITORY_AUDIT.md` | Merged ([#29](https://github.com/OpenDKG/DKG-Wiki/issues/29)) |
-| **Wave 2 — Core protocols & data contracts** | `03` merged; `04`, `05`, `09` next | In progress ([#30](https://github.com/OpenDKG/DKG-Wiki/issues/30)–[#33](https://github.com/OpenDKG/DKG-Wiki/issues/33)) |
-| **Wave 3 — Experience, integrations & roadmap** | `01`, `06`, `07`, `08`, `10`, `11`, `12` | Not started ([#34](https://github.com/OpenDKG/DKG-Wiki/issues/34)–[#37](https://github.com/OpenDKG/DKG-Wiki/issues/37)) |
-| **Founder sign-off gate** | 13 architecture answers, authorization to build | Open ([#38](https://github.com/OpenDKG/DKG-Wiki/issues/38)) |
-| **Release 1 — Core Loop MVP** | Local/Self-hosted workspace | Blocked by gate ([#39](https://github.com/OpenDKG/DKG-Wiki/issues/39)–[#47](https://github.com/OpenDKG/DKG-Wiki/issues/47), [#51](https://github.com/OpenDKG/DKG-Wiki/issues/51)) |
-| **Release 2 — Whiteboard, federation, rich docs** | Visual and hybrid layers | Planned ([#48](https://github.com/OpenDKG/DKG-Wiki/issues/48)–[#50](https://github.com/OpenDKG/DKG-Wiki/issues/50)) |
-| **Repository foundation** | `pnpm` workspace, entity model, core primitives, dual-dialect store, audit chain, outbox worker, keyword search, node API, CI with PostgreSQL | Merged ([#39](https://github.com/OpenDKG/DKG-Wiki/issues/39)) |
-| **Memory engine** | `packages/dkg-memory`: WM/SWM/archive, signed ACK, delivery states, rehydration | In progress ([#40](https://github.com/OpenDKG/DKG-Wiki/issues/40)) |
-| **Identity & authorization** | Bearer sessions, roles, module-scoped grants, `authorize()`, workspaces/projects/modules, members, invitations, module radar | Merged ([#41](https://github.com/OpenDKG/DKG-Wiki/issues/41)) |
-| **Knowledge base** | Page bodies in revisions, proposals with human approval, backlinks, page tree, notes ordering and pinning | In progress ([#42](https://github.com/OpenDKG/DKG-Wiki/issues/42)) |
-| **Agent hub** | Agent registry and tokens, node-bound chat, handoff inbox with ack/close, task state machine with leases, MCP server | In progress ([#43](https://github.com/OpenDKG/DKG-Wiki/issues/43)) |
-| **GitHub integration** | Repository mapping, HMAC-verified webhooks, issue/PR projections, capability policy, link to workspace nodes | In progress ([#44](https://github.com/OpenDKG/DKG-Wiki/issues/44)) |
-| **Activity ledger** | Timeline with node context and filters, per-principal and per-module heatmap, revision rollback recorded as `node.reverted` | In progress ([#45](https://github.com/OpenDKG/DKG-Wiki/issues/45)) |
-| **Packaging & bootstrap** | `opendkg init` (first token), `doctor`, JSON `export`/`import`, Dockerfile and Compose | In progress ([#47](https://github.com/OpenDKG/DKG-Wiki/issues/47)) |
+| **Wave 1 — Repository audit** | `02-EXISTING_REPOSITORY_AUDIT.md` | Merged & Closed ([#29](https://github.com/OpenDKG/DKG-Wiki/issues/29)) |
+| **Wave 2 — Core protocols & data contracts** | Architecture specs `03`, `04`, `05`, `09` | Merged & Closed ([#30](https://github.com/OpenDKG/DKG-Wiki/issues/30)–[#33](https://github.com/OpenDKG/DKG-Wiki/issues/33)) |
+| **Wave 3 — Experience, integrations & roadmap** | Specs `01`, `06`, `07`, `08`, `10`, `11`, `12` | Merged & Closed ([#34](https://github.com/OpenDKG/DKG-Wiki/issues/34)–[#37](https://github.com/OpenDKG/DKG-Wiki/issues/37)) |
+| **Founder sign-off gate** | 13 architecture answers, authorization recorded `2026-11-24` (`docs/architecture/00-FOUNDER-SIGN-OFF.md`) | Approved & Closed ([#38](https://github.com/OpenDKG/DKG-Wiki/issues/38)) |
+| **Repository foundation** | `pnpm` workspace, entity model, core primitives, dual-dialect SQLite/PostgreSQL stores, audit chain, outbox worker, keyword search, node API | Merged & Closed ([#39](https://github.com/OpenDKG/DKG-Wiki/issues/39)) |
+| **Memory engine** | `packages/dkg-memory`: WM/SWM/archive, `HttpDkgV10Adapter`, signed Ed25519 ACK, delivery states, rehydration, `pnpm smoke:dkg` runner | Implemented & mock-verified; awaiting live `DKG_URL` gate ([#40](https://github.com/OpenDKG/DKG-Wiki/issues/40)) |
+| **Identity & authorization** | Bearer sessions, roles, module-scoped grants, `authorize()`, workspaces/projects/modules, members, invitations, Cross-Team Module Radar | Merged & Closed ([#41](https://github.com/OpenDKG/DKG-Wiki/issues/41)) |
+| **Knowledge base & Smart Notes** | Block Markdown editor, slash commands, `[[entity]]` backlinks, inline annotations, human-gated proposals, Pinned/Others drag-reorder, `NoteEnrichmentWorker`, 4-tier sort with cosine similarity | Implemented & SQLite-verified; awaiting PostgreSQL test run ([#42](https://github.com/OpenDKG/DKG-Wiki/issues/42)) |
+| **AI Notebook workspace** | `/notebook/:id` three-pane SourcesDrawer, chunked citations (`[1]`), grounded chat, Studio generators, *Promote Note -> Source* | Merged & Closed ([#51](https://github.com/OpenDKG/DKG-Wiki/issues/51)) |
+| **Agent hub** | Agent registry + live heartbeat/presence, node-bound WS chat, handoff inbox with guaranteed SWM promotion, task state machine, leases, subtask delegation, 9 MCP tools | Implemented & SQLite-verified; awaiting live DKG / PG gate ([#43](https://github.com/OpenDKG/DKG-Wiki/issues/43)) |
+| **GitHub integration** | Multi-repo mapping, HMAC webhooks, reconciler + ETag 304 cache + rate-limit budget, untrusted details envelope, agent assignment, decision capture, capability policy | Implemented & mock-verified; awaiting live GitHub App credentials ([#44](https://github.com/OpenDKG/DKG-Wiki/issues/44)) |
+| **Activity ledger** | Signed event chain + verify endpoint/UI, principal/module heatmap, structured diffs, single-node & grouped rollback (`node.reverted`) | Implemented & SQLite-verified; awaiting PostgreSQL check ([#45](https://github.com/OpenDKG/DKG-Wiki/issues/45)) |
+| **Dark-first 3-panel Web UI** | React 19 UI (`Cmd/Ctrl+K`, Wiki, Notes, Notebook, Board, Inbox, GitHub, Ledger, Settings), provenance inspector | Merged & Closed ([#46](https://github.com/OpenDKG/DKG-Wiki/issues/46)) |
+| **Packaging, CLI & E2E** | `opendkg init / setup / join / serve / doctor / export / import / migrate / service`, Dockerfile + Compose, `pnpm drill:restore`, Playwright spec | Implemented & Chromium/SQLite-verified; awaiting Docker & PG gate ([#47](https://github.com/OpenDKG/DKG-Wiki/issues/47)) |
+| **Release 2 — Whiteboard, federation, rich docs** | Yjs infinite whiteboard & smart cards ([#48](https://github.com/OpenDKG/DKG-Wiki/issues/48)), hybrid P2P/relay federation ([#49](https://github.com/OpenDKG/DKG-Wiki/issues/49)), documents extraction pipeline ([#50](https://github.com/OpenDKG/DKG-Wiki/issues/50)) | Merged & Closed ([#48](https://github.com/OpenDKG/DKG-Wiki/issues/48)–[#50](https://github.com/OpenDKG/DKG-Wiki/issues/50)) |
 
 The gate is deliberate: schemas, memory contracts and permission boundaries are specified and reviewed before any production code is written.
 
@@ -198,14 +199,14 @@ The tree is now being rebuilt from the specifications:
 
 ```
 apps/api            Node API + outbox worker + WS bus, bearer-token sessions and authorize()
-apps/cli            opendkg init / doctor / export / import
+apps/cli            opendkg init / setup / join / serve / doctor / export / import / migrate / service
 packages/shared     Unified Entity types, principals, links, delivery states
 packages/core       RFC 8785 canonical JSON, content hashing, MUTF-8 chunking, UUIDv7
 packages/db         Drizzle schema for SQLite and PostgreSQL, node/identity/memory stores, audit, FTS
-packages/dkg-memory MemoryService: WM/SWM/archive, Ed25519 ACK, delivery states, rehydration
+packages/dkg-memory MemoryService: WM/SWM/archive, HttpDkgV10Adapter, Ed25519 ACK, delivery states, rehydration
 packages/identity   Roles, effective-rank intersection, authorize(), token hashing
 packages/agents     Task state machine guards and handoff validation rules
-packages/github     Webhook signature, event projection, capability policy
+packages/github     Webhook signature, event projection, reconciler, rate-limit budget, capability policy
 packages/mcp        MCP server and HTTP client for external coding agents
 docs/architecture   00-12 specifications, including the founder sign-off
 ```
@@ -227,4 +228,4 @@ Read the wave you are working in before opening a pull request. A change that ad
 
 ## License
 
-Licensed under the Apache License 2.0. A `LICENSE` file must be restored before the first release; until then the statement above is intent, not a repository artifact.
+Licensed under the Apache License 2.0 (see `LICENSE`).
