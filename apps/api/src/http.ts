@@ -2,6 +2,7 @@ import type { IncomingMessage, ServerResponse } from 'node:http'
 import type {
   DocumentStore,
   FederationStore,
+  GithubObjectRow,
   GithubRepositoryRow,
   GithubStore,
   IdentityStore,
@@ -17,7 +18,7 @@ import type {
   WhiteboardStore
 } from '@opendkg/db'
 import type { FederationSyncEngine, MemoryService } from '@opendkg/dkg-memory'
-import type { GithubAction, ProjectedObject } from '@opendkg/github'
+import type { GithubAction, GithubObjectDetails, GithubReconciler, ProjectedObject } from '@opendkg/github'
 import type { Action } from '@opendkg/identity'
 import type { PresenceTracker } from './presence.js'
 import type { ObjectStorage } from './storage.js'
@@ -54,6 +55,10 @@ export interface ApiOptions {
   readonly presence?: PresenceTracker
   /** Optional provider for syncing a linked GitHub repository's issues & PRs. */
   readonly githubSyncProvider?: (repo: GithubRepositoryRow) => Promise<ProjectedObject[]>
+  /** Optional provider for fetching on-demand issue/PR details & comments. */
+  readonly githubDetailsProvider?: (repo: GithubRepositoryRow, object: GithubObjectRow) => Promise<GithubObjectDetails>
+  /** Optional GitHub reconciler instance managing rate-limit budget and ETag cache. */
+  readonly githubReconciler?: GithubReconciler
   /** Optional executor for outbound GitHub actions once RBAC & capability checks pass. */
   readonly githubActionExecutor?: (input: GithubActionExecutionInput) => Promise<unknown>
   /** Webhook secret; without it the endpoint refuses rather than trusting a payload. */
@@ -73,6 +78,7 @@ export interface RouteContext {
   readonly presence: PresenceTracker
   readonly denied: (action: Action, workspaceId: string, moduleId?: string | null) => Promise<boolean>
   readonly publishLatest: (workspaceId: string) => Promise<void>
+  readonly getGithubReconciler?: () => GithubReconciler
 }
 
 const MAX_BODY_BYTES = 1024 * 1024

@@ -30,8 +30,8 @@ export interface UntrustedGithubEnvelope<T = unknown> {
   content: T
 }
 
-const DEFAULT_API_BASE = 'https://api.github.com'
-const REPO_NAME_RE = /^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/
+export const DEFAULT_GITHUB_API_BASE = 'https://api.github.com'
+export const GITHUB_REPO_NAME_RE = /^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/
 const ANSI_ESCAPE_RE = /\u001b\[[0-9;]*[A-Za-z]/g
 const CONTROL_CHAR_RE = /[\u0000-\u0008\u000B\u000C\u000E-\u001F\u007F-\u009F]/g
 
@@ -42,12 +42,13 @@ function toBase64Url(input: string | Buffer): string {
   return Buffer.from(input).toString('base64url')
 }
 
-function githubHeaders(authorization: string): Record<string, string> {
+export function buildGithubHeaders(authorization: string, extra: Record<string, string> = {}): Record<string, string> {
   return {
     authorization,
     accept: 'application/vnd.github+json',
     'user-agent': 'opendkg-wiki',
-    'x-github-api-version': '2022-11-28'
+    'x-github-api-version': '2022-11-28',
+    ...extra
   }
 }
 
@@ -76,11 +77,11 @@ export async function exchangeInstallationToken(input: ExchangeInstallationToken
   const installationId = String(input.installationId).trim()
   if (!installationId) throw new Error('missing_installation_id')
   const fetchFn = input.fetchImpl ?? fetch
-  const baseUrl = (input.apiBaseUrl ?? DEFAULT_API_BASE).replace(/\/+$/, '')
+  const baseUrl = (input.apiBaseUrl ?? DEFAULT_GITHUB_API_BASE).replace(/\/+$/, '')
 
   const response = await fetchFn(`${baseUrl}/app/installations/${encodeURIComponent(installationId)}/access_tokens`, {
     method: 'POST',
-    headers: githubHeaders(`Bearer ${input.jwt}`)
+    headers: buildGithubHeaders(`Bearer ${input.jwt}`)
   })
   if (!response.ok) {
     const detail = await response.text().catch(() => '')
@@ -94,7 +95,7 @@ export async function exchangeInstallationToken(input: ExchangeInstallationToken
   return data.token
 }
 
-function asRecord(value: unknown): Record<string, unknown> | null {
+export function asGithubRecord(value: unknown): Record<string, unknown> | null {
   return typeof value === 'object' && value !== null && !Array.isArray(value)
     ? (value as Record<string, unknown>)
     : null
@@ -107,7 +108,7 @@ function mapIssueOrPull(item: Record<string, unknown>, kind: 'issue' | 'pull_req
   const rawState = typeof item.state === 'string' ? item.state : 'open'
   const merged = kind === 'pull_request' && (item.merged_at != null || item.merged === true)
   const state = merged ? 'merged' : rawState === 'closed' ? 'closed' : 'open'
-  const user = asRecord(item.user)
+  const user = asGithubRecord(item.user)
   const body = typeof item.body === 'string' ? item.body : ''
 
   return {
@@ -123,31 +124,13 @@ function mapIssueOrPull(item: Record<string, unknown>, kind: 'issue' | 'pull_req
   }
 }
 
-async function fetchJsonArray(url: string, token: string, fetchFn: typeof fetch): Promise<Record<string, unknown>[]> {
-  const response = await fetchFn(url, { headers: githubHeaders(`Bearer ${token}`) })
-  if (!response.ok) {
-    const detail = await response.text().catch(() => '')
-    throw new Error(`github_fetch_failed:${response.status}:${detail}`)
-  }
-  const parsed = (await response.json()) as unknown
-  return Array.isArray(parsed)
-    ? parsed.map(asRecord).filter((item): item is Record<string, unknown> => item !== null)
-    : []
-}
-
-/** Fetches issues and pull requests from GitHub REST API and projects them without retaining raw bodies. */
-export async function fetchRepositoryObjects(input: FetchRepositoryObjectsInput): Promise<ProjectedObject[]> {
-  if (!REPO_NAME_RE.test(input.fullName)) {
-    throw new Error(`invalid_repo_full_name:${input.fullName}`)
-  }
-  const fetchFn = input.fetchImpl ?? fetch
-  const baseUrl = (input.apiBaseUrl ?? DEFAULT_API_BASE).replace(/\/+$/, '')
-
-  const [issuesRaw, pullsRaw] = await Promise.all([
-    fetchJsonArray(`${baseUrl}/repos/${input.fullName}/issues?state=all&per_page=100`, input.token, fetchFn),
-    fetchJsonArray(`${baseUrl}/repos/${input.fullName}/pulls?state=all&per_page=100`, input.token, fetchFn)
-  ])
-
+/** Projects raw GitHub issue and pull request payloads without retaining raw bodies. */
+export function projectGithubObjects(
+  issuesRaw: Record<string, unknown>[],
+  pullsRaw: Record<string, unknown>[],
+  options: { includeIssuePullShadows?: boolean } = {}
+): ProjectedObject[] {
+  const includeShadows = options.includeIssuePullShadows ?? true
   const projected = new Map<string, ProjectedObject>()
   for (const rawPull of pullsRaw) {
     const mapped = mapIssueOrPull(rawPull, 'pull_request')
@@ -156,6 +139,7 @@ export async function fetchRepositoryObjects(input: FetchRepositoryObjectsInput)
 
   for (const rawIssue of issuesRaw) {
     const isPull = rawIssue.pull_request !== undefined && rawIssue.pull_request !== null
+    if (isPull && !includeShadows) continue
     const kind = isPull ? 'pull_request' : 'issue'
     const key = `${kind}:${String(rawIssue.number)}`
     if (isPull && projected.has(key)) continue
@@ -164,6 +148,34 @@ export async function fetchRepositoryObjects(input: FetchRepositoryObjectsInput)
   }
 
   return Array.from(projected.values())
+}
+
+async function fetchJsonArray(url: string, token: string, fetchFn: typeof fetch): Promise<Record<string, unknown>[]> {
+  const response = await fetchFn(url, { headers: buildGithubHeaders(`Bearer ${token}`) })
+  if (!response.ok) {
+    const detail = await response.text().catch(() => '')
+    throw new Error(`github_fetch_failed:${response.status}:${detail}`)
+  }
+  const parsed = (await response.json()) as unknown
+  return Array.isArray(parsed)
+    ? parsed.map(asGithubRecord).filter((item): item is Record<string, unknown> => item !== null)
+    : []
+}
+
+/** Fetches issues and pull requests from GitHub REST API and projects them without retaining raw bodies. */
+export async function fetchRepositoryObjects(input: FetchRepositoryObjectsInput): Promise<ProjectedObject[]> {
+  if (!GITHUB_REPO_NAME_RE.test(input.fullName)) {
+    throw new Error(`invalid_repo_full_name:${input.fullName}`)
+  }
+  const fetchFn = input.fetchImpl ?? fetch
+  const baseUrl = (input.apiBaseUrl ?? DEFAULT_GITHUB_API_BASE).replace(/\/+$/, '')
+
+  const [issuesRaw, pullsRaw] = await Promise.all([
+    fetchJsonArray(`${baseUrl}/repos/${input.fullName}/issues?state=all&per_page=100`, input.token, fetchFn),
+    fetchJsonArray(`${baseUrl}/repos/${input.fullName}/pulls?state=all&per_page=100`, input.token, fetchFn)
+  ])
+
+  return projectGithubObjects(issuesRaw, pullsRaw)
 }
 
 function sanitizeUntrustedValue(value: unknown): unknown {
