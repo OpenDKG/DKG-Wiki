@@ -507,33 +507,58 @@ export function SettingsView(props: SettingsViewProps) {
         )}
 
         <ul className="divide-y text-xs" style={{ borderColor: 'var(--border)' }}>
-          {agents.map((agent) => (
-            <li key={agent.id} className="py-2 flex flex-wrap items-center justify-between gap-2">
-              <span>
-                <strong>{agent.displayName}</strong> · {agent.status} · {agent.role}
-              </span>
-              <div className="flex gap-2">
-                <button
-                  type="button"
-                  disabled={busy}
-                  onClick={() => void issueToken(agent.id)}
-                  className="px-2 py-0.5 rounded border cursor-pointer"
-                  style={{ borderColor: 'var(--border)' }}
-                >
-                  Issue token
-                </button>
-                <button
-                  type="button"
-                  disabled={busy}
-                  onClick={() => void revoke(agent.id)}
-                  className="px-2 py-0.5 rounded border cursor-pointer"
-                  style={{ borderColor: 'var(--border)', color: 'var(--danger)' }}
-                >
-                  Revoke
-                </button>
-              </div>
-            </li>
-          ))}
+          {agents.map((agent) => {
+            const presence = agent.presence ?? 'offline'
+            const presenceColor =
+              presence === 'online'
+                ? 'var(--success)'
+                : presence === 'idle'
+                  ? 'var(--warning)'
+                  : 'var(--text-disabled)'
+            return (
+              <li key={agent.id} className="py-2 flex flex-wrap items-center justify-between gap-2">
+                <div className="space-y-0.5">
+                  <div className="flex flex-wrap items-center gap-2">
+                    <span
+                      className="w-2 h-2 rounded-full inline-block"
+                      style={{ backgroundColor: presenceColor }}
+                      aria-hidden="true"
+                    />
+                    <strong>{agent.displayName}</strong>
+                    <span>{presence}</span>
+                    <span>· {agent.status}</span>
+                    <span>· {agent.role}</span>
+                  </div>
+                  <div className="text-[11px]" style={{ color: 'var(--text-secondary)' }}>
+                    Last heartbeat:{' '}
+                    {agent.lastHeartbeatAt ? new Date(agent.lastHeartbeatAt).toLocaleString() : 'never'}
+                    {agent.currentTaskId ? ` · Task: ${agent.currentTaskId}` : ''}
+                    {agent.note ? ` · Note: ${agent.note}` : ''}
+                  </div>
+                </div>
+                <div className="flex gap-2">
+                  <button
+                    type="button"
+                    disabled={busy}
+                    onClick={() => void issueToken(agent.id)}
+                    className="px-2 py-0.5 rounded border cursor-pointer"
+                    style={{ borderColor: 'var(--border)' }}
+                  >
+                    Issue token
+                  </button>
+                  <button
+                    type="button"
+                    disabled={busy}
+                    onClick={() => void revoke(agent.id)}
+                    className="px-2 py-0.5 rounded border cursor-pointer"
+                    style={{ borderColor: 'var(--border)', color: 'var(--danger)' }}
+                  >
+                    Revoke
+                  </button>
+                </div>
+              </li>
+            )
+          })}
         </ul>
       </div>
 

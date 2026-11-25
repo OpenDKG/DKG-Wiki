@@ -10,6 +10,7 @@ export interface StreamEventFrame {
     workspaceId: string
     principalId: string
     nodeId: string | null
+    payload?: Record<string, unknown>
     createdAt: string
   }
 }
@@ -21,8 +22,8 @@ export interface StreamGapFrame {
   reason: string
 }
 
-export function connectWorkspaceStream(input: {
-  workspaceId: string
+function connectEventStream(input: {
+  buildUrl: (proto: string, host: string, seq: number) => string
   token: string
   initialSeq?: number
   onEvent: (frame: StreamEventFrame) => void
@@ -38,7 +39,7 @@ export function connectWorkspaceStream(input: {
     if (closed || typeof WebSocket === 'undefined') return
     input.onStatus?.('connecting')
     const proto = window.location.protocol === 'https:' ? 'wss:' : 'ws:'
-    const url = `${proto}//${window.location.host}/api/v1/ws?workspaceId=${encodeURIComponent(input.workspaceId)}&since=${seq}`
+    const url = input.buildUrl(proto, window.location.host, seq)
 
     try {
       socket = new WebSocket(url, ['opendkg-v1', `bearer.${input.token}`])
@@ -93,6 +94,37 @@ export function connectWorkspaceStream(input: {
     if (timer !== undefined) window.clearTimeout(timer)
     socket?.close()
   }
+}
+
+export function connectWorkspaceStream(input: {
+  workspaceId: string
+  token: string
+  initialSeq?: number
+  onEvent: (frame: StreamEventFrame) => void
+  onGap?: (gap: StreamGapFrame) => void
+  onStatus?: (status: StreamStatus) => void
+}): () => void {
+  return connectEventStream({
+    ...input,
+    buildUrl: (proto, host, seq) =>
+      `${proto}//${host}/api/v1/ws?workspaceId=${encodeURIComponent(input.workspaceId)}&since=${seq}`
+  })
+}
+
+export function connectNodeStream(input: {
+  workspaceId: string
+  nodeId: string
+  token: string
+  initialSeq?: number
+  onEvent: (frame: StreamEventFrame) => void
+  onGap?: (gap: StreamGapFrame) => void
+  onStatus?: (status: StreamStatus) => void
+}): () => void {
+  return connectEventStream({
+    ...input,
+    buildUrl: (proto, host, seq) =>
+      `${proto}//${host}/api/v1/ws?workspaceId=${encodeURIComponent(input.workspaceId)}&nodeId=${encodeURIComponent(input.nodeId)}&since=${seq}`
+  })
 }
 
 export interface WhiteboardAwarenessFrame {

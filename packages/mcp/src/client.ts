@@ -80,6 +80,35 @@ export class OpenDkgClient {
     return this.request('POST', `/tasks/${encodeURIComponent(id)}/transition`, { to, reason })
   }
 
+  delegateTask(
+    taskId: string,
+    input: {
+      title: string
+      acceptanceCriteria?: string[]
+      assignee?: string | null
+      delegatedCapabilities?: string[]
+    }
+  ): Promise<NodeEnvelope> {
+    return this.request('POST', `/tasks/${encodeURIComponent(taskId)}/delegate`, input)
+  }
+
+  heartbeatAgent(
+    agentId: string,
+    input: {
+      status?: 'online' | 'idle' | 'offline'
+      currentTaskId?: string | null
+      note?: string | null
+    } = {}
+  ): Promise<{
+    agentId: string
+    presence: 'online' | 'idle' | 'offline'
+    lastHeartbeatAt: string
+    currentTaskId: string | null
+    note: string | null
+  }> {
+    return this.request('POST', `/agents/${encodeURIComponent(agentId)}/heartbeat`, input)
+  }
+
   sendHandoff(input: {
     workspaceId: string
     projectId: string

@@ -45,6 +45,7 @@ import { handleLedgerRollbackGroup } from './routes/ledger-rollback-group.js'
 import { handleLedgerVerify } from './routes/ledger-verify.js'
 import { handleMemoryRoutes, resolveNodeProvenance } from './routes/memory.js'
 import { handleNotebookRoutes } from './routes/notebooks.js'
+import { handleTaskDelegationRoutes } from './routes/tasks-delegation.js'
 import { handleWhiteboardRoutes } from './routes/whiteboards.js'
 import { getOrCreateWhiteboardHub } from './whiteboard-hub.js'
 import { authorize, generateToken, hashToken, principalForToken, type Action } from '@opendkg/identity'
@@ -1357,6 +1358,8 @@ export function createApiServer(options: ApiOptions): Server {
           return
         }
       }
+
+      if (await handleTaskDelegationRoutes(routeCtx)) return
 
       if (isV1 && segments[2] === 'tasks' && segments.length === 3 && request.method === 'POST') {
         if (!principal) {

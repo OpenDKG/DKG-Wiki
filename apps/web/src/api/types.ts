@@ -123,6 +123,10 @@ export interface AgentRow {
   status: 'active' | 'suspended' | 'revoked'
   capabilities: string[]
   role: Role
+  presence?: 'online' | 'idle' | 'offline'
+  lastHeartbeatAt?: string | null
+  currentTaskId?: string | null
+  note?: string | null
 }
 
 export interface TreeNode {

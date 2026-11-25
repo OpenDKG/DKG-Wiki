@@ -1,6 +1,6 @@
 import { useState, type FormEvent } from 'react'
 import { formatErrorSentence, type ApiClient } from '../api/client'
-import type { NodeEnvelope } from '../api/types'
+import type { MemberRow, NodeEnvelope } from '../api/types'
 
 interface TaskBoardViewProps {
   api: ApiClient
@@ -9,6 +9,7 @@ interface TaskBoardViewProps {
   moduleId: string | null
   principalId: string
   tasks: NodeEnvelope[]
+  members?: MemberRow[]
   onOpenDrawer: (node: NodeEnvelope, tab: 'chat' | 'history' | 'links' | 'provenance') => void
   onTasksChanged: () => Promise<void>
 }
@@ -28,6 +29,15 @@ export function TaskBoardView(props: TaskBoardViewProps) {
   const [criteria, setCriteria] = useState('')
   const [blockReason, setBlockReason] = useState('')
   const [blockingTaskId, setBlockingTaskId] = useState<string | null>(null)
+  const [delegatingTaskId, setDelegatingTaskId] = useState<string | null>(null)
+  const [delegateTitle, setDelegateTitle] = useState('')
+  const [delegateCriteria, setDelegateCriteria] = useState('')
+  const [delegateAssignee, setDelegateAssignee] = useState('')
+  const [assistingTaskId, setAssistingTaskId] = useState<string | null>(null)
+  const [assistToPrincipalId, setAssistToPrincipalId] = useState('')
+  const [assistSummary, setAssistSummary] = useState('')
+  const [assistBlockers, setAssistBlockers] = useState('')
+  const [assistNextSteps, setAssistNextSteps] = useState('')
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState<string | null>(null)
 
@@ -97,6 +107,60 @@ export function TaskBoardView(props: TaskBoardViewProps) {
       setBusy(false)
     }
   }
+
+  const splitCsv = (raw: string) =>
+    raw
+      .split(',')
+      .map((s) => s.trim())
+      .filter(Boolean)
+
+  const submitDelegation = async (taskId: string) => {
+    if (!delegateTitle.trim()) return
+    setBusy(true)
+    setError(null)
+    try {
+      await props.api.delegateTask(taskId, {
+        title: delegateTitle.trim(),
+        acceptanceCriteria: splitCsv(delegateCriteria),
+        assignee: delegateAssignee.trim() || null
+      })
+      setDelegatingTaskId(null)
+      setDelegateTitle('')
+      setDelegateCriteria('')
+      setDelegateAssignee('')
+      await props.onTasksChanged()
+    } catch (err) {
+      setError(formatErrorSentence(err))
+    } finally {
+      setBusy(false)
+    }
+  }
+
+  const submitAssistance = async (taskId: string) => {
+    if (!assistToPrincipalId.trim() || !assistSummary.trim()) return
+    setBusy(true)
+    setError(null)
+    try {
+      await props.api.requestAssistance(taskId, {
+        toPrincipalId: assistToPrincipalId.trim(),
+        summary: assistSummary.trim(),
+        blockers: splitCsv(assistBlockers),
+        nextSteps: splitCsv(assistNextSteps)
+      })
+      setAssistingTaskId(null)
+      setAssistToPrincipalId('')
+      setAssistSummary('')
+      setAssistBlockers('')
+      setAssistNextSteps('')
+      await props.onTasksChanged()
+    } catch (err) {
+      setError(formatErrorSentence(err))
+    } finally {
+      setBusy(false)
+    }
+  }
+
+  const members = props.members ?? []
 
   return (
     <section className="max-w-[1280px] mx-auto p-6 space-y-5">
@@ -174,9 +238,22 @@ export function TaskBoardView(props: TaskBoardViewProps) {
                       className="rounded-[6px] border p-2.5 space-y-2 text-xs"
                       style={{ backgroundColor: 'var(--surface-2)', borderColor: 'var(--border)' }}
                     >
-                      <div className="font-medium">{task.title}</div>
+                      <div className="flex flex-wrap items-center justify-between gap-1">
+                        <div className="font-medium">{task.title}</div>
+                        {typeof task.meta.parentTaskId === 'string' && task.meta.parentTaskId && (
+                          <span
+                            className="px-1.5 py-0.5 rounded border text-[10px]"
+                            style={{ borderColor: 'var(--border)', color: 'var(--text-secondary)' }}
+                          >
+                            Subtask
+                          </span>
+                        )}
+                      </div>
                       <div style={{ color: 'var(--text-disabled)' }}>
                         Lease: {task.leaseOwner ? task.leaseOwner.slice(0, 10) : 'none'}
+                        {typeof task.meta.assignee === 'string' && task.meta.assignee
+                          ? ` · Assignee: ${task.meta.assignee.slice(0, 10)}`
+                          : ''}
                       </div>
 
                       <div className="flex flex-wrap gap-1">
@@ -213,6 +290,21 @@ export function TaskBoardView(props: TaskBoardViewProps) {
                             Review
                           </button>
                         )}
+                        {task.status === 'in_progress' && (
+                          <button
+                            type="button"
+                            disabled={busy}
+                            onClick={() => {
+                              setAssistingTaskId(assistingTaskId === task.id ? null : task.id)
+                              setDelegatingTaskId(null)
+                              setBlockingTaskId(null)
+                            }}
+                            className="px-2 py-0.5 rounded border cursor-pointer"
+                            style={{ borderColor: 'var(--border)', color: 'var(--warning)' }}
+                          >
+                            Need help
+                          </button>
+                        )}
                         {task.status === 'awaiting_review' && (
                           <button
                             type="button"
@@ -222,6 +314,21 @@ export function TaskBoardView(props: TaskBoardViewProps) {
                             style={{ borderColor: 'var(--success)', color: 'var(--success)' }}
                           >
                             Mark done
+                          </button>
+                        )}
+                        {task.status !== 'done' && (
+                          <button
+                            type="button"
+                            disabled={busy}
+                            onClick={() => {
+                              setDelegatingTaskId(delegatingTaskId === task.id ? null : task.id)
+                              setAssistingTaskId(null)
+                              setBlockingTaskId(null)
+                            }}
+                            className="px-2 py-0.5 rounded border cursor-pointer"
+                            style={{ borderColor: 'var(--border)' }}
+                          >
+                            Delegate
                           </button>
                         )}
                         {task.status !== 'done' && task.status !== 'blocked' && (
@@ -243,6 +350,145 @@ export function TaskBoardView(props: TaskBoardViewProps) {
                           Chat
                         </button>
                       </div>
+
+                      {delegatingTaskId === task.id && (
+                        <div className="space-y-1.5 pt-1">
+                          <input
+                            type="text"
+                            value={delegateTitle}
+                            onChange={(e) => setDelegateTitle(e.target.value)}
+                            placeholder="Subtask title…"
+                            className="w-full rounded border px-2 py-1 text-xs"
+                            style={{ backgroundColor: 'var(--surface-1)', borderColor: 'var(--border)', color: 'var(--text-primary)' }}
+                          />
+                          <input
+                            type="text"
+                            value={delegateCriteria}
+                            onChange={(e) => setDelegateCriteria(e.target.value)}
+                            placeholder="Acceptance criteria (optional)…"
+                            className="w-full rounded border px-2 py-1 text-xs"
+                            style={{ backgroundColor: 'var(--surface-1)', borderColor: 'var(--border)', color: 'var(--text-primary)' }}
+                          />
+                          {members.length > 0 ? (
+                            <select
+                              aria-label="Delegate assignee"
+                              value={delegateAssignee}
+                              onChange={(e) => setDelegateAssignee(e.target.value)}
+                              className="w-full rounded border px-2 py-1 text-xs"
+                              style={{ backgroundColor: 'var(--surface-1)', borderColor: 'var(--border)', color: 'var(--text-primary)' }}
+                            >
+                              <option value="">Unassigned</option>
+                              {members.map((m) => (
+                                <option key={m.membershipId} value={m.principalId}>
+                                  {m.displayName} ({m.kind})
+                                </option>
+                              ))}
+                            </select>
+                          ) : (
+                            <input
+                              type="text"
+                              value={delegateAssignee}
+                              onChange={(e) => setDelegateAssignee(e.target.value)}
+                              placeholder="Assignee principal ID (optional)…"
+                              className="w-full rounded border px-2 py-1 text-xs"
+                              style={{ backgroundColor: 'var(--surface-1)', borderColor: 'var(--border)', color: 'var(--text-primary)' }}
+                            />
+                          )}
+                          <div className="flex gap-1">
+                            <button
+                              type="button"
+                              disabled={busy || !delegateTitle.trim()}
+                              onClick={() => void submitDelegation(task.id)}
+                              className="px-2 py-0.5 rounded text-white cursor-pointer disabled:opacity-50"
+                              style={{ backgroundColor: 'var(--accent)' }}
+                            >
+                              Create subtask
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => setDelegatingTaskId(null)}
+                              className="px-2 py-0.5 rounded border cursor-pointer"
+                              style={{ borderColor: 'var(--border)' }}
+                            >
+                              Cancel
+                            </button>
+                          </div>
+                        </div>
+                      )}
+
+                      {assistingTaskId === task.id && (
+                        <div className="space-y-1.5 pt-1">
+                          {members.length > 0 ? (
+                            <select
+                              aria-label="Assistance recipient"
+                              value={assistToPrincipalId}
+                              onChange={(e) => setAssistToPrincipalId(e.target.value)}
+                              className="w-full rounded border px-2 py-1 text-xs"
+                              style={{ backgroundColor: 'var(--surface-1)', borderColor: 'var(--border)', color: 'var(--text-primary)' }}
+                            >
+                              <option value="">Select helper…</option>
+                              {members.map((m) => (
+                                <option key={m.membershipId} value={m.principalId}>
+                                  {m.displayName} ({m.kind})
+                                </option>
+                              ))}
+                            </select>
+                          ) : (
+                            <input
+                              type="text"
+                              aria-label="Assistance recipient"
+                              value={assistToPrincipalId}
+                              onChange={(e) => setAssistToPrincipalId(e.target.value)}
+                              placeholder="Helper principal ID…"
+                              className="w-full rounded border px-2 py-1 text-xs"
+                              style={{ backgroundColor: 'var(--surface-1)', borderColor: 'var(--border)', color: 'var(--text-primary)' }}
+                            />
+                          )}
+                          <input
+                            type="text"
+                            value={assistSummary}
+                            onChange={(e) => setAssistSummary(e.target.value)}
+                            placeholder="Assistance summary…"
+                            className="w-full rounded border px-2 py-1 text-xs"
+                            style={{ backgroundColor: 'var(--surface-1)', borderColor: 'var(--border)', color: 'var(--text-primary)' }}
+                          />
+                          <input
+                            type="text"
+                            value={assistBlockers}
+                            onChange={(e) => setAssistBlockers(e.target.value)}
+                            placeholder="Blockers (comma-separated)…"
+                            className="w-full rounded border px-2 py-1 text-xs"
+                            style={{ backgroundColor: 'var(--surface-1)', borderColor: 'var(--border)', color: 'var(--text-primary)' }}
+                          />
+                          <input
+                            type="text"
+                            value={assistNextSteps}
+                            onChange={(e) => setAssistNextSteps(e.target.value)}
+                            placeholder="Next steps (comma-separated)…"
+                            className="w-full rounded border px-2 py-1 text-xs"
+                            style={{ backgroundColor: 'var(--surface-1)', borderColor: 'var(--border)', color: 'var(--text-primary)' }}
+                          />
+                          <div className="flex gap-1">
+                            <button
+                              type="button"
+                              disabled={busy || !assistToPrincipalId.trim() || !assistSummary.trim()}
+                              onClick={() => void submitAssistance(task.id)}
+                              className="px-2 py-0.5 rounded text-white cursor-pointer disabled:opacity-50"
+                              style={{ backgroundColor: 'var(--warning)' }}
+                            >
+                              Request help
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => setAssistingTaskId(null)}
+                              className="px-2 py-0.5 rounded border cursor-pointer"
+                              style={{ borderColor: 'var(--border)' }}
+                            >
+                              Cancel
+                            </button>
+                          </div>
+                        </div>
+                      )}
 
                       {blockingTaskId === task.id && (
                         <div className="space-y-1.5 pt-1">

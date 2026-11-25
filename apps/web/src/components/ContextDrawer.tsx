@@ -1,6 +1,7 @@
 import { useEffect, useState, type FormEvent } from 'react'
 import { formatErrorSentence, type ApiClient } from '../api/client'
 import type { LinkRelation, NodeEnvelope, NodeLink, NodeRevision, ProvenanceInfo } from '../api/types'
+import { connectNodeStream } from '../api/ws'
 import { CloseIcon } from './Icons'
 
 export type DrawerTab = 'chat' | 'history' | 'links' | 'provenance'
@@ -27,6 +28,13 @@ const RELATIONS: LinkRelation[] = [
   'mentions',
   'parent'
 ]
+
+const mergeChatMessages = (prev: NodeEnvelope[], incoming: NodeEnvelope[]): NodeEnvelope[] => {
+  const byId = new Map<string, NodeEnvelope>()
+  for (const item of prev) byId.set(item.id, item)
+  for (const item of incoming) byId.set(item.id, item)
+  return Array.from(byId.values())
+}
 
 export function ContextDrawer(props: ContextDrawerProps) {
   const [chatItems, setChatItems] = useState<NodeEnvelope[]>([])
@@ -76,6 +84,28 @@ export function ContextDrawer(props: ContextDrawerProps) {
     }
   }, [props.open, props.tab, node, props.api])
 
+  useEffect(() => {
+    if (!props.open || !node || props.tab !== 'chat') return
+    const token = typeof props.api.getToken === 'function' ? props.api.getToken() : ''
+    if (!token) return
+    let cancelled = false
+    return connectNodeStream({
+      workspaceId: node.workspaceId,
+      nodeId: node.id,
+      token,
+      onEvent: () => {
+        void props.api
+          .listChat(node.id)
+          .then((res) => {
+            if (!cancelled) setChatItems((prev) => mergeChatMessages(prev, res.items))
+          })
+          .catch(() => {
+            // ignore background chat refresh error
+          })
+      }
+    })
+  }, [props.open, props.tab, node?.id, node?.workspaceId, props.api])
+
   if (!props.open || !node) return null
 
   const sendMessage = async (event: FormEvent) => {
@@ -85,7 +115,7 @@ export function ContextDrawer(props: ContextDrawerProps) {
     setError(null)
     try {
       const created = await props.api.sendChat(node.id, chatText.trim())
-      setChatItems((prev) => [...prev, created])
+      setChatItems((prev) => mergeChatMessages(prev, [created]))
       setChatText('')
     } catch (err) {
       setError(formatErrorSentence(err))
