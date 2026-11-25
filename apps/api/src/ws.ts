@@ -1,6 +1,7 @@
-import type { Server } from 'node:http'
+import type { IncomingMessage, Server } from 'node:http'
 import { WebSocketServer } from 'ws'
-import type { AuditEvent, NodeStore } from '@opendkg/db'
+import type { AuditEvent, IdentityStore, NodeStore } from '@opendkg/db'
+import { authorize, hashToken, principalForToken } from '@opendkg/identity'
 
 export interface EventBus {
   publish(event: AuditEvent): void
@@ -21,28 +22,72 @@ export function createEventBus(): EventBus {
   }
 }
 
-interface Subscriber {
-  workspaceId: string
-  send: (payload: unknown) => void
+const MAX_REPLAY_PAGES = 5
+const REPLAY_PAGE_SIZE = 200
+
+function extractToken(request: IncomingMessage): string | null {
+  const header = request.headers.authorization
+  if (typeof header === 'string' && header.startsWith('Bearer ')) {
+    const token = header.slice('Bearer '.length).trim()
+    if (token.length > 0) return token
+  }
+  const protocols = request.headers['sec-websocket-protocol']
+  if (typeof protocols === 'string') {
+    for (const part of protocols.split(',')) {
+      const trimmed = part.trim()
+      if (trimmed.startsWith('bearer.')) {
+        const token = trimmed.slice('bearer.'.length).trim()
+        if (token.length > 0) return token
+      }
+    }
+  }
+  return null
 }
 
 /**
  * One endpoint, `/api/v1/ws?workspaceId=&since=`.
  *
+ * Callers must authenticate with a bearer token (Authorization header or
+ * `['opendkg-v1', 'bearer.<token>']` WebSocket subprotocol) and hold `read`
+ * permission on the target workspace.
+ *
  * A client that reconnects with the last `seq` it saw receives the missed
- * events from the durable log before live ones resume. That is the whole point
- * of keeping the sequence: a gap is detectable, not silent.
+ * events from the durable log before live ones resume. If missed events exceed
+ * the replay window or are absent from the log, an explicit `gap` frame is sent.
  */
 export function attachWebSocket(input: {
   server: Server
   store: NodeStore
+  identity: IdentityStore
   bus: EventBus
   path?: string
 }): { close: () => Promise<void> } {
-  const wss = new WebSocketServer({ server: input.server, path: input.path ?? '/api/v1/ws' })
+  const wss = new WebSocketServer({
+    server: input.server,
+    path: input.path ?? '/api/v1/ws',
+    handleProtocols(protocols) {
+      if (protocols.has('opendkg-v1')) return 'opendkg-v1'
+      for (const protocol of protocols) {
+        if (!protocol.startsWith('bearer.')) return protocol
+      }
+      return false
+    }
+  })
 
   wss.on('connection', (socket, request) => {
     void (async () => {
+      const token = extractToken(request)
+      if (!token) {
+        socket.close(1008, 'unauthenticated')
+        return
+      }
+
+      const principal = await principalForToken(input.identity, hashToken(token))
+      if (!principal) {
+        socket.close(1008, 'unauthenticated')
+        return
+      }
+
       const url = new URL(request.url ?? '/', 'http://localhost')
       const workspaceId = url.searchParams.get('workspaceId')
       if (!workspaceId) {
@@ -50,25 +95,98 @@ export function attachWebSocket(input: {
         return
       }
 
-      const since = Number(url.searchParams.get('since') ?? 0)
-      const subscriber: Subscriber = { workspaceId, send: (payload) => socket.send(JSON.stringify(payload)) }
-
-      // Replay first: the client learns exactly what it missed.
-      const replay = await input.store.events(workspaceId, 200)
-      for (const event of replay) {
-        if (event.seq > since) subscriber.send({ type: 'event', seq: event.seq, event })
+      const sinceRaw = url.searchParams.get('since')
+      const since = sinceRaw === null ? 0 : Number(sinceRaw)
+      if (!Number.isInteger(since) || since < 0) {
+        socket.close(1008, 'since must be a non-negative integer')
+        return
       }
-      subscriber.send({ type: 'ready', seq: replay.at(-1)?.seq ?? since })
+
+      const allowed = await authorize(input.identity, principal.id, 'read', { workspaceId })
+      if (!allowed) {
+        socket.close(1008, 'forbidden')
+        return
+      }
+
+      let closed = false
+      let replaying = true
+      let lastSeq = since
+      const buffered: AuditEvent[] = []
+      const send = (payload: unknown) => {
+        if (!closed && socket.readyState === socket.OPEN) {
+          socket.send(JSON.stringify(payload))
+        }
+      }
 
       const unsubscribe = input.bus.subscribe((event) => {
         if (event.workspaceId !== workspaceId) return
-        if (event.seq <= since) return
-        subscriber.send({ type: 'event', seq: event.seq, event })
+        if (replaying) {
+          buffered.push(event)
+          return
+        }
+        if (event.seq <= lastSeq) return
+        lastSeq = event.seq
+        send({ type: 'event', seq: event.seq, event })
       })
 
-      socket.on('close', unsubscribe)
-      socket.on('error', unsubscribe)
-    })().catch(() => socket.close(1011, 'internal error'))
+      const cleanup = () => {
+        closed = true
+        unsubscribe()
+      }
+      socket.on('close', cleanup)
+      socket.on('error', cleanup)
+
+      let cursor = since
+      let firstSeq: number | null = null
+      let hitPageCap = false
+
+      for (let page = 0; page < MAX_REPLAY_PAGES; page += 1) {
+        const batch = await input.store.eventsAfter(workspaceId, cursor, REPLAY_PAGE_SIZE)
+        if (closed) return
+        if (batch.length === 0) break
+        if (firstSeq === null) firstSeq = batch[0]!.seq
+        for (const event of batch) {
+          send({ type: 'event', seq: event.seq, event })
+          cursor = event.seq
+        }
+        if (batch.length < REPLAY_PAGE_SIZE) break
+        if (page === MAX_REPLAY_PAGES - 1) {
+          const more = await input.store.eventsAfter(workspaceId, cursor, 1)
+          if (closed) return
+          if (more.length > 0) hitPageCap = true
+        }
+      }
+
+      if (firstSeq !== null && firstSeq > since + 1) {
+        send({
+          type: 'gap',
+          expectedSeq: since + 1,
+          resumeSeq: firstSeq,
+          reason: 'missed_events_unavailable'
+        })
+      }
+      if (hitPageCap) {
+        send({
+          type: 'gap',
+          expectedSeq: cursor + 1,
+          resumeSeq: cursor,
+          reason: 'replay_limit_exceeded'
+        })
+      }
+
+      lastSeq = cursor
+      send({ type: 'ready', seq: lastSeq })
+
+      for (const event of buffered) {
+        if (event.seq > lastSeq) {
+          lastSeq = event.seq
+          send({ type: 'event', seq: event.seq, event })
+        }
+      }
+      replaying = false
+    })().catch(() => {
+      if (socket.readyState === socket.OPEN) socket.close(1011, 'internal error')
+    })
   })
 
   return {

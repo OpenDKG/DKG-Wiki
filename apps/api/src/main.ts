@@ -48,7 +48,7 @@ const server = createApiServer({
   bus
 })
 
-const ws = attachWebSocket({ server, store, bus })
+const ws = attachWebSocket({ server, store, identity, bus })
 const worker = startOutboxWorker({ store, intervalMs: 2_000 })
 
 server.listen(port, host, () => {
