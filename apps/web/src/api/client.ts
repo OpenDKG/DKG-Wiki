@@ -106,6 +106,10 @@ export class ApiClient {
     this.baseUrl = baseUrl
   }
 
+  getToken(): string {
+    return this.token
+  }
+
   private async request<T>(path: string, init: RequestInit = {}): Promise<T> {
     const headers = new Headers(init.headers)
     headers.set('authorization', `Bearer ${this.token}`)
@@ -467,6 +471,26 @@ export class ApiClient {
     return this.request(`/api/v1/agents/${encodeURIComponent(agentId)}`, { method: 'DELETE' })
   }
 
+  heartbeatAgent(
+    agentId: string,
+    input: {
+      status?: 'online' | 'idle' | 'offline'
+      currentTaskId?: string | null
+      note?: string | null
+    } = {}
+  ): Promise<{
+    agentId: string
+    presence: 'online' | 'idle' | 'offline'
+    lastHeartbeatAt: string
+    currentTaskId: string | null
+    note: string | null
+  }> {
+    return this.request(`/api/v1/agents/${encodeURIComponent(agentId)}/heartbeat`, {
+      method: 'POST',
+      body: JSON.stringify(input)
+    })
+  }
+
   listTasks(workspaceId: string, opts: { status?: string; assignee?: string } = {}): Promise<{ items: NodeEnvelope[] }> {
     const params = new URLSearchParams({ workspaceId })
     if (opts.status) params.set('status', opts.status)
@@ -506,6 +530,40 @@ export class ApiClient {
     return this.request(`/api/v1/tasks/${encodeURIComponent(taskId)}/transition`, {
       method: 'POST',
       body: JSON.stringify({ to, reason })
+    })
+  }
+
+  delegateTask(
+    taskId: string,
+    input: {
+      title: string
+      acceptanceCriteria?: string[]
+      assignee?: string | null
+      delegatedCapabilities?: string[]
+    }
+  ): Promise<NodeEnvelope> {
+    return this.request(`/api/v1/tasks/${encodeURIComponent(taskId)}/delegate`, {
+      method: 'POST',
+      body: JSON.stringify(input)
+    })
+  }
+
+  listSubtasks(taskId: string): Promise<{ items: NodeEnvelope[] }> {
+    return this.request(`/api/v1/tasks/${encodeURIComponent(taskId)}/subtasks`)
+  }
+
+  requestAssistance(
+    taskId: string,
+    input: {
+      toPrincipalId: string
+      summary: string
+      blockers?: string[]
+      nextSteps?: string[]
+    }
+  ): Promise<{ task: NodeEnvelope; handoff: NodeEnvelope }> {
+    return this.request(`/api/v1/tasks/${encodeURIComponent(taskId)}/assistance`, {
+      method: 'POST',
+      body: JSON.stringify(input)
     })
   }
 

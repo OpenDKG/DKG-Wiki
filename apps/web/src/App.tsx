@@ -469,6 +469,7 @@ export function App() {
               moduleId={selectedModuleId}
               principalId={session.principal.id}
               tasks={tasks}
+              members={members}
               onOpenDrawer={openDrawer}
               onTasksChanged={refreshWorkspace}
             />

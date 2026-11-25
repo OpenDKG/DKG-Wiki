@@ -144,5 +144,34 @@ export function createMcpServer(client: OpenDkgClient, version = '0.0.0'): McpSe
     (args) => guard(() => client.postChat(args.nodeId, args.body))
   )
 
+  server.registerTool(
+    'task_delegate',
+    {
+      description: 'Delegate a sub-task under an existing parent task with zero privilege escalation.',
+      inputSchema: {
+        taskId: z.string(),
+        title: z.string(),
+        acceptanceCriteria: z.array(z.string()).optional(),
+        assignee: z.string().nullable().optional(),
+        delegatedCapabilities: z.array(z.string()).optional()
+      }
+    },
+    ({ taskId, ...input }) => guard(() => client.delegateTask(taskId, input))
+  )
+
+  server.registerTool(
+    'agent_heartbeat',
+    {
+      description: 'Record an agent liveness heartbeat with optional presence status, current task, and note.',
+      inputSchema: {
+        agentId: z.string(),
+        status: z.enum(['online', 'idle', 'offline']).optional(),
+        currentTaskId: z.string().nullable().optional(),
+        note: z.string().nullable().optional()
+      }
+    },
+    ({ agentId, ...input }) => guard(() => client.heartbeatAgent(agentId, input))
+  )
+
   return server
 }
