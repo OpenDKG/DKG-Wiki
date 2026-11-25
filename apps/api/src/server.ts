@@ -7,6 +7,7 @@ import {
   type IdentityStore,
   type NodeStore,
   type PrincipalRow,
+  type ProposalStore,
   type TeamStore
 } from '@opendkg/db'
 import { authorize, generateToken, hashToken, principalForToken, type Action } from '@opendkg/identity'
@@ -16,6 +17,7 @@ export interface ApiOptions {
   readonly store: NodeStore
   readonly identity: IdentityStore
   readonly teams: TeamStore
+  readonly proposals: ProposalStore
   readonly isReady?: () => boolean | Promise<boolean>
   readonly bus?: { publish(event: unknown): void }
 }
@@ -104,8 +106,28 @@ async function publishLatest(
   if (event) bus.publish(event)
 }
 
+interface TreeNode<T> {
+  node: T
+  children: TreeNode<T>[]
+}
+
+/** Page keys are slash paths; a missing intermediate page simply becomes a root. */
+export function buildTree<T extends { key: string }>(items: T[]): TreeNode<T>[] {
+  const entries = new Map<string, TreeNode<T>>(
+    items.map((item) => [item.key, { node: item, children: [] as TreeNode<T>[] }])
+  )
+  const roots: TreeNode<T>[] = []
+  for (const entry of entries.values()) {
+    const slash = entry.node.key.lastIndexOf('/')
+    const parent = slash > 0 ? entries.get(entry.node.key.slice(0, slash)) : undefined
+    if (parent) parent.children.push(entry)
+    else roots.push(entry)
+  }
+  return roots
+}
+
 export function createApiServer(options: ApiOptions): Server {
-  const { store, identity, teams } = options
+  const { store, identity, teams, proposals } = options
 
   return createServer((request, response) => {
     void (async () => {
@@ -393,6 +415,7 @@ export function createApiServer(options: ApiOptions): Server {
           moduleId,
           key: requiredString(body, 'key'),
           title: optionalString(body, 'title'),
+          body: optionalString(body, 'body'),
           status: requiredString(body, 'status'),
           createdBy: principal.id,
           meta: (body.meta as Record<string, unknown> | undefined) ?? {},
@@ -442,6 +465,7 @@ export function createApiServer(options: ApiOptions): Server {
             causeNodeId: optionalString(body, 'causeNodeId') ?? null,
             patch: {
               title: optionalString(body, 'title'),
+              body: optionalString(body, 'body'),
               status: optionalString(body, 'status'),
               meta: body.meta as Record<string, unknown> | undefined
             }
@@ -474,6 +498,159 @@ export function createApiServer(options: ApiOptions): Server {
         if (child === 'revisions' && request.method === 'GET') {
           if (await denied('read', node.workspaceId, node.moduleId)) return
           sendJson(response, 200, { items: await store.revisions(id) })
+          return
+        }
+
+        if (child === 'backlinks' && request.method === 'GET') {
+          if (await denied('read', node.workspaceId, node.moduleId)) return
+          const incoming = (await store.links(id)).incoming
+          const items = []
+          for (const link of incoming) {
+            const source = await store.get(link.fromNodeId)
+            if (source) items.push({ relation: link.relation, node: source })
+          }
+          sendJson(response, 200, { items })
+          return
+        }
+
+        if (child === 'proposals' && request.method === 'GET') {
+          if (await denied('read', node.workspaceId, node.moduleId)) return
+          const status = url.searchParams.get('status') as never
+          sendJson(response, 200, { items: await proposals.list(id, status ?? undefined) })
+          return
+        }
+
+        if (child === 'proposals' && request.method === 'POST') {
+          if (await denied('write', node.workspaceId, node.moduleId)) return
+          const body = asRecord(await readJsonBody(request))
+          const proposal = await proposals.create({
+            nodeId: id,
+            workspaceId: node.workspaceId,
+            baseVersion: node.version,
+            body: requiredString(body, 'body'),
+            summary: optionalString(body, 'summary'),
+            authorPrincipalId: principal!.id
+          })
+          sendJson(response, 201, proposal)
+          return
+        }
+      }
+
+      if (isV1 && segments[2] === 'proposals' && segments[3] && segments[4]) {
+        const proposal = await proposals.get(segments[3]!)
+        if (!proposal) return sendProblem(response, 404, 'not_found', 'Proposal not found')
+        const node = await store.get(proposal.nodeId)
+        if (!node) return sendProblem(response, 404, 'not_found', 'Node not found')
+        if (await denied('write', node.workspaceId, node.moduleId)) return
+        if (!principal || principal.kind !== 'human') {
+          return sendProblem(response, 403, 'human_approval_required', 'Only a human may decide a proposal')
+        }
+        if (proposal.status !== 'open') {
+          return sendProblem(response, 409, 'proposal_closed', 'Proposal is no longer open')
+        }
+
+        const body = asRecord(await readJsonBody(request))
+
+        if (segments[4] === 'reject') {
+          const decided = await proposals.decide(
+            proposal.id,
+            'rejected',
+            principal.id,
+            optionalString(body, 'note') ?? null
+          )
+          sendJson(response, 200, decided)
+          return
+        }
+
+        if (segments[4] === 'accept') {
+          if (node.version !== proposal.baseVersion) {
+            return sendProblem(
+              response,
+              409,
+              'stale_proposal',
+              'The page changed after this proposal was written'
+            )
+          }
+          const updated = await store.update({
+            id: node.id,
+            expectedVersion: node.version,
+            authorPrincipalId: principal.id,
+            patch: { body: proposal.body }
+          })
+          const decided = await proposals.decide(
+            proposal.id,
+            'accepted',
+            principal.id,
+            optionalString(body, 'note') ?? null
+          )
+          await publishLatest(options.bus, store, updated.workspaceId)
+          sendJson(response, 200, { node: updated, proposal: decided })
+          return
+        }
+      }
+
+      if (isV1 && segments[2] === 'workspaces' && segments[3] && segments[4] === 'tree') {
+        const workspaceId = segments[3]!
+        if (request.method === 'GET') {
+          if (await denied('read', workspaceId)) return
+          const items = await store.list({ workspaceId, type: 'page', limit: 500 })
+          sendJson(response, 200, { items: buildTree(items) })
+          return
+        }
+      }
+
+      if (request.method === 'GET' && url.pathname === '/api/v1/notes') {
+        const workspaceId = url.searchParams.get('workspaceId')
+        if (!workspaceId) return sendProblem(response, 400, 'missing_workspace', 'workspaceId is required')
+        if (await denied('read', workspaceId)) return
+
+        const notes = await store.list({ workspaceId, type: 'note', limit: 200 })
+        const tag = url.searchParams.get('tag')
+        const pinnedOnly = url.searchParams.get('pinned') === 'true'
+        const filtered = notes.filter((note) => {
+          const pinned = note.meta.pinned === true
+          const tags = Array.isArray(note.meta.tags) ? (note.meta.tags as string[]) : []
+          if (pinnedOnly && !pinned) return false
+          if (tag && !tags.includes(tag)) return false
+          return true
+        })
+
+        const order = (note: (typeof notes)[number]) =>
+          typeof note.meta.pinOrder === 'number' ? (note.meta.pinOrder as number) : Number.MAX_SAFE_INTEGER
+
+        filtered.sort((left, right) => {
+          const pinnedDelta = Number(right.meta.pinned === true) - Number(left.meta.pinned === true)
+          if (pinnedDelta !== 0) return pinnedDelta
+          const orderDelta = order(left) - order(right)
+          if (orderDelta !== 0) return orderDelta
+          return right.updatedAt.localeCompare(left.updatedAt)
+        })
+
+        sendJson(response, 200, { items: filtered })
+        return
+      }
+
+      if (isV1 && segments[2] === 'notes' && segments[3] && segments[4] === 'pin') {
+        const note = await store.get(segments[3]!)
+        if (!note) return sendProblem(response, 404, 'not_found', 'Note not found')
+        if (note.type !== 'note') return sendProblem(response, 400, 'not_a_note', 'Node is not a note')
+        if (request.method === 'POST') {
+          if (await denied('write', note.workspaceId, note.moduleId)) return
+          const body = asRecord(await readJsonBody(request))
+          const updated = await store.update({
+            id: note.id,
+            expectedVersion: note.version,
+            authorPrincipalId: principal!.id,
+            patch: {
+              meta: {
+                ...note.meta,
+                pinned: body.pinned === true,
+                pinOrder: typeof body.order === 'number' ? body.order : note.meta.pinOrder
+              }
+            }
+          })
+          await publishLatest(options.bus, store, updated.workspaceId)
+          sendJson(response, 200, updated)
           return
         }
       }

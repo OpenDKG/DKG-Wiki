@@ -31,7 +31,8 @@ const MIGRATIONS = [
   '0002_search_outbox.sql',
   '0003_memory.sql',
   '0004_identity.sql',
-  '0005_teams.sql'
+  '0005_teams.sql',
+  '0006_knowledge.sql'
 ]
 
 /** Local mode: one file, WAL, foreign keys enforced. */

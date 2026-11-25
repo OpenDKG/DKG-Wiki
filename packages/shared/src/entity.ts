@@ -59,6 +59,8 @@ export interface NodeEnvelope {
   readonly moduleId: string | null
   readonly key: string
   readonly title: string
+  /** The document body. Empty for types that carry their payload in `meta`. */
+  readonly body: string
   /** Per-type state machine; the closed set lives beside each type. */
   readonly status: string
   /** Monotonic per node; the value behind ETag and If-Match. */

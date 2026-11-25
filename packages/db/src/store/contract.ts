@@ -54,6 +54,7 @@ export interface CreateNodeInput {
   moduleId?: string | null
   key: string
   title?: string
+  body?: string
   status: string
   createdBy: string
   meta?: Record<string, unknown>
@@ -75,6 +76,7 @@ export interface UpdateNodeCommand {
   causeNodeId?: string | null
   patch: {
     title?: string
+    body?: string
     status?: string
     moduleId?: string | null
     meta?: Record<string, unknown>
@@ -154,6 +156,7 @@ export interface NodeRowLike {
   moduleId: string | null
   key: string
   title: string
+  body: string
   status: string
   version: number
   createdBy: string
@@ -191,6 +194,7 @@ export function toEnvelope(row: NodeRowLike): NodeEnvelope {
     moduleId: row.moduleId,
     key: row.key,
     title: row.title,
+    body: row.body,
     status: row.status,
     version: row.version,
     createdBy: row.createdBy,
@@ -275,9 +279,9 @@ export function nextEvent(input: {
 }
 
 /** Text projection indexed for keyword search until pages carry a body column. */
-export function searchTextOf(node: Pick<NodeEnvelope, 'title' | 'key' | 'meta'>): string {
+export function searchTextOf(node: Pick<NodeEnvelope, 'title' | 'key' | 'body' | 'meta'>): string {
   const extra = typeof node.meta.search === 'string' ? node.meta.search : ''
-  return [node.title, node.key, extra].filter((part) => part.length > 0).join(' ')
+  return [node.title, node.key, node.body, extra].filter((part) => part.length > 0).join(' ')
 }
 
 /** Turn user input into a safe FTS5 prefix query: quoted tokens, OR-joined. */

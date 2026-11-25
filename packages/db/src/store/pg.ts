@@ -129,6 +129,7 @@ export function createPgStore(handle: PgHandle): NodeStore {
               moduleId: input.moduleId ?? null,
               key: input.key,
               title: input.title ?? '',
+              body: input.body ?? '',
               status: input.status,
               version: 1,
               createdBy: input.createdBy,
@@ -220,6 +221,7 @@ export function createPgStore(handle: PgHandle): NodeStore {
           updatedAt: now
         }
         if (patch.title !== undefined) changes.title = patch.title
+        if (patch.body !== undefined) changes.body = patch.body
         if (patch.status !== undefined) changes.status = patch.status
         if (patch.moduleId !== undefined) changes.moduleId = patch.moduleId
         if (patch.meta !== undefined) changes.metaJson = patch.meta
