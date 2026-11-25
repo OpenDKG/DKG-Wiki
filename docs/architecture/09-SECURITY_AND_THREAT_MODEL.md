@@ -108,8 +108,27 @@ effective(principal, action, resource) =
 | Agent tokens | hashed in `principals` | recoverable in plaintext |
 | Session signing key | environment | committed |
 | Peer public keys | `peers` table | trusted without pinning |
+| AI provider API keys (deployment) | environment (`OPENDKG_LLM_API_KEY` …) | in the database, in logs, in API responses |
+| AI provider API keys (BYOK, per workspace/user) | `ai_byok_keys`, AES-256-GCM ciphertext keyed from `OPENDKG_MASTER_SECRET` | returned, logged, exported, or readable by an agent/MCP token or another workspace |
+| Consumer AI credentials (`sk-ant-oat*`, `sk-ant-sid*`, cookies, web JWTs) | nowhere | accepted, stored or proxied |
 
 Logs pass through a redactor that strips `authorization`, `token`, `password`, `secret`, `cookie` and any value matching known key shapes. Redaction is tested, not assumed.
+
+### 7a. AI provider egress and credentials
+
+Outbound model calls are a data-egress and credential-handling surface. Controls (decision: [ADR-0019](12-ARCHITECTURE_DECISIONS.md); spec: [`PROVIDER_TOS_COMPLIANCE.md`](PROVIDER_TOS_COMPLIANCE.md)):
+
+| Threat | Mitigation |
+| --- | --- |
+| Consumer subscription credential reused as an API key | typed `AiProviderConfigError` for `sk-ant-oat*`, `sk-ant-sid*`, cookies, `Bearer` prefixes and JWT-shaped tokens before any HTTP call |
+| Traffic to an unofficial proxy or consumer web product | sanctioned host allowlist; `claude.ai`, `chatgpt.com`, `chat.openai.com`, `gemini.google.com`, `aistudio.google.com` always refused; custom gateway only by `OPENDKG_LLM_ALLOW_CUSTOM_GATEWAY` |
+| SSRF through a provider URL | `validateAiBaseUrl()`: metadata hosts, private ranges, embedded credentials, query/hash, plaintext remote HTTP, `redirect: 'error'` |
+| Private workspace content leaves the deployment | `llm_egress_policy` (default `local_only`; external needs recorded human consent; `disabled` stops all calls); enforced in one resolver for chat, Studio, embeddings and enrichment |
+| Key theft from storage or backups | AES-256-GCM with workspace/owner/provider AAD; excluded from export and restore; never returned by the API |
+| Cross-workspace or agent use of a key | key lookup is by exact `(workspaceId, owner)`; agent/MCP principals never resolve BYOK keys and cannot manage them |
+| Secret in an error, log or ledger event | `redactSecrets()` on every typed provider error; ledger payload is a closed set of fields (no prompts, completions or text) |
+| Rate-limit hammering | bounded retries honoring `Retry-After`, capped waits, whole-sequence timeout |
+| Subprocess abuse of a consumer CLI | no `child_process` in `apps/api`, `apps/cli` or `packages/*` (test-enforced) |
 
 ---
 
@@ -162,7 +181,7 @@ Logs pass through a redactor that strips `authorization`, `token`, `password`, `
 4. Agent cannot publish, merge, archive or grant, even with every capability.
 5. Forged, replayed and wrong-hash ACKs are rejected and logged.
 6. Event chain verification detects a single altered row.
-7. Redaction removes tokens from logs on every error path.
+7. Redaction removes tokens from logs on every error path, including provider API keys (`x-api-key`, `x-goog-api-key`, `authorization`, `sk-ant-*`, `sk-*`, `AIza*`, `OPENDKG_LLM_API_KEY`) — see §7a.
 8. Rate limits hold under parallel requests.
 9. Restore from backup reproduces every node and revision hash.
 
