@@ -388,7 +388,7 @@ function createSqliteNotebookStore(handle: Extract<DbHandle, { dialect: 'sqlite'
 
     async listSources(notebookId) {
       const rows = raw
-        .prepare('SELECT * FROM notebook_sources WHERE notebook_id = ? ORDER BY created_at ASC, id ASC')
+        .prepare('SELECT * FROM notebook_sources WHERE notebook_id = ? ORDER BY created_at ASC, rowid ASC')
         .all(notebookId) as Record<string, unknown>[]
       return rows.map(mapSource)
     },

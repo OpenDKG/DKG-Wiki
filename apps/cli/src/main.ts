@@ -1,5 +1,6 @@
 import { doctor } from './doctor.js'
 import { init } from './init.js'
+import { migrateMode, MIGRATION_MODES, type MigrationMode } from './migrate-mode.js'
 import { join, setup } from './onboard.js'
 import { serve } from './serve.js'
 import { exportToFile, importFromFile } from './transfer.js'
@@ -7,6 +8,10 @@ import { exportToFile, importFromFile } from './transfer.js'
 function arg(name: string): string | undefined {
   const index = process.argv.indexOf(`--${name}`)
   return index >= 0 ? process.argv[index + 1] : undefined
+}
+
+function hasFlag(name: string): boolean {
+  return process.argv.includes(`--${name}`)
 }
 
 const help = `opendkg — OpenDKG Workspace
@@ -19,6 +24,7 @@ Usage:
   opendkg doctor  [--database <url>]
   opendkg export  [--database <url>] [--out <file>]
   opendkg import  [--database <url>] --in <file>
+  opendkg migrate <local-to-self-hosted|local-to-hybrid|self-hosted-to-local> --from <url> --to <url> [--relay-url <url>] [--peer-id <id>] [--verify-only]
 
 DATABASE_URL defaults to ./opendkg.db (SQLite) and accepts postgres:// URLs.
 The token printed by init/setup is shown once; only its hash is stored.
@@ -95,6 +101,35 @@ async function main(): Promise<void> {
       if (!file) throw new Error('--in <file> is required')
       const url = databaseUrl ?? './opendkg.db'
       console.log(JSON.stringify(await importFromFile(url, file), null, 2))
+      return
+    }
+    case 'migrate': {
+      const subcommand = process.argv[3] as MigrationMode | undefined
+      if (!subcommand || !MIGRATION_MODES.includes(subcommand)) {
+        throw new Error(`migration mode must be one of: ${MIGRATION_MODES.join(', ')}`)
+      }
+      const fromUrl = arg('from') ?? arg('source') ?? databaseUrl
+      const toUrl = arg('to') ?? arg('target')
+      if (!fromUrl) throw new Error('--from <url> is required')
+      if (!toUrl) throw new Error('--to <url> is required')
+      const relayUrl = arg('relay-url')
+      const peerId = arg('peer-id')
+      const result = await migrateMode({
+        mode: subcommand,
+        sourceUrl: fromUrl,
+        targetUrl: toUrl,
+        verifyOnly: hasFlag('verify-only'),
+        hybridPeer:
+          relayUrl || peerId
+            ? {
+                peerId: peerId ?? 'edge-local',
+                relayUrl: relayUrl ?? '',
+                publicKey: arg('public-key'),
+                encryptionPublicKey: arg('encryption-key')
+              }
+            : undefined
+      })
+      console.log(JSON.stringify(result, null, 2))
       return
     }
     default:

@@ -1,4 +1,5 @@
 import {
+  createFederationStore,
   createGithubStore,
   createIdentityStore,
   createLedgerStore,
@@ -15,7 +16,13 @@ import {
   openSqliteDatabase,
   type DbHandle
 } from '@opendkg/db'
-import { FakeDkgAdapter, HttpDkgV10Adapter, MemoryService } from '@opendkg/dkg-memory'
+import {
+  FakeDkgAdapter,
+  FederationSyncEngine,
+  HttpDkgV10Adapter,
+  MemoryService,
+  createFederationNodeIdentity
+} from '@opendkg/dkg-memory'
 import { createMemoryOutboxHandlers } from './routes/memory.js'
 import { createApiServer } from './server.js'
 import { startOutboxWorker } from './worker.js'
@@ -39,6 +46,7 @@ const github = createGithubStore(handle)
 const ledger = createLedgerStore(handle)
 const notes = createNoteStore(handle)
 const memoryStore = createMemoryStore(handle)
+const federation = createFederationStore(handle)
 const notebooks = createNotebookStore(handle)
 const whiteboards = createWhiteboardStore(handle)
 
@@ -49,6 +57,14 @@ const adapter = process.env.DKG_URL
     })
   : new FakeDkgAdapter()
 const memory = new MemoryService(memoryStore, adapter)
+const federationIdentity = createFederationNodeIdentity(process.env.FEDERATION_NODE_ID ?? `node-${host}:${port}`)
+const federationEngine = new FederationSyncEngine({
+  identity: federationIdentity,
+  federation,
+  nodeStore: store,
+  memoryStore,
+  memoryService: memory
+})
 
 const bus = createEventBus()
 
@@ -64,6 +80,8 @@ const server = createApiServer({
   notes,
   memory,
   memoryStore,
+  federation,
+  federationEngine,
   notebooks,
   whiteboards,
   githubSecret: process.env.GITHUB_WEBHOOK_SECRET,

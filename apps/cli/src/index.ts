@@ -3,3 +3,14 @@ export { countWorkspaces, init, openFromUrl, type InitOptions, type InitResult }
 export { join, setup, type JoinOptions, type JoinResult, type SetupOptions, type SetupResult } from './onboard.js'
 export { serve, type ServeHandle, type ServeOptions } from './serve.js'
 export { exportToFile, importFromFile } from './transfer.js'
+export {
+  MIGRATION_MODES,
+  MigrationParityError,
+  migrateMode,
+  verifyMigrationParity,
+  type LedgerHeadParity,
+  type MigrateModeOptions,
+  type MigrateModeResult,
+  type MigrationMode,
+  type MigrationParityReport
+} from './migrate-mode.js'

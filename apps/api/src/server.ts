@@ -35,6 +35,7 @@ import {
 import { reconcileMentions } from './mentions.js'
 import { PresenceTracker } from './presence.js'
 import { handleAgentsExtra } from './routes/agents-extra.js'
+import { handleFederationRoutes } from './routes/federation.js'
 import { handleGithubExtra } from './routes/github-extra.js'
 import { handleLedgerVerify } from './routes/ledger-verify.js'
 import { handleMemoryRoutes, resolveNodeProvenance } from './routes/memory.js'
@@ -1666,6 +1667,7 @@ export function createApiServer(options: ApiOptions): Server {
       }
 
       if (await handleLedgerVerify(routeCtx)) return
+      if (await handleFederationRoutes(routeCtx)) return
 
       if (isV1 && segments[2] === 'ledger' && segments[3] === 'heatmap' && request.method === 'GET') {
         const workspaceId = url.searchParams.get('workspaceId')
