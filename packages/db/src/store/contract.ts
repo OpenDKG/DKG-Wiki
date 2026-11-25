@@ -14,6 +14,7 @@ export interface NodeStore {
   link(input: CreateLinkInput): Promise<NodeLink>
   unlink(fromNodeId: string, toNodeId: string, relation: LinkRelation): Promise<boolean>
   links(nodeId: string): Promise<{ outgoing: NodeLink[]; incoming: NodeLink[] }>
+  workspaceLinks(workspaceId: string, limit?: number): Promise<NodeLink[]>
   revisions(nodeId: string): Promise<NodeRevision[]>
   acceptProposal(input: {
     proposalId: string

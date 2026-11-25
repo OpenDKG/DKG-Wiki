@@ -8,7 +8,10 @@ import {
   GithubRateLimitError,
   GithubReconciler,
   hasCapability,
+  mapEvent,
   signAppJwt,
+  signWebhookPayload,
+  verifySignature,
   type GithubAction,
   type ProjectedObject
 } from '@opendkg/github'
@@ -703,6 +706,163 @@ export async function handleGithubExtra(ctx: RouteContext): Promise<boolean> {
     await publishLatest(repo.workspaceId)
 
     sendJson(response, 201, { decision, archive })
+    return true
+  }
+
+  if (segments[3] === 'webhooks' && segments[4] === 'status' && segments.length === 5 && request.method === 'GET') {
+    const workspaceId = url.searchParams.get('workspaceId')
+    if (!workspaceId) {
+      sendProblem(response, 400, 'missing_workspace', 'workspaceId is required')
+      return true
+    }
+    if (await denied('read', workspaceId)) return true
+
+    const [recentDeliveries, recentEvents] = await Promise.all([
+      options.github.listDeliveries(20),
+      options.ledger.events({ workspaceId, type: 'github.webhook_received', limit: 20 })
+    ])
+    sendJson(response, 200, {
+      workspaceId,
+      configured: Boolean(options.githubSecret),
+      endpointPath: '/api/v1/webhooks/github',
+      supportedEvents: ['ping', 'issues', 'pull_request', 'pull_request_review', 'check_run', 'check_suite'],
+      recentDeliveries,
+      recentEvents
+    })
+    return true
+  }
+
+  if (segments[3] === 'webhooks' && segments[4] === 'simulate' && segments.length === 5 && request.method === 'POST') {
+    if (!principal) {
+      sendProblem(response, 401, 'unauthenticated', 'A bearer token is required')
+      return true
+    }
+
+    const body = asRecord(await readJsonBody(request))
+    const workspaceId = requiredString(body, 'workspaceId')
+    const repoFullName = requiredString(body, 'repoFullName')
+    if (await denied('maintain', workspaceId)) return true
+
+    const repo = await options.github.getRepositoryByFullName(repoFullName)
+    if (!repo || repo.workspaceId !== workspaceId) {
+      sendProblem(response, 409, 'repo_not_in_workspace', 'Repository is not linked to this workspace')
+      return true
+    }
+
+    const event = optionalString(body, 'event') ?? 'issues'
+    const allowedEvents = new Set(['ping', 'issues', 'pull_request', 'pull_request_review', 'check_run', 'check_suite'])
+    if (!allowedEvents.has(event)) {
+      sendProblem(response, 400, 'invalid_event', 'Unsupported webhook event type')
+      return true
+    }
+
+    const number = typeof body.number === 'number' && Number.isInteger(body.number) && body.number > 0 ? body.number : 101
+    const title = optionalString(body, 'title')?.trim() || `${event} simulation #${number}`
+    const authorLogin = optionalString(body, 'authorLogin')?.trim() || principal.displayName
+    const nowIso = new Date().toISOString()
+
+    let payload: Record<string, unknown>
+    if (event === 'ping') {
+      payload = { zen: title || 'Keep it logically awesome.', repository: { full_name: repo.fullName } }
+    } else if (event === 'issues') {
+      payload = {
+        action: 'opened',
+        repository: { full_name: repo.fullName },
+        issue: {
+          number,
+          state: optionalString(body, 'state') === 'closed' ? 'closed' : 'open',
+          title,
+          body: 'Simulated issue webhook check.',
+          user: { login: authorLogin },
+          updated_at: nowIso
+        }
+      }
+    } else if (event === 'pull_request') {
+      const stateVal = optionalString(body, 'state')
+      payload = {
+        action: 'synchronize',
+        repository: { full_name: repo.fullName },
+        pull_request: {
+          number,
+          state: stateVal === 'closed' || stateVal === 'merged' ? 'closed' : 'open',
+          merged: stateVal === 'merged',
+          title,
+          body: 'Simulated pull request webhook check.',
+          user: { login: authorLogin },
+          updated_at: nowIso
+        }
+      }
+    } else if (event === 'pull_request_review') {
+      payload = {
+        action: 'submitted',
+        repository: { full_name: repo.fullName },
+        pull_request: {
+          number,
+          state: 'open',
+          merged: false,
+          title,
+          body: 'Simulated PR review webhook check.',
+          user: { login: authorLogin },
+          updated_at: nowIso
+        },
+        review: {
+          state: optionalString(body, 'reviewState') ?? 'approved',
+          submitted_at: nowIso
+        }
+      }
+    } else {
+      const conclusion = optionalString(body, 'conclusion') ?? 'success'
+      payload = {
+        action: 'completed',
+        repository: { full_name: repo.fullName },
+        [event]: {
+          status: conclusion === 'pending' ? 'in_progress' : 'completed',
+          conclusion: conclusion === 'pending' ? null : conclusion,
+          pull_requests: [{ number }]
+        }
+      }
+    }
+
+    const rawBody = JSON.stringify(payload)
+    const secret = options.githubSecret ?? 'opendkg-ephemeral-webhook-self-test'
+    const signature = signWebhookPayload(secret, rawBody)
+    if (!verifySignature(secret, rawBody, signature)) {
+      sendProblem(response, 500, 'signature_self_test_failed', 'Webhook HMAC verification self-test failed')
+      return true
+    }
+
+    const deliveryId = `sim-${randomUUID()}`
+    await options.github.recordDelivery(deliveryId)
+    const mapped = mapEvent(event, payload)
+    const object = mapped?.object ? await options.github.upsertObject(repo.id, mapped.object) : null
+
+    await options.store.recordEvent({
+      workspaceId: repo.workspaceId,
+      type: 'github.webhook_received',
+      principalId: principal.id,
+      nodeId: null,
+      payload: {
+        event,
+        deliveryId,
+        repoFullName: repo.fullName,
+        simulated: true,
+        objectKind: object?.kind ?? null,
+        number: object?.number ?? null,
+        state: object?.state ?? null,
+        checks: object?.checks ?? null,
+        reviewState: object?.reviewState ?? null
+      }
+    })
+    await publishLatest(repo.workspaceId)
+
+    sendJson(response, 200, {
+      accepted: true,
+      signatureVerified: true,
+      signatureMode: options.githubSecret ? 'configured_secret' : 'ephemeral_self_test',
+      deliveryId,
+      event,
+      object
+    })
     return true
   }
 

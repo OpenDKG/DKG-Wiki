@@ -1,6 +1,8 @@
-import { useEffect, useState } from 'react'
+import { useEffect, useMemo, useState } from 'react'
 import { formatErrorSentence, type ApiClient } from '../api/client'
 import type {
+  AnalyticsContributor,
+  AnalyticsDailyPoint,
   HeatmapCell,
   LedgerEventRow,
   LedgerVerifyResult,
@@ -8,6 +10,9 @@ import type {
   ModuleRow,
   NodeRevision
 } from '../api/types'
+import { ActivityAreaChart } from '../components/charts/ActivityAreaChart'
+import { ContributionHeatmapChart } from '../components/charts/ContributionHeatmapChart'
+import { ContributorSwimlane } from '../components/charts/ContributorSwimlane'
 import { computeLineDiff, type DiffLine } from '../lib/diff'
 
 interface LedgerViewProps {
@@ -182,6 +187,91 @@ export function LedgerView(props: LedgerViewProps) {
 
   const selectedList = Object.values(selectedTargets)
 
+  const memberById = useMemo(
+    () => new Map(props.members.map((m) => [m.principalId, m])),
+    [props.members]
+  )
+
+  const derivedVisuals = useMemo(() => {
+    const byDay = new Map<string, AnalyticsDailyPoint>()
+    const byPrincipal = new Map<string, AnalyticsContributor>()
+
+    const ascEvents = [...events].sort((a, b) => a.seq - b.seq)
+    for (const evt of ascEvents) {
+      const member = memberById.get(evt.principalId)
+      const kind = member?.kind ?? 'human'
+      const displayName = member?.displayName ?? evt.principalId.slice(0, 10)
+      const day = evt.createdAt.slice(0, 10) || '1970-01-01'
+
+      let pt = byDay.get(day)
+      if (!pt) {
+        pt = {
+          date: day,
+          total: 0,
+          human: 0,
+          agent: 0,
+          system: 0,
+          creates: 0,
+          updates: 0,
+          reverts: 0,
+          links: 0,
+          github: 0,
+          dkg: 0
+        }
+        byDay.set(day, pt)
+      }
+      pt.total += 1
+      pt[kind] += 1
+      if (evt.type === 'node.created') pt.creates += 1
+      else if (evt.type === 'node.updated') pt.updates += 1
+      else if (evt.type === 'node.reverted' || evt.type === 'ledger.rollback_group') pt.reverts += 1
+      else if (evt.type === 'node.linked') pt.links += 1
+      else if (evt.type.startsWith('github.')) pt.github += 1
+      else if (evt.type.startsWith('dkg.')) pt.dkg += 1
+
+      let contrib = byPrincipal.get(evt.principalId)
+      if (!contrib) {
+        contrib = {
+          principalId: evt.principalId,
+          displayName,
+          kind,
+          role: member?.role ?? 'member',
+          totalEvents: 0,
+          creates: 0,
+          updates: 0,
+          reverts: 0,
+          githubEvents: 0,
+          dkgEvents: 0,
+          firstActiveAt: evt.createdAt,
+          lastActiveAt: evt.createdAt,
+          actions: []
+        }
+        byPrincipal.set(evt.principalId, contrib)
+      }
+      contrib.totalEvents += 1
+      if (evt.type === 'node.created') contrib.creates += 1
+      if (evt.type === 'node.updated') contrib.updates += 1
+      if (evt.type === 'node.reverted') contrib.reverts += 1
+      if (evt.type.startsWith('github.')) contrib.githubEvents += 1
+      if (evt.type.startsWith('dkg.')) contrib.dkgEvents += 1
+      contrib.lastActiveAt = evt.createdAt
+      contrib.actions.push({
+        seq: evt.seq,
+        id: evt.id,
+        type: evt.type,
+        nodeId: evt.nodeId,
+        nodeTitle: evt.nodeTitle,
+        nodeType: evt.nodeType,
+        createdAt: evt.createdAt
+      })
+    }
+
+    return {
+      daily: [...byDay.values()].sort((a, b) => a.date.localeCompare(b.date)),
+      contributors: [...byPrincipal.values()].sort((a, b) => b.totalEvents - a.totalEvents)
+    }
+  }, [events, memberById])
+
   const executeGroupRollback = async () => {
     if (selectedList.length === 0) return
     setBusy(true)
@@ -287,6 +377,8 @@ export function LedgerView(props: LedgerViewProps) {
             <option value="node.deleted">node.deleted</option>
             <option value="node.linked">node.linked</option>
             <option value="ledger.rollback_group">ledger.rollback_group</option>
+            <option value="github.webhook_received">github.webhook_received</option>
+            <option value="dkg.program_executed">dkg.program_executed</option>
           </select>
         </div>
       </div>
@@ -318,31 +410,30 @@ export function LedgerView(props: LedgerViewProps) {
         </div>
       )}
 
-      {/* Heatmap */}
-      <div className="rounded-[10px] border p-4 space-y-2" style={{ backgroundColor: 'var(--surface-1)', borderColor: 'var(--border)' }}>
-        <h2 className="text-xs uppercase tracking-wider font-semibold" style={{ color: 'var(--text-secondary)' }}>
-          Contribution Heatmap (30 days)
-        </h2>
-        {heatmap.length === 0 ? (
-          <p className="text-xs" style={{ color: 'var(--text-disabled)' }}>
-            No recorded events in the selected window.
-          </p>
-        ) : (
-          <div className="flex flex-wrap gap-2">
-            {heatmap.map((cell, idx) => (
-              <div
-                key={`${cell.day}-${cell.bucket}-${idx}`}
-                className="rounded-[6px] border px-2.5 py-1.5 text-xs"
-                style={{ backgroundColor: 'var(--surface-2)', borderColor: 'var(--border)' }}
-              >
-                <span className="font-mono">{cell.day}</span> ·{' '}
-                <span>{cell.bucket.slice(0, 10)}</span> ·{' '}
-                <strong style={{ color: 'var(--accent)' }}>{cell.count}</strong>
-              </div>
-            ))}
-          </div>
-        )}
-      </div>
+      {/* Visual Heatmap + Velocity + Swimlanes */}
+      <ContributionHeatmapChart
+        cells={heatmap}
+        groupBy={groupBy}
+        members={props.members}
+        modules={props.modules}
+        title="Contribution Heatmap (30 days)"
+      />
+
+      {derivedVisuals.daily.length > 0 && (
+        <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
+          <ActivityAreaChart
+            data={derivedVisuals.daily}
+            title="Event Timeline Velocity"
+            subtitle="Filtered ledger activity across days."
+            height={175}
+          />
+          <ContributorSwimlane
+            contributors={derivedVisuals.contributors}
+            selectedPrincipalId={filterPrincipal || null}
+            onSelectPrincipal={(pid) => setFilterPrincipal(pid ?? '')}
+          />
+        </div>
+      )}
 
       {/* Confirm rollback dialog with inline Time-Travel Diff */}
       {confirmRollback && (
@@ -496,7 +587,7 @@ export function LedgerView(props: LedgerViewProps) {
                       )}
                     </div>
                     <div style={{ color: 'var(--text-disabled)' }}>
-                      #{evt.seq} · {evt.principalId.slice(0, 10)} · {new Date(evt.createdAt).toLocaleString()}
+                      #{evt.seq} · {memberById.get(evt.principalId)?.displayName ?? evt.principalId.slice(0, 10)} · {new Date(evt.createdAt).toLocaleString()}
                     </div>
                   </div>
                 </div>

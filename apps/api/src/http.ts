@@ -17,7 +17,7 @@ import type {
   TeamStore,
   WhiteboardStore
 } from '@opendkg/db'
-import type { FederationSyncEngine, MemoryService } from '@opendkg/dkg-memory'
+import type { FederationSyncEngine, GraphComputerClient, MemoryService } from '@opendkg/dkg-memory'
 import type { GithubAction, GithubObjectDetails, GithubReconciler, ProjectedObject } from '@opendkg/github'
 import type { Action } from '@opendkg/identity'
 import type { PresenceTracker } from './presence.js'
@@ -61,6 +61,8 @@ export interface ApiOptions {
   readonly githubDetailsProvider?: (repo: GithubRepositoryRow, object: GithubObjectRow) => Promise<GithubObjectDetails>
   /** Optional GitHub reconciler instance managing rate-limit budget and ETag cache. */
   readonly githubReconciler?: GithubReconciler
+  /** Optional DKG v10.1.2 Graph Computer client (with local WASM fallback). */
+  readonly graphComputer?: GraphComputerClient
   /** Optional executor for outbound GitHub actions once RBAC & capability checks pass. */
   readonly githubActionExecutor?: (input: GithubActionExecutionInput) => Promise<unknown>
   /** Webhook secret; without it the endpoint refuses rather than trusting a payload. */
@@ -81,6 +83,7 @@ export interface RouteContext {
   readonly denied: (action: Action, workspaceId: string, moduleId?: string | null) => Promise<boolean>
   readonly publishLatest: (workspaceId: string) => Promise<void>
   readonly getGithubReconciler?: () => GithubReconciler
+  readonly getGraphComputer?: () => GraphComputerClient
 }
 
 const MAX_BODY_BYTES = 1024 * 1024

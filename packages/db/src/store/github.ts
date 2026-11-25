@@ -38,6 +38,11 @@ export interface ProjectedInput {
   updatedAt: string
 }
 
+export interface GithubDeliveryRow {
+  deliveryId: string
+  receivedAt: string
+}
+
 export interface GithubStore {
   createRepository(input: {
     workspaceId: string
@@ -53,6 +58,7 @@ export interface GithubStore {
   listObjects(workspaceId: string, repoId?: string): Promise<GithubObjectRow[]>
   getObject(id: string): Promise<GithubObjectRow | null>
   recordDelivery(deliveryId: string): Promise<boolean>
+  listDeliveries(limit?: number): Promise<GithubDeliveryRow[]>
 }
 
 type Raw = string | Date | null
@@ -146,11 +152,14 @@ function createPgGithubStore(handle: Extract<DbHandle, { dialect: 'postgres' }>)
          VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12)
          ON CONFLICT (repo_id, kind, number) DO UPDATE SET
            state = CASE WHEN EXCLUDED.state = 'open' AND github_objects.state = 'merged'
-                        THEN github_objects.state ELSE EXCLUDED.state END,
+                        THEN github_objects.state
+                        WHEN EXCLUDED.state = 'open' AND github_objects.state = 'closed' AND EXCLUDED.title = ''
+                        THEN github_objects.state
+                        ELSE EXCLUDED.state END,
            title = CASE WHEN EXCLUDED.title = '' THEN github_objects.title ELSE EXCLUDED.title END,
            author_login = CASE WHEN EXCLUDED.author_login = '' THEN github_objects.author_login ELSE EXCLUDED.author_login END,
-           checks = EXCLUDED.checks,
-           review_state = EXCLUDED.review_state,
+           checks = CASE WHEN EXCLUDED.checks = 'unknown' THEN github_objects.checks ELSE EXCLUDED.checks END,
+           review_state = CASE WHEN EXCLUDED.review_state = 'none' THEN github_objects.review_state ELSE EXCLUDED.review_state END,
            body_digest = CASE WHEN EXCLUDED.body_digest = '' THEN github_objects.body_digest ELSE EXCLUDED.body_digest END,
            updated_at = EXCLUDED.updated_at
          RETURNING *`,
@@ -198,6 +207,17 @@ function createPgGithubStore(handle: Extract<DbHandle, { dialect: 'postgres' }>)
         [deliveryId, now()]
       )
       return (rowCount ?? 0) > 0
+    },
+
+    async listDeliveries(limit = 25) {
+      const { rows } = await pool.query(
+        'SELECT delivery_id, received_at FROM github_deliveries ORDER BY received_at DESC LIMIT $1',
+        [limit]
+      )
+      return rows.map((row) => ({
+        deliveryId: String((row as Record<string, unknown>).delivery_id),
+        receivedAt: iso((row as Record<string, unknown>).received_at as Raw)!
+      }))
     }
   }
 }
@@ -248,11 +268,14 @@ function createSqliteGithubStore(handle: Extract<DbHandle, { dialect: 'sqlite' }
            VALUES (?,?,?,?,?,?,?,?,?,?,?,?)
            ON CONFLICT (repo_id, kind, number) DO UPDATE SET
              state = CASE WHEN excluded.state = 'open' AND github_objects.state = 'merged'
-                          THEN github_objects.state ELSE excluded.state END,
+                          THEN github_objects.state
+                          WHEN excluded.state = 'open' AND github_objects.state = 'closed' AND excluded.title = ''
+                          THEN github_objects.state
+                          ELSE excluded.state END,
              title = CASE WHEN excluded.title = '' THEN github_objects.title ELSE excluded.title END,
              author_login = CASE WHEN excluded.author_login = '' THEN github_objects.author_login ELSE excluded.author_login END,
-             checks = excluded.checks,
-             review_state = excluded.review_state,
+             checks = CASE WHEN excluded.checks = 'unknown' THEN github_objects.checks ELSE excluded.checks END,
+             review_state = CASE WHEN excluded.review_state = 'none' THEN github_objects.review_state ELSE excluded.review_state END,
              body_digest = CASE WHEN excluded.body_digest = '' THEN github_objects.body_digest ELSE excluded.body_digest END,
              updated_at = excluded.updated_at`
         )
@@ -302,6 +325,15 @@ function createSqliteGithubStore(handle: Extract<DbHandle, { dialect: 'sqlite' }
         .prepare('INSERT INTO github_deliveries (delivery_id, received_at) VALUES (?, ?) ON CONFLICT DO NOTHING')
         .run(deliveryId, now())
       return info.changes > 0
+    },
+
+    async listDeliveries(limit = 25) {
+      return all('SELECT delivery_id, received_at FROM github_deliveries ORDER BY received_at DESC LIMIT ?', limit).map(
+        (row) => ({
+          deliveryId: String(row.delivery_id),
+          receivedAt: iso(row.received_at as Raw)!
+        })
+      )
     }
   }
 }

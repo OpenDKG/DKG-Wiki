@@ -8,6 +8,7 @@ import {
   hasCapability,
   mapEvent,
   signAppJwt,
+  signWebhookPayload,
   verifySignature
 } from '../src/index.js'
 
@@ -77,6 +78,28 @@ describe('event mapping', () => {
   it('ignores events it was not asked to handle', () => {
     expect(mapEvent('issue_comment', { repository: { full_name: 'x/y' } })).toBeNull()
     expect(mapEvent('issues', {})).toBeNull()
+  })
+
+  it('signs webhook payloads and maps ping and pull_request_review events', () => {
+    const pingBody = JSON.stringify({ zen: 'Responsive is better than fast.' })
+    const sig = signWebhookPayload(secret, pingBody)
+    expect(verifySignature(secret, pingBody, sig)).toBe(true)
+
+    const ping = mapEvent('ping', { zen: 'Keep it logically awesome.' })
+    expect(ping).toMatchObject({ eventKind: 'ping', summary: 'Keep it logically awesome.', object: null })
+
+    const review = mapEvent('pull_request_review', {
+      repository: { full_name: 'OpenDKG/DKG-Wiki' },
+      pull_request: { number: 42, state: 'open', title: 'Add WASM verifier', user: { login: 'alice' } },
+      review: { state: 'approved', submitted_at: '2026-11-25T12:00:00Z' }
+    })
+    expect(review?.object).toMatchObject({
+      kind: 'pull_request',
+      number: 42,
+      state: 'open',
+      reviewState: 'approved',
+      checks: 'unknown'
+    })
   })
 })
 

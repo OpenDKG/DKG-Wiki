@@ -578,3 +578,258 @@ export interface ProblemDetail {
   code?: string
   detail?: string
 }
+
+export interface AnalyticsDailyPoint {
+  date: string
+  total: number
+  human: number
+  agent: number
+  system: number
+  creates: number
+  updates: number
+  reverts: number
+  links: number
+  github: number
+  dkg: number
+}
+
+export interface AnalyticsContributorAction {
+  seq: number
+  id: string
+  type: string
+  nodeId: string | null
+  nodeTitle: string | null
+  nodeType: string | null
+  createdAt: string
+}
+
+export interface AnalyticsContributor {
+  principalId: string
+  displayName: string
+  kind: 'human' | 'agent' | 'system'
+  role: string
+  totalEvents: number
+  creates: number
+  updates: number
+  reverts: number
+  githubEvents: number
+  dkgEvents: number
+  firstActiveAt: string
+  lastActiveAt: string
+  actions: AnalyticsContributorAction[]
+}
+
+export interface AnalyticsGraphNode {
+  id: string
+  rawId: string
+  category: 'actor' | 'entity'
+  kind: string
+  actorKind?: 'human' | 'agent' | 'system'
+  label: string
+  subtitle: string
+  status?: string
+  version?: number
+  moduleId?: string | null
+  memoryTier?: 'local' | 'wm' | 'swm' | 'archive'
+  dkgRef?: string | null
+  activityCount: number
+  firstSeenAt: string
+  lastActiveAt: string
+}
+
+export interface AnalyticsGraphEdge {
+  id: string
+  source: string
+  target: string
+  relation: string
+  kind: 'knowledge' | 'activity'
+  principalId?: string
+  seq?: number
+  timestamp: string
+}
+
+export interface AnalyticsTimelineEntry {
+  seq: number
+  id: string
+  type: string
+  principalId: string
+  principalName: string
+  principalKind: 'human' | 'agent' | 'system'
+  nodeId: string | null
+  nodeTitle: string | null
+  nodeType: string | null
+  moduleId: string | null
+  createdAt: string
+  summary: string
+}
+
+export interface WorkspaceAnalytics {
+  workspaceId: string
+  windowDays: number
+  generatedAt: string
+  summary: {
+    totalNodes: number
+    totalLinks: number
+    totalEvents: number
+    totalContributors: number
+    humanCount: number
+    agentCount: number
+    systemCount: number
+    verifiedNodes: number
+    openTasks: number
+    doneTasks: number
+    blockedTasks: number
+    chainValid: boolean
+    chainCheckedCount: number
+  }
+  dailyActivity: AnalyticsDailyPoint[]
+  contributors: AnalyticsContributor[]
+  byNodeType: { type: string; count: number; verified: number }[]
+  byEventType: { type: string; count: number }[]
+  memoryTiers: {
+    localOnly: number
+    wm: number
+    swm: number
+    archiveConfirmed: number
+    failed: number
+  }
+  moduleBreakdown: {
+    moduleId: string
+    moduleName: string
+    nodeCount: number
+    eventCount: number
+  }[]
+  graph: {
+    nodes: AnalyticsGraphNode[]
+    edges: AnalyticsGraphEdge[]
+    timeline: AnalyticsTimelineEntry[]
+  }
+}
+
+export interface GraphComputerProgramInfo {
+  operationIri: string
+  programIri: string
+  name: string
+  version: string
+  language: 'typescript-v1'
+  description: string
+  sourceHash: string
+  bindingDigest: string
+  requiredTools: string[]
+  executionMode: 'dkg-daemon-wasm' | 'local-wasm-sandbox'
+  wasmModuleSha256: string
+}
+
+export interface WasmKernelMetadata {
+  wasmModuleSha256: string
+  byteLength: number
+  exports: string[]
+  validated: boolean
+}
+
+export interface GraphComputerExecutionRecord {
+  invocationId: string
+  operationIri: string
+  programIri: string
+  executionMode: 'dkg-daemon-wasm' | 'local-wasm-sandbox'
+  verdict: 'PASS' | 'FAIL'
+  target: string
+  checkedCount: number
+  passedCount: number
+  failedCount: number
+  witnessHex: string
+  wasmModuleSha256: string
+  bindingDigest: string
+  durationMs: number
+  executedAt: string
+}
+
+export interface PublicationBoundaryPolicy {
+  version: number
+  sourceDoc: string
+  private: { deny: string[] }
+  excludePaths: string[]
+  secretRules: { id: string; description: string; pattern: string }[]
+}
+
+export interface PublicationBoundaryDecision {
+  allowed: boolean
+  decision: 'allow' | 'deny_path' | 'deny_secret'
+  matchedRule: string | null
+  normalizedPath: string
+  reason: string
+}
+
+export interface RevisionVerificationReport {
+  nodeId: string
+  nodeKey: string
+  nodeType: string
+  verdict: 'PASS' | 'FAIL'
+  code: string
+  detail: string
+  checkedVersions: number[]
+  checks: {
+    version: number
+    revisionId: string
+    ok: boolean
+    code: string
+    detail: string
+    canonicalDigest: string | null
+    contentHash: string
+    chunkCount: number
+  }[]
+  boundary: PublicationBoundaryDecision
+  wasm: {
+    executed: boolean
+    wasmModuleSha256: string
+    digestMatch: boolean
+    dagValid: boolean
+    chunksValid: boolean
+    witnessHex: string
+    durationMs: number
+  }
+  checkedAt: string
+}
+
+export interface WorkspaceProgramVerifyResponse {
+  workspaceId: string
+  chain: LedgerVerifyResult
+  execution: GraphComputerExecutionRecord
+  summary: {
+    totalChecked: number
+    passed: number
+    failed: number
+    boundaryWarnings: number
+  }
+  results: RevisionVerificationReport[]
+}
+
+export interface ProjectionIngestResponse {
+  kind: string
+  graphSlug: string
+  mountPath: string
+  title: string
+  markdown: string
+  contentHash: string
+  boundary: PublicationBoundaryDecision
+  metadata: Record<string, unknown>
+  node: NodeEnvelope | null
+}
+
+export interface GithubWebhookStatus {
+  workspaceId: string
+  configured: boolean
+  endpointPath: string
+  supportedEvents: string[]
+  recentDeliveries: { deliveryId: string; receivedAt: string }[]
+  recentEvents: LedgerEventRow[]
+}
+
+export interface GithubWebhookSimulateResult {
+  accepted: boolean
+  signatureVerified: boolean
+  signatureMode: 'configured_secret' | 'ephemeral_self_test'
+  deliveryId: string
+  event: string
+  object: GithubObjectRow | null
+}

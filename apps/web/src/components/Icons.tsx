@@ -168,3 +168,14 @@ export function FilesIcon(props: IconProps) {
     </Icon>
   )
 }
+
+export function GraphIcon(props: IconProps) {
+  return (
+    <Icon {...props}>
+      <circle cx="4" cy="4.5" r="1.7" />
+      <circle cx="12" cy="4.5" r="1.7" />
+      <circle cx="8" cy="12" r="1.7" />
+      <path d="M5.5 5.4 7.1 10.4M10.5 5.4 8.9 10.4M5.7 4.5h4.6" />
+    </Icon>
+  )
+}

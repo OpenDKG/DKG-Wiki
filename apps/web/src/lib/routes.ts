@@ -9,6 +9,7 @@ export type AppRoute =
   | { view: 'board' }
   | { view: 'inbox' }
   | { view: 'github' }
+  | { view: 'graph' }
   | { view: 'ledger' }
   | { view: 'settings' }
 
@@ -48,6 +49,7 @@ export function parseRoute(pathname: string): AppRoute {
   if (parts[0] === 'board') return { view: 'board' }
   if (parts[0] === 'inbox') return { view: 'inbox' }
   if (parts[0] === 'github') return { view: 'github' }
+  if (parts[0] === 'graph') return { view: 'graph' }
   if (parts[0] === 'ledger') return { view: 'ledger' }
   if (parts[0] === 'settings') return { view: 'settings' }
   return { view: 'overview' }
@@ -77,6 +79,8 @@ export function routeToPath(route: AppRoute): string {
       return '/inbox'
     case 'github':
       return '/github'
+    case 'graph':
+      return '/graph'
     case 'ledger':
       return '/ledger'
     case 'settings':
