@@ -8,7 +8,10 @@ import type {
   DocumentSearchHit,
   DocumentVersionRow,
   EnrichedNoteItem,
+  GithubObjectDetailsEnvelope,
   GithubObjectRow,
+  GithubReconcileResult,
+  GithubReconcilerStatus,
   GithubRepositoryRow,
   HeatmapCell,
   LedgerEventRow,
@@ -538,6 +541,30 @@ export class ApiClient {
 
   getGithubCapabilities(): Promise<{ items: string[] }> {
     return this.request('/api/v1/github/capabilities')
+  }
+
+  syncGithubRepo(
+    repoId: string
+  ): Promise<{ repository: GithubRepositoryRow; syncedCount: number; items: GithubObjectRow[] }> {
+    return this.request(`/api/v1/github/repositories/${encodeURIComponent(repoId)}/sync`, {
+      method: 'POST',
+      body: JSON.stringify({})
+    })
+  }
+
+  reconcileGithub(workspaceId: string): Promise<GithubReconcileResult> {
+    return this.request('/api/v1/github/reconcile', {
+      method: 'POST',
+      body: JSON.stringify({ workspaceId })
+    })
+  }
+
+  getGithubReconcilerStatus(workspaceId: string): Promise<GithubReconcilerStatus> {
+    return this.request(`/api/v1/github/reconciler/status?workspaceId=${encodeURIComponent(workspaceId)}`)
+  }
+
+  getGithubObjectDetails(objectId: string): Promise<GithubObjectDetailsEnvelope> {
+    return this.request(`/api/v1/github/objects/${encodeURIComponent(objectId)}/details`)
   }
 
   listLedger(

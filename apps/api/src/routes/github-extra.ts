@@ -2,6 +2,9 @@ import {
   capabilityForAction,
   exchangeInstallationToken,
   fetchRepositoryObjects,
+  frameUntrustedGithubContent,
+  GithubRateLimitError,
+  GithubReconciler,
   hasCapability,
   signAppJwt,
   type GithubAction,
@@ -14,11 +17,24 @@ import {
   requiredString,
   sendJson,
   sendProblem,
+  type ApiOptions,
   type GithubActionExecutionInput,
   type RouteContext
 } from '../http.js'
 
 const VALID_ACTIONS = new Set<GithubAction>(['comment', 'modify_labels_state', 'open_pr', 'merge_pr'])
+const fallbackReconcilers = new WeakMap<ApiOptions, GithubReconciler>()
+
+function resolveReconciler(ctx: RouteContext): GithubReconciler {
+  if (ctx.options.githubReconciler) return ctx.options.githubReconciler
+  if (ctx.getGithubReconciler) return ctx.getGithubReconciler()
+  let existing = fallbackReconcilers.get(ctx.options)
+  if (!existing) {
+    existing = new GithubReconciler()
+    fallbackReconcilers.set(ctx.options, existing)
+  }
+  return existing
+}
 
 async function githubAppToken(installationId?: string): Promise<string | null> {
   const appId = process.env.GITHUB_APP_ID
@@ -60,11 +76,218 @@ async function executeViaGithubRest(token: string, input: GithubActionExecutionI
   return res.json()
 }
 
-/** Handles `POST /api/v1/github/repositories/:id/sync` and `POST /api/v1/github/actions`. */
+/** Handles GitHub sync, reconciliation, object details, and outbound action routes. */
 export async function handleGithubExtra(ctx: RouteContext): Promise<boolean> {
-  const { request, response, segments, principal, options, denied, publishLatest } = ctx
+  const { request, response, url, segments, principal, options, denied, publishLatest } = ctx
   const isV1 = segments[0] === 'api' && segments[1] === 'v1'
   if (!isV1 || segments[2] !== 'github') return false
+
+  if (
+    segments[3] === 'objects' &&
+    segments[4] &&
+    segments[5] === 'details' &&
+    segments.length === 6 &&
+    request.method === 'GET'
+  ) {
+    if (!principal) {
+      sendProblem(response, 401, 'unauthenticated', 'A bearer token is required')
+      return true
+    }
+
+    const object = await options.github.getObject(segments[4])
+    if (!object) {
+      sendProblem(response, 404, 'not_found', 'GitHub object not found')
+      return true
+    }
+
+    const repo = await options.github.getRepository(object.repoId)
+    if (!repo) {
+      sendProblem(response, 404, 'not_found', 'Repository not found')
+      return true
+    }
+
+    if (await denied('read', repo.workspaceId, repo.moduleId)) return true
+
+    const reconciler = resolveReconciler(ctx)
+    if (!reconciler.budget.canProceed()) {
+      sendProblem(
+        response,
+        429,
+        'rate_limit_budget_exhausted',
+        'GitHub API rate-limit budget exhausted; try again after reset'
+      )
+      return true
+    }
+
+    if (options.githubDetailsProvider) {
+      const details = await options.githubDetailsProvider(repo, object)
+      sendJson(response, 200, frameUntrustedGithubContent(details))
+      return true
+    }
+
+    const token = await githubAppToken(url.searchParams.get('installationId') ?? undefined)
+    if (!token) {
+      sendProblem(
+        response,
+        503,
+        'not_configured',
+        'GitHub details provider or GitHub App credentials are not configured'
+      )
+      return true
+    }
+
+    try {
+      const details = await reconciler.fetchObjectDetails({
+        token,
+        fullName: repo.fullName,
+        kind: object.kind,
+        number: object.number
+      })
+      sendJson(response, 200, details)
+    } catch (error) {
+      if (error instanceof GithubRateLimitError) {
+        sendProblem(
+          response,
+          429,
+          'rate_limit_budget_exhausted',
+          'GitHub API rate-limit budget exhausted; try again after reset'
+        )
+        return true
+      }
+      throw error
+    }
+    return true
+  }
+
+  if (
+    segments[3] === 'reconciler' &&
+    segments[4] === 'status' &&
+    segments.length === 5 &&
+    request.method === 'GET'
+  ) {
+    const workspaceId = url.searchParams.get('workspaceId')
+    if (!workspaceId) {
+      sendProblem(response, 400, 'missing_workspace', 'workspaceId is required')
+      return true
+    }
+    if (await denied('read', workspaceId)) return true
+
+    const reconciler = resolveReconciler(ctx)
+    sendJson(response, 200, {
+      workspaceId,
+      budget: reconciler.status(),
+      etagCount: reconciler.etags.size,
+      lastRunAt: reconciler.lastRunAt
+    })
+    return true
+  }
+
+  if (segments[3] === 'reconcile' && segments.length === 4 && request.method === 'POST') {
+    if (!principal) {
+      sendProblem(response, 401, 'unauthenticated', 'A bearer token is required')
+      return true
+    }
+
+    const body = asRecord(await readJsonBody(request))
+    const workspaceId = requiredString(body, 'workspaceId')
+    if (await denied('maintain', workspaceId)) return true
+
+    const reconciler = resolveReconciler(ctx)
+    if (!reconciler.budget.canProceed()) {
+      sendProblem(
+        response,
+        429,
+        'rate_limit_budget_exhausted',
+        'GitHub API rate-limit budget exhausted; try again after reset'
+      )
+      return true
+    }
+
+    let token: string | null = null
+    if (!options.githubSyncProvider) {
+      token = await githubAppToken(optionalString(body, 'installationId'))
+      if (!token) {
+        sendProblem(
+          response,
+          503,
+          'not_configured',
+          'GitHub sync provider or GitHub App credentials are not configured'
+        )
+        return true
+      }
+    }
+
+    const repos = await options.github.listRepositories(workspaceId)
+    let syncedRepos = 0
+    let skippedRepos = 0
+    let objectsUpserted = 0
+
+    for (const repo of repos) {
+      if (options.githubSyncProvider) {
+        const projected = await options.githubSyncProvider(repo)
+        for (const object of projected) {
+          await options.github.upsertObject(repo.id, object)
+          objectsUpserted += 1
+        }
+        await options.github.touchRepositorySync(repo.id)
+        syncedRepos += 1
+        continue
+      }
+
+      if (!reconciler.budget.canProceed()) {
+        sendProblem(
+          response,
+          429,
+          'rate_limit_budget_exhausted',
+          'GitHub API rate-limit budget exhausted; try again after reset'
+        )
+        return true
+      }
+
+      let result
+      try {
+        result = await reconciler.reconcileRepository({
+          token: token!,
+          fullName: repo.fullName
+        })
+      } catch (error) {
+        if (error instanceof GithubRateLimitError) {
+          sendProblem(
+            response,
+            429,
+            'rate_limit_budget_exhausted',
+            'GitHub API rate-limit budget exhausted; try again after reset'
+          )
+          return true
+        }
+        throw error
+      }
+
+      if (result.skippedNotModified) {
+        skippedRepos += 1
+        continue
+      }
+
+      for (const object of result.objects) {
+        await options.github.upsertObject(repo.id, object)
+        objectsUpserted += 1
+      }
+      await options.github.touchRepositorySync(repo.id)
+      syncedRepos += 1
+    }
+
+    if (options.githubSyncProvider) {
+      reconciler.lastRunAt = new Date().toISOString()
+    }
+
+    sendJson(response, 200, {
+      syncedRepos,
+      skippedRepos,
+      objectsUpserted,
+      budget: reconciler.status()
+    })
+    return true
+  }
 
   if (
     segments[3] === 'repositories' &&

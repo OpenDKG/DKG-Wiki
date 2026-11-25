@@ -46,7 +46,7 @@ import { handleNotebookRoutes } from './routes/notebooks.js'
 import { handleWhiteboardRoutes } from './routes/whiteboards.js'
 import { getOrCreateWhiteboardHub } from './whiteboard-hub.js'
 import { authorize, generateToken, hashToken, principalForToken, type Action } from '@opendkg/identity'
-import { capabilitiesFor, mapEvent, verifySignature } from '@opendkg/github'
+import { capabilitiesFor, GithubReconciler, mapEvent, verifySignature } from '@opendkg/github'
 import {
   canAcknowledge,
   canClose,
@@ -126,6 +126,13 @@ export function createApiServer(options: ApiOptions): Server {
   const { store, identity, teams, proposals, tasks, github, ledger, notes } = options
   const presence = options.presence ?? new PresenceTracker()
   const enrichment = notes ? createNoteEnrichmentWorker({ store, notes }) : null
+  let defaultGithubReconciler: GithubReconciler | undefined = options.githubReconciler
+  const getGithubReconciler = (): GithubReconciler => {
+    if (!defaultGithubReconciler) {
+      defaultGithubReconciler = new GithubReconciler()
+    }
+    return defaultGithubReconciler
+  }
 
   const server = createServer((request, response) => {
     if (options.corsOrigin) {
@@ -168,7 +175,8 @@ export function createApiServer(options: ApiOptions): Server {
         options,
         presence,
         denied,
-        publishLatest: (workspaceId) => publishLatest(options.bus, store, workspaceId)
+        publishLatest: (workspaceId) => publishLatest(options.bus, store, workspaceId),
+        getGithubReconciler
       }
 
       const verifyHierarchy = async (

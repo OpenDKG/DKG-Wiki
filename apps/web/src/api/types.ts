@@ -202,6 +202,49 @@ export interface GithubObjectRow {
   createdAt: string
 }
 
+export interface GithubRateLimitBudgetSnapshot {
+  limit: number
+  remaining: number
+  resetAt: string | null
+  paused: boolean
+  pausedUntil: string | null
+  minRemaining: number
+}
+
+export interface GithubReconcilerStatus {
+  workspaceId: string
+  budget: GithubRateLimitBudgetSnapshot
+  etagCount: number
+  lastRunAt: string | null
+}
+
+export interface GithubObjectComment {
+  id: number
+  author: string
+  body: string
+  createdAt: string
+}
+
+export interface GithubObjectDetails {
+  body: string
+  comments: GithubObjectComment[]
+}
+
+export interface GithubObjectDetailsEnvelope {
+  untrusted: true
+  source: 'github'
+  trustLevel: 'external_untrusted'
+  sanitizeNotice: string
+  content: GithubObjectDetails
+}
+
+export interface GithubReconcileResult {
+  syncedRepos: number
+  skippedRepos: number
+  objectsUpserted: number
+  budget: GithubRateLimitBudgetSnapshot
+}
+
 export interface LedgerEventRow {
   id: string
   seq: number
