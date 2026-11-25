@@ -7,6 +7,7 @@ import {
 } from '@opendkg/db'
 import { createApiServer } from './server.js'
 import { startOutboxWorker } from './worker.js'
+import { attachWebSocket, createEventBus } from './ws.js'
 
 const port = Number(process.env.PORT ?? 3929)
 const host = process.env.HOST ?? '127.0.0.1'
@@ -19,12 +20,16 @@ const handle: DbHandle = databaseUrl.startsWith('postgres')
 await migrate(handle)
 const store = createNodeStore(handle)
 
+const bus = createEventBus()
+
 const server = createApiServer({
   version: '0.0.0',
   store,
-  isReady: async () => true
+  isReady: async () => true,
+  bus
 })
 
+const ws = attachWebSocket({ server, store, bus })
 const worker = startOutboxWorker({ store, intervalMs: 2_000 })
 
 server.listen(port, host, () => {
@@ -33,6 +38,7 @@ server.listen(port, host, () => {
 
 async function shutdown(): Promise<void> {
   worker.stop()
+  await ws.close()
   await new Promise<void>((resolve) => server.close(() => resolve()))
   await store.close()
   process.exit(0)
