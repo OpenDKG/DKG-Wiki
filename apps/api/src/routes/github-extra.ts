@@ -1,3 +1,5 @@
+import { randomUUID } from 'node:crypto'
+import type { GithubObjectRow, GithubRepositoryRow } from '@opendkg/db'
 import {
   capabilityForAction,
   exchangeInstallationToken,
@@ -10,9 +12,12 @@ import {
   type GithubAction,
   type ProjectedObject
 } from '@opendkg/github'
+import { authorize } from '@opendkg/identity'
+import type { NodeEnvelope } from '@opendkg/shared'
 import {
   asRecord,
   optionalString,
+  optionalStringArray,
   readJsonBody,
   requiredString,
   sendJson,
@@ -21,6 +26,7 @@ import {
   type GithubActionExecutionInput,
   type RouteContext
 } from '../http.js'
+import { revisionRefForNode } from './memory.js'
 
 const VALID_ACTIONS = new Set<GithubAction>(['comment', 'modify_labels_state', 'open_pr', 'merge_pr'])
 const fallbackReconcilers = new WeakMap<ApiOptions, GithubReconciler>()
@@ -74,6 +80,45 @@ async function executeViaGithubRest(token: string, input: GithubActionExecutionI
     throw new Error(`github_action_failed:${res.status}`)
   }
   return res.json()
+}
+
+async function ensureAndLinkGithubNode(input: {
+  ctx: RouteContext
+  repo: GithubRepositoryRow
+  object: GithubObjectRow
+  projectId: string
+  fromNodeId: string
+}): Promise<NodeEnvelope> {
+  const { ctx, repo, object, projectId, fromNodeId } = input
+  const key = `github/${repo.fullName}#${object.number}`
+  const nodeType = object.kind === 'issue' ? 'github_issue' : 'github_pull_request'
+  let ghNode = await ctx.options.store.getByKey(repo.workspaceId, nodeType, key)
+  if (!ghNode) {
+    ghNode = await ctx.options.store.create({
+      type: nodeType,
+      workspaceId: repo.workspaceId,
+      projectId,
+      moduleId: repo.moduleId,
+      key,
+      title: object.title || `${repo.fullName}#${object.number}`,
+      status: object.state,
+      createdBy: ctx.principal!.id,
+      meta: {
+        repoId: repo.id,
+        fullName: repo.fullName,
+        number: object.number,
+        checks: object.checks,
+        reviewState: object.reviewState
+      }
+    })
+  }
+  await ctx.options.store.link({
+    fromNodeId,
+    toNodeId: ghNode.id,
+    relation: 'references',
+    createdBy: ctx.principal!.id
+  })
+  return ghNode
 }
 
 /** Handles GitHub sync, reconciliation, object details, and outbound action routes. */
@@ -444,6 +489,220 @@ export async function handleGithubExtra(ctx: RouteContext): Promise<boolean> {
       targetNumber,
       result: result ?? null
     })
+    return true
+  }
+
+  if (
+    segments[3] === 'objects' &&
+    segments[4] &&
+    segments[5] === 'assign-agent' &&
+    segments.length === 6 &&
+    request.method === 'POST'
+  ) {
+    if (!principal) {
+      sendProblem(response, 401, 'unauthenticated', 'A bearer token is required')
+      return true
+    }
+
+    const object = await options.github.getObject(segments[4])
+    if (!object) {
+      sendProblem(response, 404, 'not_found', 'GitHub object not found')
+      return true
+    }
+
+    const repo = await options.github.getRepository(object.repoId)
+    if (!repo) {
+      sendProblem(response, 404, 'not_found', 'Repository not found')
+      return true
+    }
+
+    if (await denied('write', repo.workspaceId, repo.moduleId)) return true
+
+    const body = asRecord(await readJsonBody(request))
+    const agentPrincipalId = requiredString(body, 'agentPrincipalId')
+    const projectId = requiredString(body, 'projectId')
+
+    const project = await options.teams.getProject(projectId)
+    if (!project || project.workspaceId !== repo.workspaceId) {
+      sendProblem(response, 400, 'invalid_scope', 'Project does not belong to this workspace')
+      return true
+    }
+
+    const agent = await options.identity.getPrincipal(agentPrincipalId)
+    if (!agent) {
+      sendProblem(response, 404, 'not_found', 'Agent principal not found')
+      return true
+    }
+    if (agent.status !== 'active') {
+      sendProblem(response, 403, 'forbidden', 'Agent principal is not active')
+      return true
+    }
+    const agentHasScope = await authorize(options.identity, agent.id, 'read', {
+      workspaceId: repo.workspaceId,
+      moduleId: repo.moduleId
+    })
+    if (!agentHasScope) {
+      sendProblem(response, 403, 'forbidden', 'Agent does not hold membership covering this repository scope')
+      return true
+    }
+
+    const taskTitle = optionalString(body, 'title')?.trim() || `${repo.fullName}#${object.number}: ${object.title}`
+    const acceptanceCriteria = optionalStringArray(body, 'acceptanceCriteria') ?? []
+    const task = await options.store.create({
+      type: 'task',
+      workspaceId: repo.workspaceId,
+      projectId: project.id,
+      moduleId: repo.moduleId,
+      key: `task/${randomUUID()}`,
+      title: taskTitle,
+      status: 'assigned',
+      createdBy: principal.id,
+      meta: {
+        assignee: agent.id,
+        githubObjectId: object.id,
+        githubRepo: repo.fullName,
+        githubNumber: object.number,
+        acceptanceCriteria,
+        artifacts: []
+      }
+    })
+
+    await ensureAndLinkGithubNode({ ctx, repo, object, projectId: project.id, fromNodeId: task.id })
+
+    await options.store.recordEvent({
+      workspaceId: repo.workspaceId,
+      type: 'github.agent_assigned',
+      principalId: principal.id,
+      nodeId: task.id,
+      payload: {
+        githubObjectId: object.id,
+        repoFullName: repo.fullName,
+        number: object.number,
+        agentPrincipalId: agent.id
+      }
+    })
+    await publishLatest(repo.workspaceId)
+
+    sendJson(response, 201, { task, object })
+    return true
+  }
+
+  if (
+    segments[3] === 'objects' &&
+    segments[4] &&
+    segments[5] === 'capture-decision' &&
+    segments.length === 6 &&
+    request.method === 'POST'
+  ) {
+    if (!principal) {
+      sendProblem(response, 401, 'unauthenticated', 'A bearer token is required')
+      return true
+    }
+
+    const object = await options.github.getObject(segments[4])
+    if (!object) {
+      sendProblem(response, 404, 'not_found', 'GitHub object not found')
+      return true
+    }
+
+    const repo = await options.github.getRepository(object.repoId)
+    if (!repo) {
+      sendProblem(response, 404, 'not_found', 'Repository not found')
+      return true
+    }
+
+    if (await denied('write', repo.workspaceId, repo.moduleId)) return true
+
+    const body = asRecord(await readJsonBody(request))
+    const projectId = requiredString(body, 'projectId')
+    const title = requiredString(body, 'title').trim()
+    const decisionBody = typeof body.body === 'string' ? body.body : ''
+    const wantsApprove = body.approve === true
+    const wantsArchive = body.publishToArchive === true
+
+    const project = await options.teams.getProject(projectId)
+    if (!project || project.workspaceId !== repo.workspaceId) {
+      sendProblem(response, 400, 'invalid_scope', 'Project does not belong to this workspace')
+      return true
+    }
+
+    if ((wantsApprove || wantsArchive) && principal.kind !== 'human') {
+      await options.store.recordEvent({
+        workspaceId: repo.workspaceId,
+        type: 'github.decision_denied',
+        principalId: principal.id,
+        nodeId: null,
+        payload: {
+          githubObjectId: object.id,
+          repoFullName: repo.fullName,
+          number: object.number,
+          reason: 'human_approval_required'
+        }
+      })
+      await publishLatest(repo.workspaceId)
+      sendProblem(
+        response,
+        403,
+        'human_approval_required',
+        'Only a human may approve or publish a decision to the DKG archive'
+      )
+      return true
+    }
+
+    const status = principal.kind === 'human' && body.approve !== false ? 'approved' : 'proposed'
+    let decision = await options.store.create({
+      type: 'decision',
+      workspaceId: repo.workspaceId,
+      projectId: project.id,
+      moduleId: repo.moduleId,
+      key: `decision/${randomUUID()}`,
+      title,
+      body: decisionBody,
+      status,
+      createdBy: principal.id,
+      meta: {
+        githubObjectId: object.id,
+        githubRepo: repo.fullName,
+        githubNumber: object.number
+      }
+    })
+
+    await ensureAndLinkGithubNode({ ctx, repo, object, projectId: project.id, fromNodeId: decision.id })
+
+    let archive: unknown = null
+    if (wantsArchive && options.memory) {
+      const revisions = await options.store.revisions(decision.id)
+      const latest = revisions[0]
+      if (latest) {
+        const manifest = await options.memory.promoteToArchive(revisionRefForNode(decision, latest))
+        archive = manifest
+        if (manifest.state === 'CONFIRMED' && manifest.dkgRef) {
+          decision = await options.store.update({
+            id: decision.id,
+            expectedVersion: decision.version,
+            authorPrincipalId: principal.id,
+            patch: { dkgRef: manifest.dkgRef }
+          })
+        }
+      }
+    }
+
+    await options.store.recordEvent({
+      workspaceId: repo.workspaceId,
+      type: 'github.decision_captured',
+      principalId: principal.id,
+      nodeId: decision.id,
+      payload: {
+        githubObjectId: object.id,
+        repoFullName: repo.fullName,
+        number: object.number,
+        status: decision.status,
+        publishToArchive: wantsArchive
+      }
+    })
+    await publishLatest(repo.workspaceId)
+
+    sendJson(response, 201, { decision, archive })
     return true
   }
 

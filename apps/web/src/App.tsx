@@ -492,6 +492,7 @@ export function App() {
             <GitHubView
               api={api}
               workspaceId={selectedWorkspaceId}
+              projectId={selectedProjectId}
               nodes={nodes}
               onLinked={refreshWorkspace}
             />

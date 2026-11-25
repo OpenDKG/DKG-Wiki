@@ -1,6 +1,7 @@
-import { useEffect, useState } from 'react'
+import { useEffect, useMemo, useState } from 'react'
 import { formatErrorSentence, type ApiClient } from '../api/client'
 import type {
+  AgentRow,
   GithubObjectDetailsEnvelope,
   GithubObjectRow,
   GithubReconcilerStatus,
@@ -11,6 +12,7 @@ import type {
 interface GitHubViewProps {
   api: ApiClient
   workspaceId: string
+  projectId?: string
   nodes: NodeEnvelope[]
   onLinked: () => Promise<void>
 }
@@ -18,10 +20,17 @@ interface GitHubViewProps {
 export function GitHubView(props: GitHubViewProps) {
   const [repos, setRepos] = useState<GithubRepositoryRow[]>([])
   const [objects, setObjects] = useState<GithubObjectRow[]>([])
+  const [agents, setAgents] = useState<AgentRow[]>([])
   const [capabilities, setCapabilities] = useState<string[]>([])
   const [reconcilerStatus, setReconcilerStatus] = useState<GithubReconcilerStatus | null>(null)
   const [linkTargetByObj, setLinkTargetByObj] = useState<Record<string, string>>({})
+  const [agentTargetByObj, setAgentTargetByObj] = useState<Record<string, string>>({})
   const [expandedObjIds, setExpandedObjIds] = useState<Record<string, boolean>>({})
+  const [decisionOpenByObj, setDecisionOpenByObj] = useState<Record<string, boolean>>({})
+  const [decisionTitleByObj, setDecisionTitleByObj] = useState<Record<string, string>>({})
+  const [decisionBodyByObj, setDecisionBodyByObj] = useState<Record<string, string>>({})
+  const [decisionArchiveByObj, setDecisionArchiveByObj] = useState<Record<string, boolean>>({})
+  const [commentByObj, setCommentByObj] = useState<Record<string, string>>({})
   const [detailsByObj, setDetailsByObj] = useState<Record<string, GithubObjectDetailsEnvelope>>({})
   const [loadingDetailsByObj, setLoadingDetailsByObj] = useState<Record<string, boolean>>({})
   const [detailsErrorByObj, setDetailsErrorByObj] = useState<Record<string, string>>({})
@@ -29,18 +38,23 @@ export function GitHubView(props: GitHubViewProps) {
   const [error, setError] = useState<string | null>(null)
   const [notice, setNotice] = useState<string | null>(null)
 
+  const effectiveProjectId = props.projectId || props.nodes[0]?.projectId || ''
+  const repoById = useMemo(() => new Map(repos.map((r) => [r.id, r])), [repos])
+
   const load = async () => {
     try {
-      const [repoRes, objRes, capRes, statusRes] = await Promise.all([
+      const [repoRes, objRes, capRes, statusRes, agentsRes] = await Promise.all([
         props.api.listGithubRepos(props.workspaceId),
         props.api.listGithubObjects(props.workspaceId),
         props.api.getGithubCapabilities(),
-        props.api.getGithubReconcilerStatus(props.workspaceId)
+        props.api.getGithubReconcilerStatus(props.workspaceId),
+        props.api.listAgents(props.workspaceId).catch(() => ({ items: [] as AgentRow[] }))
       ])
       setRepos(repoRes.items)
       setObjects(objRes.items)
       setCapabilities(capRes.items)
       setReconcilerStatus(statusRes)
+      setAgents(agentsRes.items.filter((a) => a.status === 'active'))
     } catch (err) {
       setError(formatErrorSentence(err))
     }
@@ -92,6 +106,79 @@ export function GitHubView(props: GitHubViewProps) {
       await props.api.linkGithubObject(objId, nodeId)
       setNotice('Linked GitHub item to workspace node.')
       await props.onLinked()
+    } catch (err) {
+      setError(formatErrorSentence(err))
+    } finally {
+      setBusy(false)
+    }
+  }
+
+  const assignAgent = async (obj: GithubObjectRow) => {
+    const agentPrincipalId = agentTargetByObj[obj.id]
+    if (!agentPrincipalId || !effectiveProjectId) return
+    setBusy(true)
+    setError(null)
+    setNotice(null)
+    try {
+      const res = await props.api.assignAgentToGithubObject(obj.id, {
+        agentPrincipalId,
+        projectId: effectiveProjectId
+      })
+      setNotice(`Assigned agent task "${res.task.title}".`)
+      await props.onLinked()
+    } catch (err) {
+      setError(formatErrorSentence(err))
+    } finally {
+      setBusy(false)
+    }
+  }
+
+  const captureDecision = async (obj: GithubObjectRow) => {
+    const title = decisionTitleByObj[obj.id]?.trim()
+    if (!title || !effectiveProjectId) return
+    setBusy(true)
+    setError(null)
+    setNotice(null)
+    try {
+      const res = await props.api.captureGithubDecision(obj.id, {
+        projectId: effectiveProjectId,
+        title,
+        body: decisionBodyByObj[obj.id]?.trim() || '',
+        publishToArchive: Boolean(decisionArchiveByObj[obj.id])
+      })
+      setDecisionOpenByObj((prev) => ({ ...prev, [obj.id]: false }))
+      setDecisionTitleByObj((prev) => ({ ...prev, [obj.id]: '' }))
+      setDecisionBodyByObj((prev) => ({ ...prev, [obj.id]: '' }))
+      setNotice(
+        res.decision.dkgRef
+          ? `Captured & archived decision "${res.decision.title}" (${res.decision.dkgRef}).`
+          : `Captured decision "${res.decision.title}" (${res.decision.status}).`
+      )
+      await props.onLinked()
+    } catch (err) {
+      setError(formatErrorSentence(err))
+    } finally {
+      setBusy(false)
+    }
+  }
+
+  const postCommentAction = async (obj: GithubObjectRow) => {
+    const repo = repoById.get(obj.repoId)
+    const bodyText = commentByObj[obj.id]?.trim()
+    if (!repo || !bodyText) return
+    setBusy(true)
+    setError(null)
+    setNotice(null)
+    try {
+      await props.api.executeGithubAction({
+        workspaceId: props.workspaceId,
+        action: 'comment',
+        repoFullName: repo.fullName,
+        targetNumber: obj.number,
+        payload: { body: bodyText }
+      })
+      setCommentByObj((prev) => ({ ...prev, [obj.id]: '' }))
+      setNotice(`Posted comment on ${repo.fullName}#${obj.number}.`)
     } catch (err) {
       setError(formatErrorSentence(err))
     } finally {
@@ -255,9 +342,11 @@ export function GitHubView(props: GitHubViewProps) {
           <div className="space-y-2">
             {objects.map((obj) => {
               const isExpanded = Boolean(expandedObjIds[obj.id])
+              const isDecisionOpen = Boolean(decisionOpenByObj[obj.id])
               const detailsEnvelope = detailsByObj[obj.id]
               const isLoadingDetails = Boolean(loadingDetailsByObj[obj.id])
               const detailsError = detailsErrorByObj[obj.id]
+              const repo = repoById.get(obj.repoId)
 
               return (
                 <div
@@ -282,6 +371,42 @@ export function GitHubView(props: GitHubViewProps) {
                         style={{ backgroundColor: 'var(--surface-1)', borderColor: 'var(--border)' }}
                       >
                         {isExpanded ? 'Hide details' : 'Inspect details'}
+                      </button>
+                      <button
+                        type="button"
+                        disabled={!effectiveProjectId}
+                        onClick={() =>
+                          setDecisionOpenByObj((prev) => ({ ...prev, [obj.id]: !isDecisionOpen }))
+                        }
+                        className="px-2.5 py-1 rounded-[6px] border cursor-pointer disabled:opacity-50"
+                        style={{ backgroundColor: 'var(--surface-1)', borderColor: 'var(--border)' }}
+                      >
+                        Capture decision
+                      </button>
+                      <select
+                        aria-label={`Assign agent for #${obj.number}`}
+                        value={agentTargetByObj[obj.id] ?? ''}
+                        onChange={(e) =>
+                          setAgentTargetByObj((prev) => ({ ...prev, [obj.id]: e.target.value }))
+                        }
+                        className="rounded-[6px] border px-2 py-1 text-xs"
+                        style={{ backgroundColor: 'var(--surface-1)', borderColor: 'var(--border)', color: 'var(--text-primary)' }}
+                      >
+                        <option value="">Assign agent…</option>
+                        {agents.map((agent) => (
+                          <option key={agent.id} value={agent.id}>
+                            {agent.displayName}
+                          </option>
+                        ))}
+                      </select>
+                      <button
+                        type="button"
+                        disabled={busy || !agentTargetByObj[obj.id] || !effectiveProjectId}
+                        onClick={() => void assignAgent(obj)}
+                        className="px-2.5 py-1 rounded-[6px] border cursor-pointer disabled:opacity-50"
+                        style={{ backgroundColor: 'var(--surface-1)', borderColor: 'var(--border)' }}
+                      >
+                        Assign
                       </button>
                       <select
                         value={linkTargetByObj[obj.id] ?? ''}
@@ -309,6 +434,82 @@ export function GitHubView(props: GitHubViewProps) {
                       </button>
                     </div>
                   </div>
+
+                  {isDecisionOpen && (
+                    <div
+                      className="rounded-[6px] border p-3 space-y-2"
+                      style={{ backgroundColor: 'var(--surface-1)', borderColor: 'var(--border)' }}
+                    >
+                      <input
+                        type="text"
+                        aria-label={`Decision title for #${obj.number}`}
+                        value={decisionTitleByObj[obj.id] ?? ''}
+                        onChange={(e) =>
+                          setDecisionTitleByObj((prev) => ({ ...prev, [obj.id]: e.target.value }))
+                        }
+                        placeholder="Decision summary…"
+                        className="w-full rounded-[6px] border px-2.5 py-1 text-xs"
+                        style={{ backgroundColor: 'var(--surface-2)', borderColor: 'var(--border)', color: 'var(--text-primary)' }}
+                      />
+                      <textarea
+                        rows={2}
+                        aria-label={`Decision rationale for #${obj.number}`}
+                        value={decisionBodyByObj[obj.id] ?? ''}
+                        onChange={(e) =>
+                          setDecisionBodyByObj((prev) => ({ ...prev, [obj.id]: e.target.value }))
+                        }
+                        placeholder="Engineering rationale, trade-offs, and scope…"
+                        className="w-full rounded-[6px] border px-2.5 py-1 text-xs"
+                        style={{ backgroundColor: 'var(--surface-2)', borderColor: 'var(--border)', color: 'var(--text-primary)' }}
+                      />
+                      <div className="flex flex-wrap items-center justify-between gap-2">
+                        <label className="flex items-center gap-1.5 text-xs">
+                          <input
+                            type="checkbox"
+                            checked={Boolean(decisionArchiveByObj[obj.id])}
+                            onChange={(e) =>
+                              setDecisionArchiveByObj((prev) => ({ ...prev, [obj.id]: e.target.checked }))
+                            }
+                          />
+                          Publish directly to Persistent Archive
+                        </label>
+                        <button
+                          type="button"
+                          disabled={busy || !decisionTitleByObj[obj.id]?.trim()}
+                          onClick={() => void captureDecision(obj)}
+                          className="px-2.5 py-1 rounded-[6px] text-white cursor-pointer disabled:opacity-50"
+                          style={{ backgroundColor: 'var(--accent)' }}
+                        >
+                          Save decision
+                        </button>
+                      </div>
+                    </div>
+                  )}
+
+                  {repo && (
+                    <div className="flex items-center gap-2">
+                      <input
+                        type="text"
+                        aria-label={`GitHub comment for #${obj.number}`}
+                        value={commentByObj[obj.id] ?? ''}
+                        onChange={(e) =>
+                          setCommentByObj((prev) => ({ ...prev, [obj.id]: e.target.value }))
+                        }
+                        placeholder={`Post comment to ${repo.fullName}#${obj.number}…`}
+                        className="flex-1 rounded-[6px] border px-2.5 py-1 text-xs"
+                        style={{ backgroundColor: 'var(--surface-1)', borderColor: 'var(--border)', color: 'var(--text-primary)' }}
+                      />
+                      <button
+                        type="button"
+                        disabled={busy || !commentByObj[obj.id]?.trim()}
+                        onClick={() => void postCommentAction(obj)}
+                        className="px-2.5 py-1 rounded-[6px] border cursor-pointer disabled:opacity-50"
+                        style={{ backgroundColor: 'var(--surface-1)', borderColor: 'var(--border)' }}
+                      >
+                        Post comment
+                      </button>
+                    </div>
+                  )}
 
                   {isExpanded && (
                     <div
