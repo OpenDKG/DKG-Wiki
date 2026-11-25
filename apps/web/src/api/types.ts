@@ -204,6 +204,90 @@ export interface HeatmapCell {
   count: number
 }
 
+export type StudioArtifactKind = 'briefing' | 'architecture' | 'timeline' | 'mindmap'
+
+export interface NotebookCitation {
+  marker: number
+  sourceId: string
+  chunkId: string
+  headingPath: string
+  sourceTitle: string
+  quote: string
+}
+
+export interface NotebookRow {
+  id: string
+  workspaceId: string
+  projectId: string
+  moduleId: string | null
+  title: string
+  editorDraft: string
+  createdBy: string
+  createdAt: string
+  updatedAt: string
+}
+
+export interface NotebookSourceRow {
+  id: string
+  notebookId: string
+  workspaceId: string
+  sourceNodeId: string | null
+  sourceType: string
+  title: string
+  dkgUal: string | null
+  contentHash: string
+  isSelected: boolean
+  syncStatus: 'pending' | 'indexed' | 'error'
+  syncError: string | null
+  createdBy: string
+  createdAt: string
+  updatedAt: string
+}
+
+export interface NotebookNoteRow {
+  id: string
+  notebookId: string
+  workspaceId: string
+  noteNodeId: string | null
+  originType: string
+  title: string
+  body: string
+  citations: NotebookCitation[]
+  promotedSourceId: string | null
+  createdBy: string
+  createdAt: string
+}
+
+export interface NotebookMessageRow {
+  id: string
+  notebookId: string
+  role: 'user' | 'assistant'
+  body: string
+  citations: NotebookCitation[]
+  createdBy: string
+  createdAt: string
+}
+
+export interface NotebookChunkRow {
+  id: string
+  sourceId: string
+  notebookId: string
+  chunkIndex: number
+  headingPath: string
+  content: string
+  sourceTitle: string
+  sourceType: string
+  sourceNodeId: string | null
+  createdAt: string
+}
+
+export interface NotebookDetailResponse {
+  notebook: NotebookRow
+  sources: NotebookSourceRow[]
+  messages: NotebookMessageRow[]
+  notes: NotebookNoteRow[]
+}
+
 export interface ProblemDetail {
   type?: string
   title: string

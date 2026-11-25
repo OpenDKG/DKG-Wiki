@@ -15,6 +15,13 @@ import type {
   NodeLink,
   NodeRevision,
   NodeType,
+  NotebookChunkRow,
+  NotebookCitation,
+  NotebookDetailResponse,
+  NotebookMessageRow,
+  NotebookNoteRow,
+  NotebookRow,
+  NotebookSourceRow,
   NoteSortMode,
   ProblemDetail,
   ProjectRow,
@@ -25,6 +32,7 @@ import type {
   Role,
   SessionInfo,
   StructuredNoteMeta,
+  StudioArtifactKind,
   TreeNode,
   VerificationStatus,
   WorkspaceRow
@@ -543,5 +551,124 @@ export class ApiClient {
       method: 'POST',
       body: JSON.stringify({ version })
     })
+  }
+
+  listNotebooks(workspaceId: string, moduleId?: string | null): Promise<{ items: NotebookRow[] }> {
+    const params = new URLSearchParams({ workspaceId })
+    if (moduleId) params.set('moduleId', moduleId)
+    return this.request(`/api/v1/notebooks?${params.toString()}`)
+  }
+
+  createNotebook(input: {
+    workspaceId: string
+    projectId: string
+    moduleId?: string | null
+    title: string
+    editorDraft?: string
+  }): Promise<NotebookRow> {
+    return this.request('/api/v1/notebooks', {
+      method: 'POST',
+      body: JSON.stringify(input)
+    })
+  }
+
+  getNotebook(notebookId: string): Promise<NotebookDetailResponse> {
+    return this.request(`/api/v1/notebooks/${encodeURIComponent(notebookId)}`)
+  }
+
+  updateNotebook(notebookId: string, patch: { title?: string; editorDraft?: string }): Promise<NotebookRow> {
+    return this.request(`/api/v1/notebooks/${encodeURIComponent(notebookId)}`, {
+      method: 'PATCH',
+      body: JSON.stringify(patch)
+    })
+  }
+
+  addNotebookSource(
+    notebookId: string,
+    input: { sourceNodeId?: string; title?: string; rawContent?: string; sourceType?: string; isSelected?: boolean }
+  ): Promise<{ source: NotebookSourceRow; chunkCount: number }> {
+    return this.request(`/api/v1/notebooks/${encodeURIComponent(notebookId)}/sources`, {
+      method: 'POST',
+      body: JSON.stringify(input)
+    })
+  }
+
+  toggleNotebookSource(notebookId: string, sourceId: string, isSelected: boolean): Promise<NotebookSourceRow> {
+    return this.request(
+      `/api/v1/notebooks/${encodeURIComponent(notebookId)}/sources/${encodeURIComponent(sourceId)}`,
+      {
+        method: 'PATCH',
+        body: JSON.stringify({ isSelected })
+      }
+    )
+  }
+
+  deleteNotebookSource(notebookId: string, sourceId: string): Promise<{ removed: boolean }> {
+    return this.request(
+      `/api/v1/notebooks/${encodeURIComponent(notebookId)}/sources/${encodeURIComponent(sourceId)}`,
+      { method: 'DELETE' }
+    )
+  }
+
+  getNotebookChunk(notebookId: string, chunkId: string): Promise<NotebookChunkRow> {
+    return this.request(
+      `/api/v1/notebooks/${encodeURIComponent(notebookId)}/chunks/${encodeURIComponent(chunkId)}`
+    )
+  }
+
+  askNotebook(
+    notebookId: string,
+    question: string
+  ): Promise<{ userMessage: NotebookMessageRow; assistantMessage: NotebookMessageRow; citations: NotebookCitation[] }> {
+    return this.request(`/api/v1/notebooks/${encodeURIComponent(notebookId)}/chat`, {
+      method: 'POST',
+      body: JSON.stringify({ question })
+    })
+  }
+
+  pinNotebookNote(
+    notebookId: string,
+    input: { title: string; body: string; originType?: string; citations?: NotebookCitation[] }
+  ): Promise<{ notebookNote: NotebookNoteRow; node: NodeEnvelope }> {
+    return this.request(`/api/v1/notebooks/${encodeURIComponent(notebookId)}/notes`, {
+      method: 'POST',
+      body: JSON.stringify(input)
+    })
+  }
+
+  generateNotebookStudio(
+    notebookId: string,
+    kind: StudioArtifactKind
+  ): Promise<{
+    kind: StudioArtifactKind
+    title: string
+    body: string
+    citations: NotebookCitation[]
+    notebookNote?: NotebookNoteRow
+    node?: NodeEnvelope
+  }> {
+    return this.request(`/api/v1/notebooks/${encodeURIComponent(notebookId)}/studio`, {
+      method: 'POST',
+      body: JSON.stringify({ kind })
+    })
+  }
+
+  promoteNotebookNote(
+    notebookId: string,
+    noteId: string,
+    publishToArchive = false
+  ): Promise<{
+    source: NotebookSourceRow
+    chunkCount: number
+    notebookNote: NotebookNoteRow | null
+    publishedToArchive: boolean
+  }> {
+    return this.request(
+      `/api/v1/notebooks/${encodeURIComponent(notebookId)}/notes/${encodeURIComponent(noteId)}/promote`,
+      {
+        method: 'POST',
+        body: JSON.stringify({ publishToArchive })
+      }
+    )
   }
 }

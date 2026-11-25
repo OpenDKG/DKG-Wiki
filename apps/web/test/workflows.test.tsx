@@ -177,6 +177,176 @@ function makeWorkflowFetch() {
     if (url.endsWith('/backlinks')) {
       return Response.json({ items: [] })
     }
+    if (url.includes('/api/v1/notebooks?')) {
+      return Response.json({
+        items: [
+          {
+            id: 'nb-1',
+            workspaceId: 'ws-1',
+            projectId: 'proj-1',
+            moduleId: 'mod-1',
+            title: 'Workspace Notebook',
+            editorDraft: '',
+            createdBy: 'usr-1',
+            createdAt: '2026-11-25T00:00:00.000Z',
+            updatedAt: '2026-11-25T00:00:00.000Z'
+          }
+        ]
+      })
+    }
+    if (url.endsWith('/api/v1/notebooks/nb-1') && method === 'GET') {
+      return Response.json({
+        notebook: {
+          id: 'nb-1',
+          workspaceId: 'ws-1',
+          projectId: 'proj-1',
+          moduleId: 'mod-1',
+          title: 'Workspace Notebook',
+          editorDraft: '',
+          createdBy: 'usr-1',
+          createdAt: '2026-11-25T00:00:00.000Z',
+          updatedAt: '2026-11-25T00:00:00.000Z'
+        },
+        sources: [
+          {
+            id: 'src-1',
+            notebookId: 'nb-1',
+            workspaceId: 'ws-1',
+            sourceNodeId: 'page-1',
+            sourceType: 'page',
+            title: 'Auth Contract',
+            dkgUal: null,
+            contentHash: 'hash-1',
+            isSelected: true,
+            syncStatus: 'indexed',
+            syncError: null,
+            createdBy: 'usr-1',
+            createdAt: '2026-11-25T00:00:00.000Z',
+            updatedAt: '2026-11-25T00:00:00.000Z'
+          }
+        ],
+        messages: [],
+        notes: []
+      })
+    }
+    if (url.endsWith('/api/v1/notebooks/nb-1') && method === 'PATCH') {
+      const body = parsedBody as { editorDraft?: string }
+      return Response.json({
+        id: 'nb-1',
+        workspaceId: 'ws-1',
+        projectId: 'proj-1',
+        moduleId: 'mod-1',
+        title: 'Workspace Notebook',
+        editorDraft: body.editorDraft ?? '',
+        createdBy: 'usr-1',
+        createdAt: '2026-11-25T00:00:00.000Z',
+        updatedAt: '2026-11-25T00:00:00.000Z'
+      })
+    }
+    if (url.endsWith('/api/v1/notebooks/nb-1/chat') && method === 'POST') {
+      const body = parsedBody as { question: string }
+      const citations = [
+        {
+          marker: 1,
+          sourceId: 'src-1',
+          chunkId: 'chk-1',
+          headingPath: 'Auth',
+          sourceTitle: 'Auth Contract',
+          quote: 'Line 1'
+        }
+      ]
+      return Response.json({
+        userMessage: {
+          id: 'msg-u1',
+          notebookId: 'nb-1',
+          role: 'user',
+          body: body.question,
+          citations: [],
+          createdBy: 'usr-1',
+          createdAt: '2026-11-25T00:00:00.000Z'
+        },
+        assistantMessage: {
+          id: 'msg-a1',
+          notebookId: 'nb-1',
+          role: 'assistant',
+          body: 'Auth Contract specifies Line 1 [1].',
+          citations,
+          createdBy: 'usr-1',
+          createdAt: '2026-11-25T00:00:01.000Z'
+        },
+        citations
+      })
+    }
+    if (url.endsWith('/api/v1/notebooks/nb-1/chunks/chk-1') && method === 'GET') {
+      return Response.json({
+        id: 'chk-1',
+        sourceId: 'src-1',
+        notebookId: 'nb-1',
+        chunkIndex: 0,
+        headingPath: 'Auth',
+        content: 'Line 1',
+        sourceTitle: 'Auth Contract',
+        sourceType: 'page',
+        sourceNodeId: 'page-1',
+        createdAt: '2026-11-25T00:00:00.000Z'
+      })
+    }
+    if (url.endsWith('/api/v1/notebooks/nb-1/studio') && method === 'POST') {
+      return Response.json({
+        kind: 'briefing',
+        title: 'Briefing Doc',
+        body: '# Briefing Doc\n\n- Line 1 [1]',
+        citations: [],
+        notebookNote: {
+          id: 'nb-note-1',
+          notebookId: 'nb-1',
+          workspaceId: 'ws-1',
+          noteNodeId: 'note-2',
+          originType: 'studio_briefing',
+          title: 'Briefing Doc',
+          body: '# Briefing Doc\n\n- Line 1 [1]',
+          citations: [],
+          promotedSourceId: null,
+          createdBy: 'usr-1',
+          createdAt: '2026-11-25T00:00:02.000Z'
+        }
+      })
+    }
+    if (url.endsWith('/api/v1/notebooks/nb-1/notes/nb-note-1/promote') && method === 'POST') {
+      return Response.json({
+        source: {
+          id: 'src-promoted-1',
+          notebookId: 'nb-1',
+          workspaceId: 'ws-1',
+          sourceNodeId: 'note-2',
+          sourceType: 'note_promoted',
+          title: 'Briefing Doc',
+          dkgUal: null,
+          contentHash: 'hash-p1',
+          isSelected: true,
+          syncStatus: 'indexed',
+          syncError: null,
+          createdBy: 'usr-1',
+          createdAt: '2026-11-25T00:00:03.000Z',
+          updatedAt: '2026-11-25T00:00:03.000Z'
+        },
+        chunkCount: 1,
+        notebookNote: {
+          id: 'nb-note-1',
+          notebookId: 'nb-1',
+          workspaceId: 'ws-1',
+          noteNodeId: 'note-2',
+          originType: 'studio_briefing',
+          title: 'Briefing Doc',
+          body: '# Briefing Doc\n\n- Line 1 [1]',
+          citations: [],
+          promotedSourceId: 'src-promoted-1',
+          createdBy: 'usr-1',
+          createdAt: '2026-11-25T00:00:02.000Z'
+        },
+        publishedToArchive: false
+      })
+    }
     return Response.json({ items: [] })
   })
 
@@ -253,13 +423,15 @@ describe('Core workflows: Command Palette, Proposals, Notes, Board, Inbox, Noteb
     // 6. Notebook 3-Pane -> source inclusion toggle, grounded citation, tab draft persistence
     fireEvent.click(screen.getByRole('button', { name: 'Notebook' }))
     await waitFor(() => {
-      expect(screen.getByText(/Sources \(/)).toBeInTheDocument()
+      expect(screen.getByText(/Sources \(1\/1\)/)).toBeInTheDocument()
     })
     fireEvent.change(screen.getByPlaceholderText('Ask across selected sources…'), {
       target: { value: 'Summarize auth' }
     })
     fireEvent.click(screen.getByRole('button', { name: 'Ask' }))
-    expect(screen.getByRole('button', { name: /\[1\] Auth Contract/ })).toBeInTheDocument()
+    await waitFor(() => {
+      expect(screen.getByRole('button', { name: /\[1\] Auth Contract/ })).toBeInTheDocument()
+    })
 
     // Switch to Editor, write draft, switch away and back -> draft preserved
     fireEvent.click(screen.getByRole('tab', { name: 'Editor' }))
@@ -268,5 +440,15 @@ describe('Core workflows: Command Palette, Proposals, Notes, Board, Inbox, Noteb
     fireEvent.click(screen.getByRole('tab', { name: 'Grounded chat' }))
     fireEvent.click(screen.getByRole('tab', { name: 'Editor' }))
     expect(screen.getByLabelText('Notebook draft editor')).toHaveValue('Preserved synthesis draft')
-  })
+
+    // Studio generator -> Saved Note -> Promote to selected sources
+    fireEvent.click(screen.getByRole('button', { name: 'Briefing Doc' }))
+    await waitFor(() => {
+      expect(screen.getByText('Saved Notes (1)')).toBeInTheDocument()
+    })
+    fireEvent.click(screen.getByRole('button', { name: 'Promote to selected sources' }))
+    await waitFor(() => {
+      expect(screen.getByText(/Sources \(2\/2\)/)).toBeInTheDocument()
+    })
+  }, 15_000)
 })

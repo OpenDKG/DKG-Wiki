@@ -24,7 +24,12 @@ export const EXPORT_TABLES = [
   'github_objects',
   'github_deliveries',
   'module_subscriptions',
-  'note_profiles'
+  'note_profiles',
+  'notebooks',
+  'notebook_sources',
+  'source_chunks',
+  'notebook_notes',
+  'notebook_messages'
 ] as const
 
 export interface Dump {

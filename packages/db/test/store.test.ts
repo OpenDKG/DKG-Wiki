@@ -11,6 +11,7 @@ import {
   createIdentityStore,
   createLedgerStore,
   createMemoryStore,
+  createNotebookStore,
   createNoteStore,
   createProposalStore,
   createTaskStore,
@@ -751,6 +752,129 @@ function suite(name: string, make: () => Promise<Fixture>): void {
         verificationStatus: 'dkg_verified'
       })
       expect(tier4ByVerif.map((n) => n.id)).toEqual([n2.id])
+    })
+
+    it('manages notebooks, selected source chunks, chat messages, and promoted notes (#51)', async () => {
+      const scope = fixture.scope()
+      const identity = createIdentityStore(fixture.handle)
+      const nbStore = createNotebookStore(fixture.handle)
+
+      const otherMod = await identity.createModule({
+        projectId: scope.projectId,
+        slug: 'web-nb',
+        name: 'Web NB'
+      })
+
+      const nb1 = await nbStore.createNotebook({
+        workspaceId: scope.workspaceId,
+        projectId: scope.projectId,
+        moduleId: scope.moduleId,
+        title: 'API Architecture Notebook',
+        editorDraft: 'Initial draft',
+        createdBy: scope.principalId
+      })
+      const nb2 = await nbStore.createNotebook({
+        workspaceId: scope.workspaceId,
+        projectId: scope.projectId,
+        moduleId: otherMod.id,
+        title: 'Web Notebook',
+        createdBy: scope.principalId
+      })
+
+      expect((await nbStore.getNotebook(nb1.id))?.title).toBe('API Architecture Notebook')
+      expect((await nbStore.listNotebooks(scope.workspaceId)).length).toBe(2)
+      expect((await nbStore.listNotebooks(scope.workspaceId, scope.moduleId)).map((n) => n.id)).toEqual([nb1.id])
+      expect((await nbStore.listNotebooks(scope.workspaceId, undefined, [otherMod.id])).map((n) => n.id)).toEqual([nb2.id])
+      expect(await nbStore.listNotebooks(scope.workspaceId, undefined, [])).toEqual([])
+
+      const updatedNb = await nbStore.updateNotebook(nb1.id, { editorDraft: 'Updated synthesis draft' })
+      expect(updatedNb?.editorDraft).toBe('Updated synthesis draft')
+
+      const src1 = await nbStore.addSource({
+        notebookId: nb1.id,
+        workspaceId: scope.workspaceId,
+        sourceType: 'markdown',
+        title: 'Auth Contract',
+        contentHash: 'hash-1',
+        isSelected: true,
+        createdBy: scope.principalId
+      })
+      const src2 = await nbStore.addSource({
+        notebookId: nb1.id,
+        workspaceId: scope.workspaceId,
+        sourceType: 'markdown',
+        title: 'Billing Spec',
+        contentHash: 'hash-2',
+        isSelected: false,
+        createdBy: scope.principalId
+      })
+
+      expect((await nbStore.listSources(nb1.id)).map((s) => s.id)).toEqual([src1.id, src2.id])
+      const synced = await nbStore.updateSourceSync(src1.id, { syncStatus: 'indexed', syncError: null })
+      expect(synced?.syncStatus).toBe('indexed')
+
+      const c1 = await nbStore.replaceChunks(src1.id, nb1.id, [
+        { chunkIndex: 0, headingPath: 'Auth > Tokens', content: 'Bearer tokens required', contentHash: 'ch1', embedding: [1, 0] }
+      ])
+      await nbStore.replaceChunks(src2.id, nb1.id, [
+        { chunkIndex: 0, headingPath: 'Billing', content: 'Invoices monthly', contentHash: 'ch2', embedding: [0, 1] }
+      ])
+
+      // Strict SQL filtering: only selected source chunks are returned
+      const selected1 = await nbStore.listChunksForSelectedSources(nb1.id)
+      expect(selected1.map((c) => c.sourceId)).toEqual([src1.id])
+      expect(selected1[0]?.sourceTitle).toBe('Auth Contract')
+      expect((await nbStore.getChunk(c1[0]!.id))?.headingPath).toBe('Auth > Tokens')
+
+      await nbStore.setSourceSelected(nb1.id, src1.id, false)
+      expect(await nbStore.listChunksForSelectedSources(nb1.id)).toEqual([])
+
+      await nbStore.setSourceSelected(nb1.id, src2.id, true)
+      const selected2 = await nbStore.listChunksForSelectedSources(nb1.id)
+      expect(selected2.map((c) => c.sourceId)).toEqual([src2.id])
+
+      const msgUser = await nbStore.addMessage({
+        notebookId: nb1.id,
+        role: 'user',
+        body: 'How does billing work?',
+        createdBy: scope.principalId
+      })
+      const msgAssistant = await nbStore.addMessage({
+        notebookId: nb1.id,
+        role: 'assistant',
+        body: 'Invoices run monthly [1].',
+        citations: [
+          {
+            marker: 1,
+            sourceId: src2.id,
+            chunkId: selected2[0]!.id,
+            headingPath: 'Billing',
+            sourceTitle: 'Billing Spec',
+            quote: 'Invoices monthly'
+          }
+        ],
+        createdBy: scope.principalId
+      })
+      expect((await nbStore.listMessages(nb1.id)).map((m) => m.id)).toEqual([msgUser.id, msgAssistant.id])
+
+      const nbNote = await nbStore.createNote({
+        notebookId: nb1.id,
+        workspaceId: scope.workspaceId,
+        originType: 'ai_pinned',
+        title: 'Billing summary',
+        body: 'Invoices run monthly',
+        citations: msgAssistant.citations,
+        createdBy: scope.principalId
+      })
+      expect((await nbStore.getNote(nbNote.id))?.title).toBe('Billing summary')
+      expect((await nbStore.listNotes(nb1.id)).map((n) => n.id)).toEqual([nbNote.id])
+
+      const promoted = await nbStore.markNotePromoted(nbNote.id, src2.id)
+      expect(promoted?.promotedSourceId).toBe(src2.id)
+
+      expect(await nbStore.deleteSource(nb1.id, src2.id)).toBe(true)
+      expect(await nbStore.getSource(src2.id)).toBeNull()
+      expect(await nbStore.listChunksForSelectedSources(nb1.id)).toEqual([])
     })
   })
 }

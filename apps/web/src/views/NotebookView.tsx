@@ -1,6 +1,15 @@
-import { useMemo, useState, type FormEvent } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState, type FormEvent } from 'react'
 import { formatErrorSentence, type ApiClient } from '../api/client'
-import type { NodeEnvelope } from '../api/types'
+import type {
+  NodeEnvelope,
+  NotebookChunkRow,
+  NotebookCitation,
+  NotebookMessageRow,
+  NotebookNoteRow,
+  NotebookRow,
+  NotebookSourceRow,
+  StudioArtifactKind
+} from '../api/types'
 
 interface NotebookViewProps {
   api: ApiClient
@@ -14,80 +23,259 @@ interface NotebookViewProps {
   onCreatedNote: () => Promise<void>
 }
 
-interface ChatEntry {
-  id: string
-  role: 'user' | 'assistant'
-  text: string
-  citations: { marker: number; source: NodeEnvelope; quote: string }[]
+const STUDIO_BUTTONS: readonly { kind: StudioArtifactKind; label: string }[] = [
+  { kind: 'briefing', label: 'Briefing Doc' },
+  { kind: 'architecture', label: 'Architecture Spec' },
+  { kind: 'timeline', label: 'Timeline' },
+  { kind: 'mindmap', label: 'Mind Map' }
+]
+
+const SYNC_LABELS: Record<NotebookSourceRow['syncStatus'], string> = {
+  indexed: 'Ready',
+  pending: 'Indexing',
+  error: 'Error'
 }
 
 export function NotebookView(props: NotebookViewProps) {
-  const [selectedIds, setSelectedIds] = useState<Set<string>>(
-    () => new Set(props.sources.slice(0, 3).map((item) => item.id))
-  )
+  const [notebooks, setNotebooks] = useState<NotebookRow[]>([])
+  const [activeNotebook, setActiveNotebook] = useState<NotebookRow | null>(null)
+  const [sources, setSources] = useState<NotebookSourceRow[]>([])
+  const [messages, setMessages] = useState<NotebookMessageRow[]>([])
+  const [notebookNotes, setNotebookNotes] = useState<NotebookNoteRow[]>([])
+
   const [centerTab, setCenterTab] = useState<'chat' | 'editor'>('chat')
   const [prompt, setPrompt] = useState('')
-  const [chatHistory, setChatHistory] = useState<ChatEntry[]>([])
   const [editorDraft, setEditorDraft] = useState('')
   const [highlightedSourceId, setHighlightedSourceId] = useState<string | null>(null)
+  const [inspectedChunk, setInspectedChunk] = useState<NotebookChunkRow | null>(null)
+
+  const [addSourceOpen, setAddSourceOpen] = useState(false)
+  const [customTitle, setCustomTitle] = useState('')
+  const [customContent, setCustomContent] = useState('')
   const [busy, setBusy] = useState(false)
+  const [loading, setLoading] = useState(false)
   const [error, setError] = useState<string | null>(null)
 
-  const selectedSources = useMemo(
-    () => props.sources.filter((item) => selectedIds.has(item.id)),
-    [props.sources, selectedIds]
+  const draftTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null)
+
+  const hydrateNotebook = useCallback(
+    async (id: string) => {
+      const detail = await props.api.getNotebook(id)
+      setActiveNotebook(detail.notebook)
+      setSources(detail.sources)
+      setMessages(detail.messages)
+      setNotebookNotes(detail.notes)
+      setEditorDraft(detail.notebook.editorDraft)
+      setInspectedChunk(null)
+    },
+    [props.api]
   )
 
-  const toggleSource = (id: string) => {
-    setSelectedIds((prev) => {
-      const next = new Set(prev)
-      if (next.has(id)) next.delete(id)
-      else next.add(id)
-      return next
-    })
-  }
+  useEffect(() => {
+    if (!props.workspaceId) return
+    let cancelled = false
+    setLoading(true)
+    setError(null)
 
-  const askGrounded = (event: FormEvent) => {
-    event.preventDefault()
-    if (!prompt.trim()) return
-    const question = prompt.trim()
-    setPrompt('')
+    void (async () => {
+      try {
+        const listed = await props.api.listNotebooks(props.workspaceId, props.moduleId)
+        if (cancelled) return
 
-    const citations = selectedSources.map((source, idx) => ({
-      marker: idx + 1,
-      source,
-      quote: (source.body || source.title || source.key).slice(0, 140)
-    }))
+        let targetId =
+          props.notebookId && listed.items.some((nb) => nb.id === props.notebookId)
+            ? props.notebookId
+            : props.notebookId ?? listed.items[0]?.id
 
-    const answer =
-      citations.length === 0
-        ? 'No sources are selected. Toggle at least one source in the left drawer to ground an answer.'
-        : `Based on ${citations.length} selected source(s) (${citations
-            .map((c) => `[${c.marker}] ${c.source.title || c.source.key}`)
-            .join(', ')}): ${citations.map((c) => `[${c.marker}] ${c.quote}`).join(' ')}`
+        let list = listed.items
+        if (!targetId && props.projectId) {
+          const created = await props.api.createNotebook({
+            workspaceId: props.workspaceId,
+            projectId: props.projectId,
+            moduleId: props.moduleId,
+            title: 'Workspace Notebook'
+          })
+          if (cancelled) return
+          list = [created, ...list]
+          targetId = created.id
+        }
 
-    setChatHistory((prev) => [
-      ...prev,
-      { id: `u-${Date.now()}`, role: 'user', text: question, citations: [] },
-      { id: `a-${Date.now() + 1}`, role: 'assistant', text: answer, citations }
-    ])
-  }
+        setNotebooks(list)
+        if (targetId) {
+          await hydrateNotebook(targetId)
+        }
+      } catch (err) {
+        if (!cancelled) setError(formatErrorSentence(err))
+      } finally {
+        if (!cancelled) setLoading(false)
+      }
+    })()
 
-  const pinToNote = async (title: string, body: string, originType: string) => {
+    return () => {
+      cancelled = true
+    }
+  }, [props.api, props.workspaceId, props.projectId, props.moduleId, props.notebookId, hydrateNotebook])
+
+  useEffect(() => {
+    return () => {
+      if (draftTimerRef.current) clearTimeout(draftTimerRef.current)
+    }
+  }, [])
+
+  const selectedSources = useMemo(() => sources.filter((item) => item.isSelected), [sources])
+
+  const attachedNodeIds = useMemo(
+    () => new Set(sources.map((src) => src.sourceNodeId).filter((id): id is string => Boolean(id))),
+    [sources]
+  )
+
+  const availableWorkspaceNodes = useMemo(
+    () => props.sources.filter((node) => !attachedNodeIds.has(node.id)),
+    [props.sources, attachedNodeIds]
+  )
+
+  const createNewNotebook = async () => {
+    if (!props.workspaceId || !props.projectId) return
     setBusy(true)
     setError(null)
     try {
-      await props.api.createNode({
-        type: 'note',
+      const created = await props.api.createNotebook({
         workspaceId: props.workspaceId,
         projectId: props.projectId,
         moduleId: props.moduleId,
-        key: `note/studio-${Date.now()}-${Math.random().toString(36).slice(2, 5)}`,
+        title: `Notebook ${notebooks.length + 1}`
+      })
+      setNotebooks((prev) => [created, ...prev])
+      await hydrateNotebook(created.id)
+    } catch (err) {
+      setError(formatErrorSentence(err))
+    } finally {
+      setBusy(false)
+    }
+  }
+
+  const toggleSource = async (src: NotebookSourceRow) => {
+    if (!activeNotebook) return
+    const nextSelected = !src.isSelected
+    setSources((prev) => prev.map((item) => (item.id === src.id ? { ...item, isSelected: nextSelected } : item)))
+    setError(null)
+    try {
+      const updated = await props.api.toggleNotebookSource(activeNotebook.id, src.id, nextSelected)
+      setSources((prev) => prev.map((item) => (item.id === updated.id ? updated : item)))
+    } catch (err) {
+      setSources((prev) => prev.map((item) => (item.id === src.id ? src : item)))
+      setError(formatErrorSentence(err))
+    }
+  }
+
+  const removeSource = async (sourceId: string) => {
+    if (!activeNotebook) return
+    setBusy(true)
+    setError(null)
+    try {
+      await props.api.deleteNotebookSource(activeNotebook.id, sourceId)
+      setSources((prev) => prev.filter((item) => item.id !== sourceId))
+      if (highlightedSourceId === sourceId) setHighlightedSourceId(null)
+      if (inspectedChunk?.sourceId === sourceId) setInspectedChunk(null)
+    } catch (err) {
+      setError(formatErrorSentence(err))
+    } finally {
+      setBusy(false)
+    }
+  }
+
+  const attachNodeSource = async (nodeId: string) => {
+    if (!activeNotebook) return
+    setBusy(true)
+    setError(null)
+    try {
+      const res = await props.api.addNotebookSource(activeNotebook.id, { sourceNodeId: nodeId })
+      setSources((prev) => [...prev, res.source])
+    } catch (err) {
+      setError(formatErrorSentence(err))
+    } finally {
+      setBusy(false)
+    }
+  }
+
+  const addCustomSource = async (event: FormEvent) => {
+    event.preventDefault()
+    if (!activeNotebook || !customTitle.trim() || !customContent.trim()) return
+    setBusy(true)
+    setError(null)
+    try {
+      const res = await props.api.addNotebookSource(activeNotebook.id, {
+        title: customTitle.trim(),
+        rawContent: customContent.trim(),
+        sourceType: 'markdown'
+      })
+      setSources((prev) => [...prev, res.source])
+      setCustomTitle('')
+      setCustomContent('')
+      setAddSourceOpen(false)
+    } catch (err) {
+      setError(formatErrorSentence(err))
+    } finally {
+      setBusy(false)
+    }
+  }
+
+  const askGrounded = async (event: FormEvent) => {
+    event.preventDefault()
+    if (!prompt.trim() || !activeNotebook) return
+    const question = prompt.trim()
+    setPrompt('')
+    setBusy(true)
+    setError(null)
+    try {
+      const res = await props.api.askNotebook(activeNotebook.id, question)
+      setMessages((prev) => [...prev, res.userMessage, res.assistantMessage])
+    } catch (err) {
+      setPrompt(question)
+      setError(formatErrorSentence(err))
+    } finally {
+      setBusy(false)
+    }
+  }
+
+  const inspectCitation = async (cit: NotebookCitation) => {
+    setHighlightedSourceId(cit.sourceId)
+    if (!activeNotebook) return
+    try {
+      const chunk = await props.api.getNotebookChunk(activeNotebook.id, cit.chunkId)
+      setInspectedChunk(chunk)
+    } catch {
+      // keep source highlight even if chunk preview fetch is unavailable
+    }
+  }
+
+  const handleDraftChange = (value: string) => {
+    setEditorDraft(value)
+    if (!activeNotebook) return
+    const notebookId = activeNotebook.id
+    if (draftTimerRef.current) clearTimeout(draftTimerRef.current)
+    draftTimerRef.current = setTimeout(() => {
+      void props.api.updateNotebook(notebookId, { editorDraft: value }).catch(() => {})
+    }, 300)
+  }
+
+  const pinToNote = async (
+    title: string,
+    body: string,
+    originType: string,
+    citations: NotebookCitation[] = []
+  ) => {
+    if (!activeNotebook) return
+    setBusy(true)
+    setError(null)
+    try {
+      const saved = await props.api.pinNotebookNote(activeNotebook.id, {
         title,
         body,
-        status: 'active',
-        meta: { originType, sourceIds: selectedSources.map((s) => s.id), tags: ['notebook'] }
+        originType,
+        citations
       })
+      setNotebookNotes((prev) => [saved.notebookNote, ...prev])
       await props.onCreatedNote()
     } catch (err) {
       setError(formatErrorSentence(err))
@@ -96,15 +284,38 @@ export function NotebookView(props: NotebookViewProps) {
     }
   }
 
-  const generateStudioCard = async (kind: 'Briefing Doc' | 'Architecture Spec' | 'Timeline' | 'Mind Map') => {
-    const summaryLines = selectedSources.map(
-      (src, idx) => `- [${idx + 1}] ${src.title || src.key}: ${(src.body || '').slice(0, 100)}`
-    )
-    const body =
-      summaryLines.length > 0
-        ? `${kind} synthesized from selected sources:\n\n${summaryLines.join('\n')}`
-        : `${kind} placeholder — select sources in the notebook drawer first.`
-    await pinToNote(`${kind}`, body, `studio_${kind.toLowerCase().replace(/\s+/g, '_')}`)
+  const generateStudioCard = async (kind: StudioArtifactKind) => {
+    if (!activeNotebook) return
+    setBusy(true)
+    setError(null)
+    try {
+      const res = await props.api.generateNotebookStudio(activeNotebook.id, kind)
+      if (res.notebookNote) {
+        setNotebookNotes((prev) => [res.notebookNote!, ...prev])
+      }
+      await props.onCreatedNote()
+    } catch (err) {
+      setError(formatErrorSentence(err))
+    } finally {
+      setBusy(false)
+    }
+  }
+
+  const promoteNote = async (noteId: string) => {
+    if (!activeNotebook) return
+    setBusy(true)
+    setError(null)
+    try {
+      const res = await props.api.promoteNotebookNote(activeNotebook.id, noteId)
+      setSources((prev) => [...prev.filter((s) => s.id !== res.source.id), res.source])
+      if (res.notebookNote) {
+        setNotebookNotes((prev) => prev.map((n) => (n.id === res.notebookNote!.id ? res.notebookNote! : n)))
+      }
+    } catch (err) {
+      setError(formatErrorSentence(err))
+    } finally {
+      setBusy(false)
+    }
   }
 
   return (
@@ -114,19 +325,86 @@ export function NotebookView(props: NotebookViewProps) {
         className="rounded-[10px] border p-3 space-y-3 overflow-y-auto"
         style={{ backgroundColor: 'var(--surface-1)', borderColor: 'var(--border)' }}
       >
-        <div className="flex items-center justify-between">
+        <div className="flex items-center justify-between gap-2">
           <h2 className="text-xs uppercase tracking-wider font-semibold" style={{ color: 'var(--text-secondary)' }}>
-            Sources ({selectedSources.length}/{props.sources.length})
+            Sources ({selectedSources.length}/{sources.length})
           </h2>
+          <button
+            type="button"
+            onClick={() => setAddSourceOpen((v) => !v)}
+            className="text-[11px] px-2 py-0.5 rounded border cursor-pointer"
+            style={{ borderColor: 'var(--border)', color: 'var(--accent)' }}
+          >
+            {addSourceOpen ? 'Close' : '+ Add'}
+          </button>
         </div>
-        {props.sources.length === 0 ? (
+
+        {addSourceOpen && (
+          <div
+            className="rounded-[6px] border p-2 space-y-2 text-xs"
+            style={{ backgroundColor: 'var(--surface-2)', borderColor: 'var(--border)' }}
+          >
+            {availableWorkspaceNodes.length > 0 && (
+              <div className="space-y-1">
+                <div className="text-[11px] font-medium" style={{ color: 'var(--text-secondary)' }}>
+                  From workspace
+                </div>
+                <div className="flex flex-wrap gap-1">
+                  {availableWorkspaceNodes.slice(0, 6).map((node) => (
+                    <button
+                      key={node.id}
+                      type="button"
+                      disabled={busy}
+                      onClick={() => void attachNodeSource(node.id)}
+                      className="px-1.5 py-0.5 rounded border text-[11px] cursor-pointer truncate max-w-full"
+                      style={{ borderColor: 'var(--border)', color: 'var(--text-primary)' }}
+                    >
+                      + {node.title || node.key}
+                    </button>
+                  ))}
+                </div>
+              </div>
+            )}
+            <form onSubmit={(e) => void addCustomSource(e)} className="space-y-1.5">
+              <input
+                type="text"
+                value={customTitle}
+                onChange={(e) => setCustomTitle(e.target.value)}
+                placeholder="Source title"
+                className="w-full rounded border px-2 py-1 text-xs"
+                style={{ backgroundColor: 'var(--bg)', borderColor: 'var(--border)', color: 'var(--text-primary)' }}
+              />
+              <textarea
+                value={customContent}
+                onChange={(e) => setCustomContent(e.target.value)}
+                placeholder="Paste markdown or reference notes…"
+                rows={3}
+                className="w-full rounded border px-2 py-1 text-xs resize-none"
+                style={{ backgroundColor: 'var(--bg)', borderColor: 'var(--border)', color: 'var(--text-primary)' }}
+              />
+              <button
+                type="submit"
+                disabled={busy || !customTitle.trim() || !customContent.trim()}
+                className="w-full py-1 rounded text-xs font-medium text-white cursor-pointer disabled:opacity-50"
+                style={{ backgroundColor: 'var(--accent)' }}
+              >
+                Index source
+              </button>
+            </form>
+          </div>
+        )}
+
+        {loading && sources.length === 0 ? (
           <p className="text-xs" style={{ color: 'var(--text-disabled)' }}>
-            Create pages or notes first to include them as notebook sources.
+            Loading notebook…
+          </p>
+        ) : sources.length === 0 ? (
+          <p className="text-xs" style={{ color: 'var(--text-disabled)' }}>
+            Add workspace pages, notes, or markdown snippets to ground this notebook.
           </p>
         ) : (
           <ul className="space-y-1.5">
-            {props.sources.map((src) => {
-              const checked = selectedIds.has(src.id)
+            {sources.map((src) => {
               const highlighted = highlightedSourceId === src.id
               return (
                 <li
@@ -137,18 +415,33 @@ export function NotebookView(props: NotebookViewProps) {
                     borderColor: highlighted ? 'var(--accent)' : 'var(--border)'
                   }}
                 >
-                  <label className="flex items-start gap-2 cursor-pointer">
-                    <input
-                      type="checkbox"
-                      checked={checked}
-                      onChange={() => toggleSource(src.id)}
-                      className="mt-0.5"
-                    />
-                    <span className="min-w-0">
-                      <span className="block font-medium truncate">{src.title || src.key}</span>
-                      <span style={{ color: 'var(--text-disabled)' }}>{src.type}</span>
-                    </span>
-                  </label>
+                  <div className="flex items-start justify-between gap-1">
+                    <label className="flex items-start gap-2 cursor-pointer min-w-0 flex-1">
+                      <input
+                        type="checkbox"
+                        checked={src.isSelected}
+                        onChange={() => void toggleSource(src)}
+                        className="mt-0.5"
+                      />
+                      <span className="min-w-0">
+                        <span className="block font-medium truncate">{src.title}</span>
+                        <span className="flex items-center gap-1.5 text-[11px]" style={{ color: 'var(--text-disabled)' }}>
+                          <span>{src.sourceType}</span>
+                          <span>·</span>
+                          <span>{SYNC_LABELS[src.syncStatus]}</span>
+                        </span>
+                      </span>
+                    </label>
+                    <button
+                      type="button"
+                      aria-label={`Remove ${src.title}`}
+                      onClick={() => void removeSource(src.id)}
+                      className="text-[11px] px-1 cursor-pointer"
+                      style={{ color: 'var(--text-disabled)' }}
+                    >
+                      ×
+                    </button>
+                  </div>
                 </li>
               )
             })}
@@ -161,10 +454,40 @@ export function NotebookView(props: NotebookViewProps) {
         className="rounded-[10px] border flex flex-col overflow-hidden"
         style={{ backgroundColor: 'var(--surface-1)', borderColor: 'var(--border)' }}
       >
-        <div className="px-4 py-2.5 border-b flex items-center justify-between" style={{ borderColor: 'var(--border)' }}>
-          <span className="text-sm font-semibold">
-            Notebook {props.notebookId ? `· ${props.notebookId}` : ''}
-          </span>
+        <div
+          className="px-4 py-2.5 border-b flex flex-wrap items-center justify-between gap-2"
+          style={{ borderColor: 'var(--border)' }}
+        >
+          <div className="flex items-center gap-2 min-w-0">
+            {notebooks.length > 1 ? (
+              <select
+                aria-label="Select notebook"
+                value={activeNotebook?.id ?? ''}
+                onChange={(e) => void hydrateNotebook(e.target.value)}
+                className="rounded-[6px] border px-2 py-1 text-xs font-semibold"
+                style={{ backgroundColor: 'var(--surface-2)', borderColor: 'var(--border)', color: 'var(--text-primary)' }}
+              >
+                {notebooks.map((nb) => (
+                  <option key={nb.id} value={nb.id}>
+                    {nb.title}
+                  </option>
+                ))}
+              </select>
+            ) : (
+              <span className="text-sm font-semibold truncate">
+                {activeNotebook?.title ?? (props.notebookId ? `Notebook · ${props.notebookId}` : 'Notebook')}
+              </span>
+            )}
+            <button
+              type="button"
+              disabled={busy}
+              onClick={() => void createNewNotebook()}
+              className="text-[11px] px-2 py-0.5 rounded border cursor-pointer"
+              style={{ borderColor: 'var(--border)', color: 'var(--text-secondary)' }}
+            >
+              + New
+            </button>
+          </div>
           <div className="flex gap-1" role="tablist">
             <button
               type="button"
@@ -198,12 +521,12 @@ export function NotebookView(props: NotebookViewProps) {
         {centerTab === 'chat' ? (
           <div className="flex-1 flex flex-col justify-between p-4 gap-3 overflow-y-auto">
             <div className="space-y-3">
-              {chatHistory.length === 0 ? (
+              {messages.length === 0 ? (
                 <p className="text-xs" style={{ color: 'var(--text-secondary)' }}>
                   Ask a question grounded only in the checked sources on the left.
                 </p>
               ) : (
-                chatHistory.map((entry) => (
+                messages.map((entry) => (
                   <div
                     key={entry.id}
                     className="rounded-[10px] border p-3 text-xs space-y-2"
@@ -212,25 +535,27 @@ export function NotebookView(props: NotebookViewProps) {
                       borderColor: 'var(--border)'
                     }}
                   >
-                    <p className="whitespace-pre-wrap">{entry.text}</p>
+                    <p className="whitespace-pre-wrap">{entry.body}</p>
                     {entry.citations.length > 0 && (
                       <div className="flex flex-wrap gap-1.5 items-center pt-1">
                         {entry.citations.map((cit) => (
                           <button
-                            key={cit.marker}
+                            key={`${cit.marker}-${cit.chunkId}`}
                             type="button"
-                            onClick={() => setHighlightedSourceId(cit.source.id)}
+                            onClick={() => void inspectCitation(cit)}
                             title={cit.quote}
                             className="px-1.5 py-0.5 rounded border text-[11px] font-mono cursor-pointer"
                             style={{ borderColor: 'var(--accent)', color: 'var(--accent)' }}
                           >
-                            [{cit.marker}] {cit.source.title || cit.source.key}
+                            [{cit.marker}] {cit.sourceTitle}
                           </button>
                         ))}
                         <button
                           type="button"
                           disabled={busy}
-                          onClick={() => void pinToNote('Pinned notebook answer', entry.text, 'ai_pinned')}
+                          onClick={() =>
+                            void pinToNote('Pinned notebook answer', entry.body, 'ai_pinned', entry.citations)
+                          }
                           className="ml-auto text-[11px] px-2 py-0.5 rounded border cursor-pointer"
                           style={{ borderColor: 'var(--border)', color: 'var(--text-secondary)' }}
                         >
@@ -241,9 +566,34 @@ export function NotebookView(props: NotebookViewProps) {
                   </div>
                 ))
               )}
+
+              {inspectedChunk && (
+                <div
+                  className="rounded-[8px] border p-3 text-xs space-y-1"
+                  style={{ backgroundColor: 'var(--surface-2)', borderColor: 'var(--accent)' }}
+                >
+                  <div className="flex items-center justify-between">
+                    <span className="font-semibold">
+                      {inspectedChunk.sourceTitle}
+                      {inspectedChunk.headingPath ? ` · ${inspectedChunk.headingPath}` : ''}
+                    </span>
+                    <button
+                      type="button"
+                      onClick={() => setInspectedChunk(null)}
+                      className="text-[11px] cursor-pointer"
+                      style={{ color: 'var(--text-secondary)' }}
+                    >
+                      Close
+                    </button>
+                  </div>
+                  <p className="whitespace-pre-wrap" style={{ color: 'var(--text-secondary)' }}>
+                    {inspectedChunk.content}
+                  </p>
+                </div>
+              )}
             </div>
 
-            <form onSubmit={askGrounded} className="flex gap-2">
+            <form onSubmit={(e) => void askGrounded(e)} className="flex gap-2">
               <input
                 type="text"
                 value={prompt}
@@ -254,7 +604,8 @@ export function NotebookView(props: NotebookViewProps) {
               />
               <button
                 type="submit"
-                className="px-3 py-2 rounded-[6px] text-xs font-medium text-white cursor-pointer"
+                disabled={busy}
+                className="px-3 py-2 rounded-[6px] text-xs font-medium text-white cursor-pointer disabled:opacity-50"
                 style={{ backgroundColor: 'var(--accent)' }}
               >
                 Ask
@@ -265,13 +616,24 @@ export function NotebookView(props: NotebookViewProps) {
           <div className="flex-1 p-4 flex flex-col gap-3">
             <textarea
               value={editorDraft}
-              onChange={(e) => setEditorDraft(e.target.value)}
+              onChange={(e) => handleDraftChange(e.target.value)}
               aria-label="Notebook draft editor"
               placeholder="Synthesize findings here — switching tabs preserves this draft."
               className="flex-1 w-full rounded-[6px] border p-3 text-sm font-mono resize-none"
               style={{ backgroundColor: 'var(--surface-2)', borderColor: 'var(--border)', color: 'var(--text-primary)' }}
             />
-            <div className="flex justify-end">
+            <div className="flex justify-end gap-2">
+              <button
+                type="button"
+                disabled={busy || !activeNotebook}
+                onClick={() =>
+                  activeNotebook && void props.api.updateNotebook(activeNotebook.id, { editorDraft })
+                }
+                className="px-3 py-1.5 rounded-[6px] border text-xs cursor-pointer disabled:opacity-50"
+                style={{ borderColor: 'var(--border)', color: 'var(--text-secondary)' }}
+              >
+                Save draft
+              </button>
               <button
                 type="button"
                 disabled={busy || !editorDraft.trim()}
@@ -301,16 +663,16 @@ export function NotebookView(props: NotebookViewProps) {
             </div>
           )}
           <div className="grid grid-cols-2 gap-1.5">
-            {(['Briefing Doc', 'Architecture Spec', 'Timeline', 'Mind Map'] as const).map((kind) => (
+            {STUDIO_BUTTONS.map(({ kind, label }) => (
               <button
                 key={kind}
                 type="button"
-                disabled={busy}
+                disabled={busy || !activeNotebook}
                 onClick={() => void generateStudioCard(kind)}
-                className="px-2 py-2 rounded-[6px] border text-xs text-left cursor-pointer"
+                className="px-2 py-2 rounded-[6px] border text-xs text-left cursor-pointer disabled:opacity-50"
                 style={{ backgroundColor: 'var(--surface-2)', borderColor: 'var(--border)' }}
               >
-                {kind}
+                {label}
               </button>
             ))}
           </div>
@@ -318,25 +680,30 @@ export function NotebookView(props: NotebookViewProps) {
 
         <div className="space-y-2 pt-2 border-t" style={{ borderColor: 'var(--border)' }}>
           <h3 className="text-xs uppercase tracking-wider font-semibold" style={{ color: 'var(--text-secondary)' }}>
-            Saved Notes ({props.notes.length})
+            Saved Notes ({notebookNotes.length})
           </h3>
-          {props.notes.slice(0, 6).map((note) => (
+          {notebookNotes.slice(0, 8).map((note) => (
             <div
               key={note.id}
               className="rounded-[6px] border p-2 text-xs space-y-1"
               style={{ backgroundColor: 'var(--surface-2)', borderColor: 'var(--border)' }}
             >
-              <div className="font-medium truncate">{note.title || note.key}</div>
-              <button
-                type="button"
-                onClick={() => {
-                  setSelectedIds((prev) => new Set([...prev, note.id]))
-                }}
-                className="text-[11px] cursor-pointer"
-                style={{ color: 'var(--accent)' }}
-              >
-                Promote to selected sources
-              </button>
+              <div className="font-medium truncate">{note.title}</div>
+              {note.promotedSourceId ? (
+                <span className="text-[11px]" style={{ color: 'var(--text-disabled)' }}>
+                  Promoted to sources
+                </span>
+              ) : (
+                <button
+                  type="button"
+                  disabled={busy}
+                  onClick={() => void promoteNote(note.id)}
+                  className="text-[11px] cursor-pointer"
+                  style={{ color: 'var(--accent)' }}
+                >
+                  Promote to selected sources
+                </button>
+              )}
             </div>
           ))}
         </div>
