@@ -387,6 +387,7 @@ export function App() {
               principalKind={session.principal.kind}
               selectedNodeKey={route.nodeKey}
               pages={pages}
+              allNodes={nodes}
               onSelectNodeKey={(key) => navigate({ view: 'page', nodeKey: key })}
               onOpenNode={openNode}
               onOpenDrawer={openDrawer}

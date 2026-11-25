@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useState, type DragEvent } from 'react'
 import { formatErrorSentence, type ApiClient } from '../api/client'
-import type { BacklinkItem, NodeEnvelope, ProposalRow, TreeNode } from '../api/types'
+import type { AnnotationItem, BacklinkItem, NodeEnvelope, ProposalRow, TreeNode } from '../api/types'
+import { BlockMarkdownEditor, type TextSelectionInfo } from '../components/BlockMarkdownEditor'
 import { computeLineDiff } from '../lib/diff'
 
 interface WikiPageViewProps {
@@ -11,6 +12,7 @@ interface WikiPageViewProps {
   principalKind: 'human' | 'agent' | 'system'
   selectedNodeKey?: string
   pages: NodeEnvelope[]
+  allNodes?: NodeEnvelope[]
   onSelectNodeKey: (key: string) => void
   onOpenNode: (node: NodeEnvelope) => void
   onOpenDrawer: (node: NodeEnvelope, tab: 'chat' | 'history' | 'links' | 'provenance') => void
@@ -63,6 +65,13 @@ export function WikiPageView(props: WikiPageViewProps) {
   const [body, setBody] = useState('')
   const [proposals, setProposals] = useState<ProposalRow[]>([])
   const [backlinks, setBacklinks] = useState<BacklinkItem[]>([])
+  const [annotations, setAnnotations] = useState<AnnotationItem[]>([])
+  const [annotationFilter, setAnnotationFilter] = useState<'all' | 'open' | 'resolved'>('all')
+  const [annotationBody, setAnnotationBody] = useState('')
+  const [anchorQuote, setAnchorQuote] = useState('')
+  const [lineStart, setLineStart] = useState('')
+  const [lineEnd, setLineEnd] = useState('')
+  const [selectedText, setSelectedText] = useState<TextSelectionInfo | null>(null)
   const [proposeMode, setProposeMode] = useState(false)
   const [proposalSummary, setProposalSummary] = useState('')
   const [proposalDraft, setProposalDraft] = useState('')
@@ -92,22 +101,41 @@ export function WikiPageView(props: WikiPageViewProps) {
     }
   }, [props.api, props.workspaceId, props.pages])
 
+  const workspaceNodes = useMemo(() => props.allNodes ?? props.pages, [props.allNodes, props.pages])
+
+  const filteredAnnotations = useMemo(() => {
+    if (annotationFilter === 'open') {
+      return annotations.filter((item) => item.meta.resolved !== true)
+    }
+    if (annotationFilter === 'resolved') {
+      return annotations.filter((item) => item.meta.resolved === true)
+    }
+    return annotations
+  }, [annotations, annotationFilter])
+
   useEffect(() => {
     if (!currentPage) return
     setTitle(currentPage.title)
     setBody(currentPage.body)
     setProposalDraft(currentPage.body)
+    setAnnotationBody('')
+    setAnchorQuote('')
+    setLineStart('')
+    setLineEnd('')
+    setSelectedText(null)
     setNotice(null)
     setError(null)
     let cancelled = false
     void Promise.all([
       props.api.listProposals(currentPage.id, 'open'),
-      props.api.getBacklinks(currentPage.id)
+      props.api.getBacklinks(currentPage.id),
+      props.api.listAnnotations(currentPage.id).catch(() => ({ items: [] as AnnotationItem[] }))
     ])
-      .then(([propRes, backRes]) => {
+      .then(([propRes, backRes, annRes]) => {
         if (!cancelled) {
           setProposals(propRes.items)
           setBacklinks(backRes.items)
+          setAnnotations(annRes.items)
         }
       })
       .catch(() => {})
@@ -199,6 +227,50 @@ export function WikiPageView(props: WikiPageViewProps) {
       const res = await props.api.getBacklinks(currentPage.id)
       setBacklinks(res.items)
       setNotice('Linked dropped item via references relation.')
+    } catch (err) {
+      setError(formatErrorSentence(err))
+    } finally {
+      setBusy(false)
+    }
+  }
+
+  const addAnnotation = async () => {
+    if (!currentPage || annotationBody.trim().length === 0) return
+    setBusy(true)
+    setError(null)
+    setNotice(null)
+    try {
+      const parsedStart = lineStart.trim() ? Number(lineStart.trim()) : undefined
+      const parsedEnd = lineEnd.trim() ? Number(lineEnd.trim()) : undefined
+      const created = await props.api.createAnnotation(currentPage.id, {
+        body: annotationBody.trim(),
+        ...(anchorQuote.trim() ? { anchorQuote: anchorQuote.trim() } : {}),
+        ...(parsedStart && Number.isInteger(parsedStart) && parsedStart > 0 ? { lineStart: parsedStart } : {}),
+        ...(parsedEnd && Number.isInteger(parsedEnd) && parsedEnd > 0 ? { lineEnd: parsedEnd } : {})
+      })
+      setAnnotations((prev) => [...prev, created])
+      setAnnotationBody('')
+      setAnchorQuote('')
+      setLineStart('')
+      setLineEnd('')
+      setNotice('Inline annotation added.')
+    } catch (err) {
+      setError(formatErrorSentence(err))
+    } finally {
+      setBusy(false)
+    }
+  }
+
+  const toggleAnnotationResolved = async (annotation: AnnotationItem) => {
+    if (!currentPage) return
+    setBusy(true)
+    setError(null)
+    try {
+      const nextResolved = annotation.meta.resolved !== true
+      const updated = await props.api.updateAnnotation(currentPage.id, annotation.id, {
+        resolved: nextResolved
+      })
+      setAnnotations((prev) => prev.map((item) => (item.id === updated.id ? updated : item)))
     } catch (err) {
       setError(formatErrorSentence(err))
     } finally {
@@ -505,17 +577,196 @@ export function WikiPageView(props: WikiPageViewProps) {
                 className="w-full bg-transparent text-2xl font-semibold outline-none"
                 style={{ color: 'var(--text-primary)' }}
               />
-              <textarea
-                rows={14}
+              <BlockMarkdownEditor
                 value={body}
-                onChange={(e) => setBody(e.target.value)}
-                aria-label="Page content"
-                placeholder="Write markdown documentation here…"
-                className="w-full rounded-[6px] border p-3 text-sm font-mono leading-relaxed"
-                style={{ backgroundColor: 'var(--surface-2)', borderColor: 'var(--border)', color: 'var(--text-primary)' }}
+                onChange={setBody}
+                nodes={workspaceNodes}
+                onSearchNodes={(q) => props.api.search(props.workspaceId, q).then((res) => res.items)}
+                onOpenWikiLink={(key) => {
+                  const target = workspaceNodes.find((item) => item.key === key)
+                  if (target) props.onOpenNode(target)
+                  else props.onSelectNodeKey(key)
+                }}
+                onSelectionInfo={setSelectedText}
               />
             </div>
           )}
+
+          {/* Inline Annotations */}
+          <div className="pt-3 border-t space-y-3" style={{ borderColor: 'var(--border)' }}>
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <h3 className="text-xs uppercase tracking-wider font-semibold" style={{ color: 'var(--text-secondary)' }}>
+                Inline Annotations ({annotations.length})
+              </h3>
+              <div className="flex items-center gap-1" role="group" aria-label="Annotation filter">
+                {(['all', 'open', 'resolved'] as const).map((filterKey) => {
+                  const active = annotationFilter === filterKey
+                  const label = filterKey === 'all' ? 'All' : filterKey === 'open' ? 'Open' : 'Resolved'
+                  return (
+                    <button
+                      key={filterKey}
+                      type="button"
+                      aria-pressed={active}
+                      onClick={() => setAnnotationFilter(filterKey)}
+                      className="px-2 py-0.5 rounded text-xs border cursor-pointer"
+                      style={{
+                        borderColor: active ? 'var(--accent)' : 'var(--border)',
+                        backgroundColor: active ? 'var(--accent)' : 'var(--surface-2)',
+                        color: active ? '#ffffff' : 'var(--text-secondary)'
+                      }}
+                    >
+                      {label}
+                    </button>
+                  )
+                })}
+              </div>
+            </div>
+
+            <div
+              className="rounded-[8px] border p-3 space-y-2"
+              style={{ backgroundColor: 'var(--surface-2)', borderColor: 'var(--border)' }}
+            >
+              <div className="grid grid-cols-1 sm:grid-cols-[1fr_90px_90px] gap-2">
+                <input
+                  type="text"
+                  value={anchorQuote}
+                  onChange={(e) => setAnchorQuote(e.target.value)}
+                  placeholder="Anchor quote (optional)…"
+                  aria-label="Anchor quote"
+                  className="rounded-[6px] border px-2 py-1 text-xs"
+                  style={{ backgroundColor: 'var(--surface-1)', borderColor: 'var(--border)', color: 'var(--text-primary)' }}
+                />
+                <input
+                  type="number"
+                  min={1}
+                  value={lineStart}
+                  onChange={(e) => setLineStart(e.target.value)}
+                  placeholder="Line start"
+                  aria-label="Line start"
+                  className="rounded-[6px] border px-2 py-1 text-xs"
+                  style={{ backgroundColor: 'var(--surface-1)', borderColor: 'var(--border)', color: 'var(--text-primary)' }}
+                />
+                <input
+                  type="number"
+                  min={1}
+                  value={lineEnd}
+                  onChange={(e) => setLineEnd(e.target.value)}
+                  placeholder="Line end"
+                  aria-label="Line end"
+                  className="rounded-[6px] border px-2 py-1 text-xs"
+                  style={{ backgroundColor: 'var(--surface-1)', borderColor: 'var(--border)', color: 'var(--text-primary)' }}
+                />
+              </div>
+
+              {selectedText && (
+                <div className="flex items-center justify-between gap-2 text-xs" style={{ color: 'var(--text-secondary)' }}>
+                  <span className="truncate">
+                    Selected L{selectedText.lineStart}
+                    {selectedText.lineEnd > selectedText.lineStart ? `–L${selectedText.lineEnd}` : ''}: “{selectedText.quote}”
+                  </span>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setAnchorQuote(selectedText.quote)
+                      setLineStart(String(selectedText.lineStart))
+                      setLineEnd(String(selectedText.lineEnd))
+                    }}
+                    className="px-2 py-0.5 rounded border text-xs shrink-0 cursor-pointer"
+                    style={{ borderColor: 'var(--border)', color: 'var(--accent)' }}
+                  >
+                    Use selection
+                  </button>
+                </div>
+              )}
+
+              <div className="flex flex-col sm:flex-row gap-2">
+                <input
+                  type="text"
+                  value={annotationBody}
+                  onChange={(e) => setAnnotationBody(e.target.value)}
+                  placeholder="Add an inline comment or review note…"
+                  aria-label="Annotation comment"
+                  className="flex-1 rounded-[6px] border px-2.5 py-1.5 text-xs"
+                  style={{ backgroundColor: 'var(--surface-1)', borderColor: 'var(--border)', color: 'var(--text-primary)' }}
+                />
+                <button
+                  type="button"
+                  disabled={busy || annotationBody.trim().length === 0}
+                  onClick={() => void addAnnotation()}
+                  className="px-3 py-1.5 rounded-[6px] text-xs font-medium text-white cursor-pointer disabled:opacity-50"
+                  style={{ backgroundColor: 'var(--accent)' }}
+                >
+                  Add annotation
+                </button>
+              </div>
+            </div>
+
+            {filteredAnnotations.length === 0 ? (
+              <p className="text-xs" style={{ color: 'var(--text-disabled)' }}>
+                No annotations matching this filter.
+              </p>
+            ) : (
+              <ul className="space-y-2">
+                {filteredAnnotations.map((item) => {
+                  const isResolved = item.meta.resolved === true
+                  const quote = typeof item.meta.anchorQuote === 'string' ? item.meta.anchorQuote : null
+                  const start = typeof item.meta.lineStart === 'number' ? item.meta.lineStart : null
+                  const end = typeof item.meta.lineEnd === 'number' ? item.meta.lineEnd : null
+                  const lineLabel =
+                    start !== null ? (end !== null && end !== start ? `L${start}–L${end}` : `L${start}`) : null
+                  return (
+                    <li
+                      key={item.id}
+                      className="rounded-[8px] border p-2.5 space-y-1.5"
+                      style={{
+                        backgroundColor: 'var(--surface-2)',
+                        borderColor: isResolved ? 'var(--border)' : 'var(--accent)'
+                      }}
+                    >
+                      <div className="flex flex-wrap items-center justify-between gap-2">
+                        <div className="flex flex-wrap items-center gap-1.5 text-xs">
+                          <span
+                            className="px-1.5 py-0.5 rounded text-[11px] font-medium"
+                            style={{
+                              backgroundColor: 'var(--surface-1)',
+                              color: isResolved ? 'var(--success)' : 'var(--warning)'
+                            }}
+                          >
+                            {isResolved ? 'Resolved' : 'Open'}
+                          </span>
+                          {lineLabel && (
+                            <span className="font-mono text-[11px]" style={{ color: 'var(--text-secondary)' }}>
+                              {lineLabel}
+                            </span>
+                          )}
+                        </div>
+                        <button
+                          type="button"
+                          disabled={busy}
+                          onClick={() => void toggleAnnotationResolved(item)}
+                          className="px-2 py-0.5 rounded-[6px] border text-xs cursor-pointer"
+                          style={{ borderColor: 'var(--border)', color: 'var(--text-primary)' }}
+                        >
+                          {isResolved ? 'Reopen' : 'Resolve'}
+                        </button>
+                      </div>
+                      {quote && (
+                        <blockquote
+                          className="border-l-2 pl-2 text-xs italic"
+                          style={{ borderColor: 'var(--border)', color: 'var(--text-secondary)' }}
+                        >
+                          “{quote}”
+                        </blockquote>
+                      )}
+                      <p className="text-xs" style={{ color: 'var(--text-primary)' }}>
+                        {item.body}
+                      </p>
+                    </li>
+                  )
+                })}
+              </ul>
+            )}
+          </div>
 
           {/* Backlinks */}
           <div className="pt-3 border-t space-y-2" style={{ borderColor: 'var(--border)' }}>
