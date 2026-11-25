@@ -6,11 +6,19 @@ import {
   VersionConflictError,
   type NodeStore
 } from '@opendkg/db'
+import type { EventBus } from './ws.js'
 
 export interface ApiOptions {
   readonly version: string
   readonly store: NodeStore
   readonly isReady?: () => boolean | Promise<boolean>
+  readonly bus?: EventBus
+}
+
+async function publishLatest(bus: EventBus | undefined, store: NodeStore, workspaceId: string): Promise<void> {
+  if (!bus) return
+  const [event] = await store.events(workspaceId, 1)
+  if (event) bus.publish(event)
 }
 
 const MAX_BODY_BYTES = 1024 * 1024
@@ -148,6 +156,7 @@ export function createApiServer(options: ApiOptions): Server {
           meta: (body.meta as Record<string, unknown> | undefined) ?? {},
           causeNodeId: optionalString(body, 'causeNodeId') ?? null
         })
+        await publishLatest(options.bus, store, node.workspaceId)
         sendJson(response, 201, node, { etag: `"${node.version}"`, location: `/api/v1/nodes/${node.id}` })
         return
       }
@@ -174,6 +183,7 @@ export function createApiServer(options: ApiOptions): Server {
 
           if (request.method === 'DELETE') {
             const removed = await store.remove({ id, expectedVersion, authorPrincipalId: principalId })
+          await publishLatest(options.bus, store, removed.workspaceId)
             sendJson(response, 200, removed)
             return
           }
@@ -190,6 +200,7 @@ export function createApiServer(options: ApiOptions): Server {
               meta: body.meta as Record<string, unknown> | undefined
             }
           })
+          await publishLatest(options.bus, store, updated.workspaceId)
           sendJson(response, 200, updated, { etag: `"${updated.version}"` })
           return
         }
@@ -209,6 +220,8 @@ export function createApiServer(options: ApiOptions): Server {
             relation: requiredString(body, 'relation') as LinkRelation,
             createdBy: principalId
           })
+          const from = await store.get(id)
+          await publishLatest(options.bus, store, from?.workspaceId ?? '')
           sendJson(response, 201, link)
           return
         }
