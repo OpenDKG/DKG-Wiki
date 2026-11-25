@@ -11,6 +11,7 @@ import {
   createIdentityStore,
   createLedgerStore,
   createMemoryStore,
+  createNoteStore,
   createProposalStore,
   createTaskStore,
   createTeamStore,
@@ -623,6 +624,133 @@ function suite(name: string, make: () => Promise<Fixture>): void {
         groupBy: 'module'
       })
       expect(heat.length).toBeGreaterThan(0)
+    })
+
+    it('handles invitations list/revoke, structured module radar/subscriptions, and 4-tier NoteStore queries (#77, #42)', async () => {
+      const scope = fixture.scope()
+      const identity = createIdentityStore(fixture.handle)
+      const teams = createTeamStore(fixture.handle)
+      const noteStore = createNoteStore(fixture.handle)
+
+      const modDown = await identity.createModule({
+        projectId: scope.projectId,
+        slug: 'web',
+        name: 'Web'
+      })
+
+      // Invitations list & revoke
+      const pendingInv = await teams.createInvitation({
+        workspaceId: scope.workspaceId,
+        role: 'member',
+        tokenHash: 'hash-pending-inv',
+        label: 'pending-label',
+        createdBy: scope.principalId,
+        expiresAt: new Date(Date.now() + 60_000).toISOString()
+      })
+      const listedInvs = await teams.listInvitations(scope.workspaceId)
+      expect(listedInvs.some((i) => i.id === pendingInv.id && i.label === 'pending-label')).toBe(true)
+      expect(await teams.revokeInvitation(scope.workspaceId, pendingInv.id)).toBe(true)
+      expect(await teams.revokeInvitation(scope.workspaceId, pendingInv.id)).toBe(false)
+
+      // Structured radar & subscriptions
+      await teams.subscribeModule({
+        workspaceId: scope.workspaceId,
+        upstreamModuleId: scope.moduleId,
+        downstreamModuleId: modDown.id,
+        createdBy: scope.principalId
+      })
+      expect(await teams.listDownstreamModules(scope.moduleId)).toEqual([modDown.id])
+      await teams.upsertSummary({
+        moduleId: scope.moduleId,
+        workspaceId: scope.workspaceId,
+        summary: 'API ready',
+        completedInterfaces: ['/v1/notes'],
+        activeBlockers: ['pending review'],
+        specChanges: ['added sort tier'],
+        updatedBy: scope.principalId
+      })
+      const fetchedSummary = await teams.getSummary(scope.moduleId)
+      expect(fetchedSummary?.specChanges).toEqual(['added sort tier'])
+      expect(await teams.unsubscribeModule(scope.workspaceId, scope.moduleId, modDown.id)).toBe(true)
+
+      // 4-tier NoteStore queries
+      const ctxPage = await page({ key: 'ctx/spec', title: 'Context Spec' })
+      const n1 = await store.create({
+        type: 'note',
+        workspaceId: scope.workspaceId,
+        projectId: scope.projectId,
+        moduleId: scope.moduleId,
+        key: 'note/pinned-b',
+        title: 'Beta Note',
+        body: 'General design note about caching',
+        status: 'active',
+        createdBy: scope.principalId,
+        meta: { tags: ['design'] }
+      })
+      const n2 = await store.create({
+        type: 'note',
+        workspaceId: scope.workspaceId,
+        projectId: scope.projectId,
+        moduleId: scope.moduleId,
+        key: 'note/pinned-a',
+        title: 'Alpha Retrieval Note',
+        body: 'Graph centrality and hybrid retrieval specs',
+        status: 'active',
+        createdBy: scope.principalId,
+        meta: { tags: ['retrieval'] }
+      })
+      await store.link({
+        fromNodeId: n2.id,
+        toNodeId: ctxPage.id,
+        relation: 'cites',
+        createdBy: scope.principalId
+      })
+      await noteStore.upsertProfile({
+        nodeId: n1.id,
+        workspaceId: scope.workspaceId,
+        isPinned: true,
+        pinOrder: 'p0000000000000002',
+        colorToken: 'amber',
+        verificationStatus: 'indexed',
+        sourceType: 'manual'
+      })
+      await noteStore.upsertProfile({
+        nodeId: n2.id,
+        workspaceId: scope.workspaceId,
+        isPinned: true,
+        pinOrder: 'p0000000000000001',
+        colorToken: 'blue',
+        verificationStatus: 'dkg_verified',
+        sourceType: 'ai_pinned',
+        structuredMeta: { auto_tags: ['graph', 'vector'], tldr: 'Retrieval spec' }
+      })
+      await noteStore.touchCited(n1.id, '2026-11-26T00:00:00.000Z')
+
+      const tier1 = await noteStore.queryNotes({ workspaceId: scope.workspaceId, sort: 'pinned' })
+      expect(tier1.map((n) => n.id)).toEqual([n2.id, n1.id])
+
+      const tier2 = await noteStore.queryNotes({
+        workspaceId: scope.workspaceId,
+        sort: 'relevance',
+        q: 'retrieval',
+        contextNodeId: ctxPage.id
+      })
+      expect(tier2[0]!.id).toBe(n2.id)
+
+      const tier3Cited = await noteStore.queryNotes({ workspaceId: scope.workspaceId, sort: 'cited' })
+      expect(tier3Cited[0]!.id).toBe(n1.id)
+
+      const tier4ByColor = await noteStore.queryNotes({ workspaceId: scope.workspaceId, colorToken: 'blue' })
+      expect(tier4ByColor.map((n) => n.id)).toEqual([n2.id])
+
+      const tier4ByAutoTag = await noteStore.queryNotes({ workspaceId: scope.workspaceId, tag: 'vector' })
+      expect(tier4ByAutoTag.map((n) => n.id)).toEqual([n2.id])
+
+      const tier4ByVerif = await noteStore.queryNotes({
+        workspaceId: scope.workspaceId,
+        verificationStatus: 'dkg_verified'
+      })
+      expect(tier4ByVerif.map((n) => n.id)).toEqual([n2.id])
     })
   })
 }

@@ -7,6 +7,7 @@ import {
   createIdentityStore,
   createLedgerStore,
   createNodeStore,
+  createNoteStore,
   createProposalStore,
   createTaskStore,
   createTeamStore,
@@ -15,6 +16,7 @@ import {
   type DbHandle,
   type IdentityStore,
   type NodeStore,
+  type NoteStore,
   type TeamStore,
   type TaskStore,
   type GithubStore,
@@ -35,6 +37,7 @@ interface Ctx {
   tasks: TaskStore
   github: GithubStore
   ledger: LedgerStore
+  notes: NoteStore
   tokens: Record<'admin' | 'member' | 'viewer' | 'agent' | 'stranger' | 'invitee', string>
   ids: {
     workspaceId: string
@@ -57,6 +60,7 @@ async function startApi(): Promise<Ctx> {
   const tasks = createTaskStore(handle)
   const github = createGithubStore(handle)
   const ledger = createLedgerStore(handle)
+  const notes = createNoteStore(handle)
 
   const workspace = await identity.createWorkspace({ slug: 'team', name: 'Team' })
   const project = await identity.createProject({ workspaceId: workspace.id, slug: 'core', name: 'Core' })
@@ -91,7 +95,7 @@ async function startApi(): Promise<Ctx> {
     expiresAt: new Date(Date.now() - 60_000).toISOString()
   })
 
-  const server: Server = createApiServer({ version: '0.0.0', store, identity, teams, proposals, tasks, github, githubSecret: 'test-secret', ledger })
+  const server: Server = createApiServer({ version: '0.0.0', store, identity, teams, proposals, tasks, github, githubSecret: 'test-secret', ledger, notes })
   await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve))
   const { port } = server.address() as AddressInfo
 
@@ -105,6 +109,7 @@ async function startApi(): Promise<Ctx> {
     tasks,
     github,
     ledger,
+    notes,
     tokens,
     ids: {
       workspaceId: workspace.id,
@@ -1788,5 +1793,227 @@ describe('persistence, atomicity, and module-scoped listing (#75)', () => {
     expect(radarRes.status).toBe(200)
     const radarBody = (await radarRes.json()) as { items: { module: { id: string } }[] }
     expect(radarBody.items.map((entry) => entry.module.id)).toEqual([ctx.ids.moduleId])
+  })
+})
+
+describe('radar subscriptions, invitations list/revoke, smart notes, enrichment, rename & [[mentions]] (#77, #42)', () => {
+  it('lists and revokes invitations, lets module maintainers update structured radar and auto-reminds downstream modules', async () => {
+    const modDown = await ctx.identity.createModule({ projectId: ctx.ids.projectId, slug: 'ui', name: 'UI' })
+    const modMaintainer = await ctx.identity.createPrincipal({ kind: 'human', displayName: 'UpLead' })
+    const downLead = await ctx.identity.createPrincipal({ kind: 'human', displayName: 'DownLead' })
+    await ctx.identity.createMembership({
+      workspaceId: ctx.ids.workspaceId,
+      principalId: modMaintainer.id,
+      role: 'maintainer',
+      moduleId: ctx.ids.moduleId
+    })
+    await ctx.identity.createMembership({
+      workspaceId: ctx.ids.workspaceId,
+      principalId: downLead.id,
+      role: 'member',
+      moduleId: modDown.id
+    })
+    const upToken = generateToken()
+    const downToken = generateToken()
+    await ctx.identity.createToken({ principalId: modMaintainer.id, tokenHash: hashToken(upToken) })
+    await ctx.identity.createToken({ principalId: downLead.id, tokenHash: hashToken(downToken) })
+
+    // Create & list & revoke invitation
+    const createdInv = (await (
+      await fetch(`${ctx.base}/api/v1/workspaces/${ctx.ids.workspaceId}/invitations`, {
+        method: 'POST',
+        headers: auth(ctx.tokens.admin),
+        body: JSON.stringify({ role: 'member', label: 'contractor' })
+      })
+    ).json()) as { id: string; token: string }
+
+    const listInvs = (await (
+      await fetch(`${ctx.base}/api/v1/workspaces/${ctx.ids.workspaceId}/invitations`, {
+        headers: auth(ctx.tokens.admin)
+      })
+    ).json()) as { items: { id: string; label: string; tokenHash?: string }[] }
+    expect(listInvs.items.some((i) => i.id === createdInv.id && i.label === 'contractor' && !i.tokenHash)).toBe(true)
+
+    const revokeRes = await fetch(
+      `${ctx.base}/api/v1/workspaces/${ctx.ids.workspaceId}/invitations/${createdInv.id}`,
+      { method: 'DELETE', headers: auth(ctx.tokens.admin) }
+    )
+    expect(revokeRes.status).toBe(200)
+
+    const acceptRevoked = await fetch(`${ctx.base}/api/v1/invitations/accept`, {
+      method: 'POST',
+      headers: auth(ctx.tokens.invitee),
+      body: JSON.stringify({ token: createdInv.token })
+    })
+    expect(acceptRevoked.status).toBe(404)
+
+    // Subscribe downstream module & update upstream radar summary as module maintainer
+    const subRes = await fetch(`${ctx.base}/api/v1/modules/${ctx.ids.moduleId}/subscriptions`, {
+      method: 'POST',
+      headers: auth(upToken),
+      body: JSON.stringify({ downstreamModuleId: modDown.id })
+    })
+    expect(subRes.status).toBe(201)
+
+    const radarPut = await fetch(`${ctx.base}/api/v1/modules/${ctx.ids.moduleId}/summary`, {
+      method: 'PUT',
+      headers: auth(upToken),
+      body: JSON.stringify({
+        summary: 'Schema updated',
+        completedInterfaces: ['GET /v1/notes'],
+        activeBlockers: ['pending PG check'],
+        specChanges: ['added verification_status field']
+      })
+    })
+    expect(radarPut.status).toBe(200)
+    expect((await radarPut.json()) as { notificationsSent: number }).toMatchObject({ notificationsSent: 1 })
+
+    const downInbox = (await (
+      await fetch(`${ctx.base}/api/v1/inbox?workspaceId=${ctx.ids.workspaceId}`, {
+        headers: auth(downToken)
+      })
+    ).json()) as { items: NodeEnvelope[] }
+    expect(downInbox.items).toHaveLength(1)
+    expect(downInbox.items[0]!.meta.kind).toBe('radar_reminder')
+    expect(downInbox.items[0]!.meta.specChanges).toEqual(['added verification_status field'])
+  })
+
+  it('rejects non-finite pin orders, supports fractional pin ordering, and runs non-destructive NoteEnrichmentWorker', async () => {
+    const first = (await (
+      await fetch(`${ctx.base}/api/v1/nodes`, {
+        method: 'POST',
+        headers: auth(ctx.tokens.member),
+        body: nodeBody({
+          type: 'note',
+          key: 'note/enrich-1',
+          title: 'Protocol Notes',
+          body: 'We must keep provenance local until confirmed. #security\n\n- [ ] Verify hash @alice'
+        })
+      })
+    ).json()) as NodeEnvelope
+    const second = (await (
+      await fetch(`${ctx.base}/api/v1/nodes`, {
+        method: 'POST',
+        headers: auth(ctx.tokens.member),
+        body: nodeBody({ type: 'note', key: 'note/enrich-2', title: 'Security Checklist', body: 'Provenance hash audit' })
+      })
+    ).json()) as NodeEnvelope
+
+    const badPin = await fetch(`${ctx.base}/api/v1/notes/${first.id}/pin`, {
+      method: 'POST',
+      headers: auth(ctx.tokens.member),
+      body: JSON.stringify({ pinned: true, order: 'not-a-number' })
+    })
+    expect(badPin.status).toBe(400)
+
+    const pinSecond = (await (
+      await fetch(`${ctx.base}/api/v1/notes/${second.id}/pin`, {
+        method: 'POST',
+        headers: auth(ctx.tokens.member),
+        body: JSON.stringify({ pinned: true, order: 2, colorToken: 'blue' })
+      })
+    ).json()) as NodeEnvelope & { pinKey: string }
+    await fetch(`${ctx.base}/api/v1/notes/${first.id}/pin`, {
+      method: 'POST',
+      headers: auth(ctx.tokens.member),
+      body: JSON.stringify({ pinned: true, beforeOrder: pinSecond.pinKey, colorToken: 'amber' })
+    })
+
+    const enrichRes = await fetch(`${ctx.base}/api/v1/notes/${first.id}/enrich`, {
+      method: 'POST',
+      headers: auth(ctx.tokens.member),
+      body: '{}'
+    })
+    expect(enrichRes.status).toBe(200)
+
+    const unchanged = (await (
+      await fetch(`${ctx.base}/api/v1/nodes/${first.id}`, { headers: auth(ctx.tokens.member) })
+    ).json()) as NodeEnvelope
+    expect(unchanged.body).toBe(first.body)
+
+    const listed = (await (
+      await fetch(`${ctx.base}/api/v1/notes?workspaceId=${ctx.ids.workspaceId}&sort=pinned&colorToken=amber`, {
+        headers: auth(ctx.tokens.member)
+      })
+    ).json()) as {
+      items: (NodeEnvelope & {
+        colorToken: string
+        verificationStatus: string
+        structuredMeta: { tldr?: string; auto_tags?: string[]; action_items?: { assignee: string | null }[]; related_note_ids?: string[] }
+      })[]
+    }
+    expect(listed.items.map((n) => n.id)).toEqual([first.id])
+    expect(listed.items[0]!.verificationStatus).toBe('indexed')
+    expect(listed.items[0]!.structuredMeta.tldr).toContain('provenance')
+    expect(listed.items[0]!.structuredMeta.auto_tags).toContain('security')
+    expect(listed.items[0]!.structuredMeta.action_items?.[0]?.assignee).toBe('alice')
+    expect(listed.items[0]!.structuredMeta.related_note_ids).toContain(second.id)
+  })
+
+  it('supports safe page key/moduleId rename and automatically reconciles [[entity]] backlinks', async () => {
+    const modB = await ctx.identity.createModule({ projectId: ctx.ids.projectId, slug: 'docs', name: 'Docs' })
+    const target = (await (
+      await fetch(`${ctx.base}/api/v1/nodes`, {
+        method: 'POST',
+        headers: auth(ctx.tokens.member),
+        body: nodeBody({ key: 'spec/auth', title: 'Auth Spec', body: 'Core auth rules' })
+      })
+    ).json()) as NodeEnvelope
+    const secondTarget = (await (
+      await fetch(`${ctx.base}/api/v1/nodes`, {
+        method: 'POST',
+        headers: auth(ctx.tokens.member),
+        body: nodeBody({ key: 'spec/ledger', title: 'Ledger Spec', body: 'Hash chain rules' })
+      })
+    ).json()) as NodeEnvelope
+
+    const page = (await (
+      await fetch(`${ctx.base}/api/v1/nodes`, {
+        method: 'POST',
+        headers: auth(ctx.tokens.member),
+        body: nodeBody({
+          key: 'guides/old-name',
+          title: 'Integration Guide',
+          body: 'See [[spec/auth]] and ignore `[[spec/ledger]]` in code.'
+        })
+      })
+    ).json()) as NodeEnvelope
+
+    const backlinks1 = (await (
+      await fetch(`${ctx.base}/api/v1/nodes/${target.id}/backlinks`, { headers: auth(ctx.tokens.viewer) })
+    ).json()) as { items: { relation: string; node: NodeEnvelope }[] }
+    expect(backlinks1.items.map((b) => `${b.relation}:${b.node.id}`)).toEqual([`mentions:${page.id}`])
+
+    const duplicateKey = await fetch(`${ctx.base}/api/v1/nodes/${page.id}`, {
+      method: 'PATCH',
+      headers: { ...auth(ctx.tokens.member), 'if-match': '"1"' },
+      body: JSON.stringify({ key: 'spec/auth' })
+    })
+    expect(duplicateKey.status).toBe(409)
+
+    // Rename key, move module, and replace [[spec/auth]] with [[Ledger Spec]]
+    const renamed = await fetch(`${ctx.base}/api/v1/nodes/${page.id}`, {
+      method: 'PATCH',
+      headers: { ...auth(ctx.tokens.member), 'if-match': '"1"' },
+      body: JSON.stringify({
+        key: 'guides/new-name',
+        moduleId: modB.id,
+        body: 'Now links [[Ledger Spec|the ledger]].'
+      })
+    })
+    expect(renamed.status).toBe(200)
+    const renamedNode = (await renamed.json()) as NodeEnvelope
+    expect(renamedNode.key).toBe('guides/new-name')
+    expect(renamedNode.moduleId).toBe(modB.id)
+
+    const oldTargetBacklinks = (await (
+      await fetch(`${ctx.base}/api/v1/nodes/${target.id}/backlinks`, { headers: auth(ctx.tokens.viewer) })
+    ).json()) as { items: unknown[] }
+    expect(oldTargetBacklinks.items).toHaveLength(0)
+
+    const newTargetBacklinks = (await (
+      await fetch(`${ctx.base}/api/v1/nodes/${secondTarget.id}/backlinks`, { headers: auth(ctx.tokens.viewer) })
+    ).json()) as { items: { relation: string; node: NodeEnvelope }[] }
+    expect(newTargetBacklinks.items.map((b) => `${b.relation}:${b.node.id}`)).toEqual([`mentions:${page.id}`])
   })
 })

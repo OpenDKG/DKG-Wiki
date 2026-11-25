@@ -3,6 +3,7 @@ import {
   createIdentityStore,
   createLedgerStore,
   createNodeStore,
+  createNoteStore,
   createProposalStore,
   createTaskStore,
   createTeamStore,
@@ -31,6 +32,7 @@ const proposals = createProposalStore(handle)
 const tasks = createTaskStore(handle)
 const github = createGithubStore(handle)
 const ledger = createLedgerStore(handle)
+const notes = createNoteStore(handle)
 
 const bus = createEventBus()
 
@@ -43,6 +45,7 @@ const server = createApiServer({
   tasks,
   github,
   ledger,
+  notes,
   githubSecret: process.env.GITHUB_WEBHOOK_SECRET,
   corsOrigin: process.env.CORS_ORIGIN,
   isReady: async () => true,

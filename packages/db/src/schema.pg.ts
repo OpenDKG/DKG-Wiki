@@ -350,11 +350,64 @@ export const moduleSummaries = pgTable('module_summaries', {
     .notNull()
     .references(() => workspaces.id),
   summary: text('summary').notNull(),
+  completedInterfacesJson: jsonb('completed_interfaces_json').$type<string[]>().notNull().default([]),
+  activeBlockersJson: jsonb('active_blockers_json').$type<string[]>().notNull().default([]),
+  specChangesJson: jsonb('spec_changes_json').$type<string[]>().notNull().default([]),
   updatedBy: text('updated_by')
     .notNull()
     .references(() => principals.id),
   updatedAt: at('updated_at').notNull()
 })
+
+export const moduleSubscriptions = pgTable(
+  'module_subscriptions',
+  {
+    id: text('id').primaryKey(),
+    workspaceId: text('workspace_id')
+      .notNull()
+      .references(() => workspaces.id),
+    upstreamModuleId: text('upstream_module_id')
+      .notNull()
+      .references(() => modules.id),
+    downstreamModuleId: text('downstream_module_id')
+      .notNull()
+      .references(() => modules.id),
+    createdBy: text('created_by')
+      .notNull()
+      .references(() => principals.id),
+    createdAt: at('created_at').notNull()
+  },
+  (table) => [
+    uniqueIndex('module_subscriptions_upstream_module_id_downstream_module_id_unique').on(
+      table.upstreamModuleId,
+      table.downstreamModuleId
+    ),
+    index('module_subscriptions_ws').on(table.workspaceId, table.upstreamModuleId)
+  ]
+)
+
+export const noteProfiles = pgTable(
+  'note_profiles',
+  {
+    nodeId: text('node_id')
+      .primaryKey()
+      .references(() => nodes.id, { onDelete: 'cascade' }),
+    workspaceId: text('workspace_id')
+      .notNull()
+      .references(() => workspaces.id),
+    isPinned: boolean('is_pinned').notNull().default(false),
+    pinOrder: text('pin_order'),
+    colorToken: text('color_token'),
+    verificationStatus: text('verification_status', { enum: ['local_draft', 'indexed', 'dkg_verified'] })
+      .notNull()
+      .default('local_draft'),
+    sourceType: text('source_type').notNull().default('manual'),
+    lastCitedAt: at('last_cited_at'),
+    structuredMetaJson: jsonb('structured_meta_json').$type<Record<string, unknown>>().notNull().default({}),
+    updatedAt: at('updated_at').notNull()
+  },
+  (table) => [index('note_profiles_sort').on(table.workspaceId, table.isPinned, table.pinOrder)]
+)
 
 /** Agent proposals (0006). */
 

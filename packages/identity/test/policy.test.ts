@@ -69,7 +69,14 @@ const resource = (moduleId?: string) => ({ workspaceId, moduleId })
 
 describe('authorize', () => {
   it('grants by role and denies by default', async () => {
+    const maintainer = await store.createPrincipal({ kind: 'human', displayName: 'Maintainer' })
+    await store.createMembership({ workspaceId, principalId: maintainer.id, role: 'maintainer', moduleId: moduleA })
+
     expect(await authorize(store, admin.id, 'admin', resource())).toBe(true)
+    expect(await authorize(store, admin.id, 'maintain', resource(moduleA))).toBe(true)
+    expect(await authorize(store, maintainer.id, 'maintain', resource(moduleA))).toBe(true)
+    expect(await authorize(store, maintainer.id, 'admin', resource(moduleA))).toBe(false)
+    expect(await authorize(store, member.id, 'maintain', resource(moduleA))).toBe(false)
     expect(await authorize(store, member.id, 'write', resource())).toBe(true)
     expect(await authorize(store, member.id, 'admin', resource())).toBe(false)
     expect(await authorize(store, viewer.id, 'read', resource())).toBe(true)

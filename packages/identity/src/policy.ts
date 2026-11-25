@@ -5,10 +5,10 @@ export type Role = (typeof ROLES)[number]
 
 const RANK: Record<Role, number> = { viewer: 1, member: 2, maintainer: 3, admin: 4 }
 
-export const ACTIONS = ['read', 'write', 'admin'] as const
+export const ACTIONS = ['read', 'write', 'maintain', 'admin'] as const
 export type Action = (typeof ACTIONS)[number]
 
-const REQUIRED: Record<Action, number> = { read: 1, write: 2, admin: 4 }
+const REQUIRED: Record<Action, number> = { read: 1, write: 2, maintain: 3, admin: 4 }
 
 export interface Resource {
   workspaceId: string

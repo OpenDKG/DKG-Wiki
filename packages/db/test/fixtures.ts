@@ -24,6 +24,8 @@ export interface Fixture {
 }
 
 const TABLES = [
+  'note_profiles',
+  'module_subscriptions',
   'github_deliveries',
   'github_objects',
   'github_repositories',

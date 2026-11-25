@@ -190,15 +190,38 @@ export function ModuleHomeView(props: ModuleHomeViewProps) {
             {activeRadar.map((entry) => (
               <div
                 key={entry.module.id}
-                className="flex items-center justify-between gap-3 rounded-[6px] border px-3 py-2 text-xs"
+                className="rounded-[6px] border px-3 py-2 text-xs space-y-1"
                 style={{ backgroundColor: 'var(--surface-2)', borderColor: 'var(--border)' }}
               >
-                <span>
-                  <strong>{entry.module.name}:</strong> {entry.summary!.summary}
-                </span>
-                <span style={{ color: 'var(--text-disabled)' }}>
-                  {new Date(entry.summary!.updatedAt).toLocaleDateString()}
-                </span>
+                <div className="flex items-center justify-between gap-3">
+                  <span>
+                    <strong>{entry.module.name}:</strong> {entry.summary!.summary}
+                  </span>
+                  <span style={{ color: 'var(--text-disabled)' }}>
+                    {new Date(entry.summary!.updatedAt).toLocaleDateString()}
+                  </span>
+                </div>
+                {(entry.summary!.completedInterfaces?.length ||
+                  entry.summary!.activeBlockers?.length ||
+                  entry.summary!.specChanges?.length) ? (
+                  <div className="flex flex-wrap gap-2 text-[11px]" style={{ color: 'var(--text-secondary)' }}>
+                    {entry.summary!.completedInterfaces?.map((item) => (
+                      <span key={`if-${item}`} className="px-1.5 py-0.5 rounded border" style={{ borderColor: 'var(--success)', color: 'var(--success)' }}>
+                        Ready: {item}
+                      </span>
+                    ))}
+                    {entry.summary!.activeBlockers?.map((item) => (
+                      <span key={`blk-${item}`} className="px-1.5 py-0.5 rounded border" style={{ borderColor: 'var(--danger)', color: 'var(--danger)' }}>
+                        Blocker: {item}
+                      </span>
+                    ))}
+                    {entry.summary!.specChanges?.map((item) => (
+                      <span key={`spc-${item}`} className="px-1.5 py-0.5 rounded border" style={{ borderColor: 'var(--warning)', color: 'var(--warning)' }}>
+                        Spec update: {item}
+                      </span>
+                    ))}
+                  </div>
+                ) : null}
               </div>
             ))}
           </div>

@@ -324,11 +324,64 @@ export const moduleSummaries = sqliteTable('module_summaries', {
     .notNull()
     .references(() => workspaces.id),
   summary: text('summary').notNull(),
+  completedInterfacesJson: text('completed_interfaces_json').notNull().default('[]'),
+  activeBlockersJson: text('active_blockers_json').notNull().default('[]'),
+  specChangesJson: text('spec_changes_json').notNull().default('[]'),
   updatedBy: text('updated_by')
     .notNull()
     .references(() => principals.id),
   updatedAt: text('updated_at').notNull()
 })
+
+export const moduleSubscriptions = sqliteTable(
+  'module_subscriptions',
+  {
+    id: text('id').primaryKey(),
+    workspaceId: text('workspace_id')
+      .notNull()
+      .references(() => workspaces.id),
+    upstreamModuleId: text('upstream_module_id')
+      .notNull()
+      .references(() => modules.id),
+    downstreamModuleId: text('downstream_module_id')
+      .notNull()
+      .references(() => modules.id),
+    createdBy: text('created_by')
+      .notNull()
+      .references(() => principals.id),
+    createdAt: text('created_at').notNull()
+  },
+  (table) => [
+    uniqueIndex('module_subscriptions_upstream_module_id_downstream_module_id_unique').on(
+      table.upstreamModuleId,
+      table.downstreamModuleId
+    ),
+    index('module_subscriptions_ws').on(table.workspaceId, table.upstreamModuleId)
+  ]
+)
+
+export const noteProfiles = sqliteTable(
+  'note_profiles',
+  {
+    nodeId: text('node_id')
+      .primaryKey()
+      .references(() => nodes.id, { onDelete: 'cascade' }),
+    workspaceId: text('workspace_id')
+      .notNull()
+      .references(() => workspaces.id),
+    isPinned: integer('is_pinned').notNull().default(0),
+    pinOrder: text('pin_order'),
+    colorToken: text('color_token'),
+    verificationStatus: text('verification_status', { enum: ['local_draft', 'indexed', 'dkg_verified'] })
+      .notNull()
+      .default('local_draft'),
+    sourceType: text('source_type').notNull().default('manual'),
+    lastCitedAt: text('last_cited_at'),
+    structuredMetaJson: text('structured_meta_json').notNull().default('{}'),
+    updatedAt: text('updated_at').notNull()
+  },
+  (table) => [index('note_profiles_sort').on(table.workspaceId, table.isPinned, table.pinOrder)]
+)
 
 /** Agent proposals (0006). */
 

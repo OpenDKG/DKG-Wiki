@@ -1,6 +1,6 @@
 import { useEffect, useState, type FormEvent } from 'react'
 import { formatErrorSentence, type ApiClient } from '../api/client'
-import type { AgentRow, MemberRow, ModuleRow, ProjectRow, Role } from '../api/types'
+import type { AgentRow, MemberRow, ModuleRow, ModuleSubscriptionRow, ProjectRow, PublicInvitationRow, Role } from '../api/types'
 
 interface SettingsViewProps {
   api: ApiClient
@@ -14,6 +14,8 @@ interface SettingsViewProps {
 
 export function SettingsView(props: SettingsViewProps) {
   const [agents, setAgents] = useState<AgentRow[]>([])
+  const [invitations, setInvitations] = useState<PublicInvitationRow[]>([])
+  const [subscriptions, setSubscriptions] = useState<ModuleSubscriptionRow[]>([])
   const [inviteRole, setInviteRole] = useState<Role>('member')
   const [inviteLabel, setInviteLabel] = useState('')
   const [issuedInviteToken, setIssuedInviteToken] = useState<string | null>(null)
@@ -27,21 +29,32 @@ export function SettingsView(props: SettingsViewProps) {
   const [repoName, setRepoName] = useState('')
   const [moduleIdForSummary, setModuleIdForSummary] = useState('')
   const [summaryText, setSummaryText] = useState('')
+  const [completedIfInput, setCompletedIfInput] = useState('')
+  const [blockersInput, setBlockersInput] = useState('')
+  const [specChangesInput, setSpecChangesInput] = useState('')
+  const [subUpstream, setSubUpstream] = useState('')
+  const [subDownstream, setSubDownstream] = useState('')
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState<string | null>(null)
   const [notice, setNotice] = useState<string | null>(null)
 
-  const loadAgents = async () => {
+  const loadSettingsLists = async () => {
     try {
-      const res = await props.api.listAgents(props.workspaceId)
-      setAgents(res.items)
+      const [agentsRes, invRes, subRes] = await Promise.all([
+        props.api.listAgents(props.workspaceId),
+        props.api.listInvitations(props.workspaceId).catch(() => ({ items: [] as PublicInvitationRow[] })),
+        props.api.listSubscriptions(props.workspaceId).catch(() => ({ items: [] as ModuleSubscriptionRow[] }))
+      ])
+      setAgents(agentsRes.items)
+      setInvitations(invRes.items)
+      setSubscriptions(subRes.items)
     } catch {
       // handled on action
     }
   }
 
   useEffect(() => {
-    void loadAgents()
+    void loadSettingsLists()
   }, [props.workspaceId])
 
   const createInvite = async (event: FormEvent) => {
@@ -57,6 +70,21 @@ export function SettingsView(props: SettingsViewProps) {
       setIssuedInviteToken(res.token)
       setInviteLabel('')
       setNotice('Invitation created. Copy the one-time token now.')
+      await loadSettingsLists()
+    } catch (err) {
+      setError(formatErrorSentence(err))
+    } finally {
+      setBusy(false)
+    }
+  }
+
+  const revokeInvite = async (invitationId: string) => {
+    setBusy(true)
+    setError(null)
+    try {
+      await props.api.revokeInvitation(props.workspaceId, invitationId)
+      setNotice('Invitation revoked.')
+      await loadSettingsLists()
     } catch (err) {
       setError(formatErrorSentence(err))
     } finally {
@@ -93,7 +121,7 @@ export function SettingsView(props: SettingsViewProps) {
       })
       setAgentName('')
       setNotice('Agent registered.')
-      await loadAgents()
+      await loadSettingsLists()
     } catch (err) {
       setError(formatErrorSentence(err))
     } finally {
@@ -121,7 +149,7 @@ export function SettingsView(props: SettingsViewProps) {
     try {
       await props.api.revokeAgent(agentId)
       setNotice('Agent revoked.')
-      await loadAgents()
+      await loadSettingsLists()
     } catch (err) {
       setError(formatErrorSentence(err))
     } finally {
@@ -190,15 +218,50 @@ export function SettingsView(props: SettingsViewProps) {
     }
   }
 
+  const splitList = (raw: string) =>
+    raw
+      .split(',')
+      .map((s) => s.trim())
+      .filter(Boolean)
+
   const saveSummary = async (event: FormEvent) => {
     event.preventDefault()
     if (!moduleIdForSummary || !summaryText.trim()) return
     setBusy(true)
     setError(null)
     try {
-      await props.api.updateModuleSummary(moduleIdForSummary, summaryText.trim())
+      const saved = await props.api.updateModuleSummary(moduleIdForSummary, {
+        summary: summaryText.trim(),
+        completedInterfaces: splitList(completedIfInput),
+        activeBlockers: splitList(blockersInput),
+        specChanges: splitList(specChangesInput)
+      })
       setSummaryText('')
-      setNotice('Module status summary updated.')
+      setCompletedIfInput('')
+      setBlockersInput('')
+      setSpecChangesInput('')
+      setNotice(
+        saved.notificationsSent
+          ? `Module radar updated (${saved.notificationsSent} downstream reminders sent).`
+          : 'Module status summary updated.'
+      )
+      await props.onUpdated()
+    } catch (err) {
+      setError(formatErrorSentence(err))
+    } finally {
+      setBusy(false)
+    }
+  }
+
+  const addSubscription = async (event: FormEvent) => {
+    event.preventDefault()
+    if (!subUpstream || !subDownstream || subUpstream === subDownstream) return
+    setBusy(true)
+    setError(null)
+    try {
+      await props.api.subscribeModule(subUpstream, subDownstream)
+      setNotice('Module dependency subscribed.')
+      await loadSettingsLists()
       await props.onUpdated()
     } catch (err) {
       setError(formatErrorSentence(err))
@@ -382,6 +445,37 @@ export function SettingsView(props: SettingsViewProps) {
             </div>
           </form>
         </div>
+
+        {invitations.length > 0 && (
+          <div className="pt-2 border-t space-y-1.5" style={{ borderColor: 'var(--border)' }}>
+            <div className="text-xs font-medium">Invitations ({invitations.length})</div>
+            <ul className="divide-y text-xs" style={{ borderColor: 'var(--border)' }}>
+              {invitations.map((inv) => {
+                const pending = !inv.acceptedAt && !inv.revokedAt
+                return (
+                  <li key={inv.id} className="py-1.5 flex items-center justify-between gap-2">
+                    <span>
+                      <strong>{inv.role}</strong>
+                      {inv.label ? ` · ${inv.label}` : ''} ·{' '}
+                      {inv.revokedAt ? 'revoked' : inv.acceptedAt ? 'accepted' : 'pending'}
+                    </span>
+                    {pending && (
+                      <button
+                        type="button"
+                        disabled={busy}
+                        onClick={() => void revokeInvite(inv.id)}
+                        className="px-2 py-0.5 rounded border text-xs cursor-pointer"
+                        style={{ borderColor: 'var(--border)', color: 'var(--danger)' }}
+                      >
+                        Revoke
+                      </button>
+                    )}
+                  </li>
+                )
+              })}
+            </ul>
+          </div>
+        )}
       </div>
 
       {/* Agents */}
@@ -476,7 +570,7 @@ export function SettingsView(props: SettingsViewProps) {
           className="rounded-[10px] border p-4 space-y-2"
           style={{ backgroundColor: 'var(--surface-1)', borderColor: 'var(--border)' }}
         >
-          <h2 className="text-sm font-semibold">Module status summary</h2>
+          <h2 className="text-sm font-semibold">Module Radar & Subscriptions</h2>
           <select
             value={moduleIdForSummary}
             onChange={(e) => setModuleIdForSummary(e.target.value)}
@@ -490,12 +584,36 @@ export function SettingsView(props: SettingsViewProps) {
               </option>
             ))}
           </select>
+          <input
+            type="text"
+            value={summaryText}
+            onChange={(e) => setSummaryText(e.target.value)}
+            placeholder="Overall module status…"
+            className="w-full rounded-[6px] border px-2.5 py-1.5 text-xs"
+            style={{ backgroundColor: 'var(--surface-2)', borderColor: 'var(--border)', color: 'var(--text-primary)' }}
+          />
+          <input
+            type="text"
+            value={completedIfInput}
+            onChange={(e) => setCompletedIfInput(e.target.value)}
+            placeholder="Completed interfaces (comma-separated)…"
+            className="w-full rounded-[6px] border px-2.5 py-1.5 text-xs"
+            style={{ backgroundColor: 'var(--surface-2)', borderColor: 'var(--border)', color: 'var(--text-primary)' }}
+          />
+          <input
+            type="text"
+            value={blockersInput}
+            onChange={(e) => setBlockersInput(e.target.value)}
+            placeholder="Active blockers (comma-separated)…"
+            className="w-full rounded-[6px] border px-2.5 py-1.5 text-xs"
+            style={{ backgroundColor: 'var(--surface-2)', borderColor: 'var(--border)', color: 'var(--text-primary)' }}
+          />
           <div className="flex gap-2">
             <input
               type="text"
-              value={summaryText}
-              onChange={(e) => setSummaryText(e.target.value)}
-              placeholder="Interface or blocker update…"
+              value={specChangesInput}
+              onChange={(e) => setSpecChangesInput(e.target.value)}
+              placeholder="Spec changes (notifies downstream modules)…"
               className="flex-1 rounded-[6px] border px-2.5 py-1.5 text-xs"
               style={{ backgroundColor: 'var(--surface-2)', borderColor: 'var(--border)', color: 'var(--text-primary)' }}
             />
@@ -508,6 +626,46 @@ export function SettingsView(props: SettingsViewProps) {
               Update
             </button>
           </div>
+          {props.modules.length >= 2 && (
+            <div className="pt-2 border-t space-y-2" style={{ borderColor: 'var(--border)' }}>
+              <div className="text-xs font-medium">Subscribe downstream module ({subscriptions.length})</div>
+              <div className="flex gap-2">
+                <select
+                  aria-label="Upstream module"
+                  value={subUpstream}
+                  onChange={(e) => setSubUpstream(e.target.value)}
+                  className="flex-1 rounded-[6px] border px-2 py-1 text-xs"
+                  style={{ backgroundColor: 'var(--surface-2)', borderColor: 'var(--border)', color: 'var(--text-primary)' }}
+                >
+                  <option value="">Upstream…</option>
+                  {props.modules.map((mod) => (
+                    <option key={mod.id} value={mod.id}>{mod.name}</option>
+                  ))}
+                </select>
+                <select
+                  aria-label="Downstream module"
+                  value={subDownstream}
+                  onChange={(e) => setSubDownstream(e.target.value)}
+                  className="flex-1 rounded-[6px] border px-2 py-1 text-xs"
+                  style={{ backgroundColor: 'var(--surface-2)', borderColor: 'var(--border)', color: 'var(--text-primary)' }}
+                >
+                  <option value="">Downstream…</option>
+                  {props.modules.map((mod) => (
+                    <option key={mod.id} value={mod.id}>{mod.name}</option>
+                  ))}
+                </select>
+                <button
+                  type="button"
+                  disabled={busy || !subUpstream || !subDownstream || subUpstream === subDownstream}
+                  onClick={(e) => void addSubscription(e)}
+                  className="px-2.5 py-1 rounded-[6px] border text-xs cursor-pointer disabled:opacity-50"
+                  style={{ borderColor: 'var(--border)' }}
+                >
+                  Subscribe
+                </button>
+              </div>
+            </div>
+          )}
         </form>
       </div>
     </section>
