@@ -4,13 +4,15 @@ import type { Server } from 'node:http'
 import {
   createIdentityStore,
   createNodeStore,
+  createProposalStore,
   createTeamStore,
   migrate,
   openSqliteDatabase,
   type DbHandle,
   type IdentityStore,
   type NodeStore,
-  type TeamStore
+  type TeamStore,
+  type ProposalStore
 } from '@opendkg/db'
 import { generateToken, hashToken } from '@opendkg/identity'
 import type { NodeEnvelope } from '@opendkg/shared'
@@ -22,6 +24,7 @@ interface Ctx {
   store: NodeStore
   identity: IdentityStore
   teams: TeamStore
+  proposals: ProposalStore
   tokens: Record<'admin' | 'member' | 'viewer' | 'agent' | 'stranger' | 'invitee', string>
   ids: {
     workspaceId: string
@@ -40,6 +43,7 @@ async function startApi(): Promise<Ctx> {
   const store = createNodeStore(handle)
   const identity = createIdentityStore(handle)
   const teams = createTeamStore(handle)
+  const proposals = createProposalStore(handle)
 
   const workspace = await identity.createWorkspace({ slug: 'team', name: 'Team' })
   const project = await identity.createProject({ workspaceId: workspace.id, slug: 'core', name: 'Core' })
@@ -74,7 +78,7 @@ async function startApi(): Promise<Ctx> {
     expiresAt: new Date(Date.now() - 60_000).toISOString()
   })
 
-  const server: Server = createApiServer({ version: '0.0.0', store, identity, teams })
+  const server: Server = createApiServer({ version: '0.0.0', store, identity, teams, proposals })
   await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve))
   const { port } = server.address() as AddressInfo
 
@@ -84,6 +88,7 @@ async function startApi(): Promise<Ctx> {
     store,
     identity,
     teams,
+    proposals,
     tokens,
     ids: {
       workspaceId: workspace.id,
@@ -378,5 +383,164 @@ describe('teams, invitations and radar', () => {
     const body = (await radar.json()) as { items: { module: { id: string }; summary: { summary: string } | null }[] }
     const entry = body.items.find((item) => item.module.id === ctx.ids.moduleId)
     expect(entry?.summary?.summary).toBe('auth contract frozen')
+  })
+})
+
+describe('knowledge base', () => {
+  async function createNode(token: string, overrides: Record<string, unknown> = {}) {
+    const response = await fetch(`${ctx.base}/api/v1/nodes`, {
+      method: 'POST',
+      headers: auth(token),
+      body: nodeBody({ key: `kb/${Math.random().toString(36).slice(2)}`, ...overrides })
+    })
+    expect(response.status).toBe(201)
+    return (await response.json()) as NodeEnvelope
+  }
+
+  it('stores a body and keeps it in revisions', async () => {
+    const node = await createNode(ctx.tokens.member, { body: '# Start\n\nhello' })
+    expect(node.body).toContain('hello')
+
+    const patched = await fetch(`${ctx.base}/api/v1/nodes/${node.id}`, {
+      method: 'PATCH',
+      headers: { ...auth(ctx.tokens.member), 'if-match': '"1"' },
+      body: JSON.stringify({ body: '# Start\n\nhello world' })
+    })
+    expect(patched.status).toBe(200)
+    const updated = (await patched.json()) as NodeEnvelope
+    expect(updated.body).toContain('hello world')
+
+    const history = (await (
+      await fetch(`${ctx.base}/api/v1/nodes/${node.id}/revisions`, { headers: auth(ctx.tokens.member) })
+    ).json()) as { items: { snapshot: { body: string } }[] }
+    expect(history.items[0]!.snapshot.body).toContain('hello world')
+  })
+
+  it('accepts a human-approved proposal and rejects a stale one', async () => {
+    const node = await createNode(ctx.tokens.member, { body: 'original' })
+
+    const proposed = await fetch(`${ctx.base}/api/v1/nodes/${node.id}/proposals`, {
+      method: 'POST',
+      headers: auth(ctx.tokens.agent),
+      body: JSON.stringify({ body: 'agent rewrite', summary: 'tighten intro' })
+    })
+    expect(proposed.status).toBe(201)
+    const proposal = (await proposed.json()) as { id: string }
+
+    const agentDecision = await fetch(`${ctx.base}/api/v1/proposals/${proposal.id}/accept`, {
+      method: 'POST',
+      headers: auth(ctx.tokens.agent),
+      body: JSON.stringify({})
+    })
+    expect(agentDecision.status).toBe(403)
+    expect((await agentDecision.json()) as { code: string }).toMatchObject({
+      code: 'human_approval_required'
+    })
+
+    const accepted = await fetch(`${ctx.base}/api/v1/proposals/${proposal.id}/accept`, {
+      method: 'POST',
+      headers: auth(ctx.tokens.member),
+      body: JSON.stringify({})
+    })
+    expect(accepted.status).toBe(200)
+    const result = (await accepted.json()) as { node: NodeEnvelope; proposal: { status: string } }
+    expect(result.node.body).toBe('agent rewrite')
+    expect(result.proposal.status).toBe('accepted')
+
+    const second = await fetch(`${ctx.base}/api/v1/nodes/${node.id}/proposals`, {
+      method: 'POST',
+      headers: auth(ctx.tokens.agent),
+      body: JSON.stringify({ body: 'another', summary: 'again' })
+    })
+    const staleProposal = (await second.json()) as { id: string }
+
+    await fetch(`${ctx.base}/api/v1/nodes/${node.id}`, {
+      method: 'PATCH',
+      headers: { ...auth(ctx.tokens.member), 'if-match': '"2"' },
+      body: JSON.stringify({ body: 'human edit' })
+    })
+
+    const stale = await fetch(`${ctx.base}/api/v1/proposals/${staleProposal.id}/accept`, {
+      method: 'POST',
+      headers: auth(ctx.tokens.member),
+      body: JSON.stringify({})
+    })
+    expect(stale.status).toBe(409)
+    expect((await stale.json()) as { code: string }).toMatchObject({ code: 'stale_proposal' })
+  })
+
+  it('supersedes an open proposal when a newer one arrives', async () => {
+    const node = await createNode(ctx.tokens.member, { body: 'v1' })
+    await fetch(`${ctx.base}/api/v1/nodes/${node.id}/proposals`, {
+      method: 'POST',
+      headers: auth(ctx.tokens.member),
+      body: JSON.stringify({ body: 'first' })
+    })
+    await fetch(`${ctx.base}/api/v1/nodes/${node.id}/proposals`, {
+      method: 'POST',
+      headers: auth(ctx.tokens.member),
+      body: JSON.stringify({ body: 'second' })
+    })
+
+    const list = (await (
+      await fetch(`${ctx.base}/api/v1/nodes/${node.id}/proposals?status=open`, { headers: auth(ctx.tokens.member) })
+    ).json()) as { items: { body: string }[] }
+    expect(list.items).toHaveLength(1)
+    expect(list.items[0]!.body).toBe('second')
+  })
+
+  it('reports backlinks', async () => {
+    const target = await createNode(ctx.tokens.member)
+    const source = await createNode(ctx.tokens.member)
+
+    await fetch(`${ctx.base}/api/v1/nodes/${source.id}/links`, {
+      method: 'POST',
+      headers: auth(ctx.tokens.member),
+      body: JSON.stringify({ toNodeId: target.id, relation: 'references' })
+    })
+
+    const backlinks = (await (
+      await fetch(`${ctx.base}/api/v1/nodes/${target.id}/backlinks`, { headers: auth(ctx.tokens.member) })
+    ).json()) as { items: { relation: string; node: NodeEnvelope }[] }
+    expect(backlinks.items).toHaveLength(1)
+    expect(backlinks.items[0]!.node.id).toBe(source.id)
+  })
+
+  it('builds a page tree from slash keys', async () => {
+    await createNode(ctx.tokens.member, { key: 'guide' })
+    await createNode(ctx.tokens.member, { key: 'guide/setup' })
+
+    const tree = (await (
+      await fetch(`${ctx.base}/api/v1/workspaces/${ctx.ids.workspaceId}/tree`, { headers: auth(ctx.tokens.member) })
+    ).json()) as { items: { node: { key: string }; children: { node: { key: string } }[] }[] }
+
+    const guide = tree.items.find((entry) => entry.node.key === 'guide')
+    expect(guide).toBeDefined()
+    expect(guide!.children.map((child) => child.node.key)).toContain('guide/setup')
+  })
+
+  it('sorts notes by pin and order, and lets them be pinned', async () => {
+    const pinnedLate = await createNode(ctx.tokens.member, {
+      type: 'note',
+      title: 'late',
+      meta: { pinned: true, pinOrder: 2 }
+    })
+    await createNode(ctx.tokens.member, { type: 'note', title: 'first', meta: { pinned: true, pinOrder: 1 } })
+    const loose = await createNode(ctx.tokens.member, { type: 'note', title: 'loose' })
+
+    const list = (await (
+      await fetch(`${ctx.base}/api/v1/notes?workspaceId=${ctx.ids.workspaceId}`, { headers: auth(ctx.tokens.member) })
+    ).json()) as { items: NodeEnvelope[] }
+    expect(list.items.map((note) => note.title)).toEqual(['first', 'late', 'loose'])
+
+    const pinned = await fetch(`${ctx.base}/api/v1/notes/${loose.id}/pin`, {
+      method: 'POST',
+      headers: auth(ctx.tokens.member),
+      body: JSON.stringify({ pinned: true, order: 0 })
+    })
+    expect(pinned.status).toBe(200)
+    const updated = (await pinned.json()) as NodeEnvelope
+    expect(updated.meta.pinned).toBe(true)
+    expect(pinnedLate.id).toBeTruthy()
   })
 })

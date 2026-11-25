@@ -88,6 +88,7 @@ export const nodes = pgTable(
     moduleId: text('module_id').references(() => modules.id),
     key: text('key').notNull(),
     title: text('title').notNull().default(''),
+    body: text('body').notNull().default(''),
     status: text('status').notNull(),
     version: integer('version').notNull().default(1),
     createdBy: text('created_by')
