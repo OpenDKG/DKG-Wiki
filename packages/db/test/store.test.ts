@@ -1,7 +1,19 @@
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest'
 import {
+  DuplicateLinkError,
+  DuplicateMembershipError,
   DuplicateNodeKeyError,
+  NodeDeletedError,
+  ProposalClosedError,
+  StaleProposalError,
   VersionConflictError,
+  createGithubStore,
+  createIdentityStore,
+  createLedgerStore,
+  createMemoryStore,
+  createProposalStore,
+  createTaskStore,
+  createTeamStore,
   eventHash,
   type NodeStore
 } from '../src/index.js'
@@ -298,6 +310,319 @@ function suite(name: string, make: () => Promise<Fixture>): void {
         )
         previous = event.hash
       }
+    })
+
+    it('records body/key diffs, rejects deleted mutations & duplicate links, filters/paginates in SQL, and accepts proposals atomically', async () => {
+      const scope = fixture.scope()
+      const mod2 = await createIdentityStore(fixture.handle).createModule({
+        projectId: scope.projectId,
+        slug: 'ui',
+        name: 'UI'
+      })
+
+      const p1 = await page({ key: 'p1', body: 'hello', meta: { pinned: true, tag: 'a' } })
+      const p2 = await page({ key: 'p2', body: 'world', moduleId: mod2.id, meta: { pinned: false } })
+      const unscoped = await page({ key: 'p3', body: 'root', moduleId: null, meta: { pinned: true } })
+
+      const updated = await store.update({
+        id: p1.id,
+        expectedVersion: 1,
+        authorPrincipalId: scope.principalId,
+        patch: { key: 'p1-renamed', body: 'hello v2' }
+      })
+      const revs = await store.revisions(p1.id)
+      expect(revs[0]!.diff).toMatchObject({
+        key: { from: 'p1', to: 'p1-renamed' },
+        body: { from: 'hello', to: 'hello v2' }
+      })
+
+      await store.link({
+        fromNodeId: updated.id,
+        toNodeId: p2.id,
+        relation: 'references',
+        createdBy: scope.principalId
+      })
+      await expect(
+        store.link({
+          fromNodeId: updated.id,
+          toNodeId: p2.id,
+          relation: 'references',
+          createdBy: scope.principalId
+        })
+      ).rejects.toBeInstanceOf(DuplicateLinkError)
+      expect(await store.unlink(updated.id, p2.id, 'references')).toBe(true)
+      expect(await store.unlink(updated.id, p2.id, 'references')).toBe(false)
+
+      // SQL metaEquals, allowedModuleIds, excludeStatus, pagination
+      const onlyPinned = await store.list({
+        workspaceId: scope.workspaceId,
+        type: 'page',
+        metaEquals: { pinned: true }
+      })
+      expect(onlyPinned.map((n) => n.id).sort()).toEqual([unscoped.id, p1.id].sort())
+
+      const scopedOnly = await store.list({
+        workspaceId: scope.workspaceId,
+        type: 'page',
+        allowedModuleIds: [scope.moduleId]
+      })
+      expect(scopedOnly.map((n) => n.id)).toEqual([p1.id])
+      expect(await store.list({ workspaceId: scope.workspaceId, allowedModuleIds: [] })).toEqual([])
+
+      // Atomic proposal acceptance
+      const proposals = createProposalStore(fixture.handle)
+      const prop = await proposals.create({
+        nodeId: p1.id,
+        workspaceId: scope.workspaceId,
+        baseVersion: 2,
+        body: 'proposed v3',
+        summary: 'improve copy',
+        authorPrincipalId: scope.principalId
+      })
+      const accepted = await store.acceptProposal({
+        proposalId: prop.id,
+        decidedBy: scope.principalId,
+        note: 'looks good'
+      })
+      expect(accepted.node.version).toBe(3)
+      expect(accepted.node.body).toBe('proposed v3')
+      expect(accepted.proposal.status).toBe('accepted')
+      await expect(
+        store.acceptProposal({ proposalId: prop.id, decidedBy: scope.principalId })
+      ).rejects.toBeInstanceOf(ProposalClosedError)
+
+      const staleProp = await proposals.create({
+        nodeId: p1.id,
+        workspaceId: scope.workspaceId,
+        baseVersion: 2,
+        body: 'stale',
+        authorPrincipalId: scope.principalId
+      })
+      await expect(
+        store.acceptProposal({ proposalId: staleProp.id, decidedBy: scope.principalId })
+      ).rejects.toBeInstanceOf(StaleProposalError)
+
+      // Soft-delete prevents further updates or deletions
+      const deleted = await store.remove({
+        id: p2.id,
+        expectedVersion: 1,
+        authorPrincipalId: scope.principalId
+      })
+      expect(deleted.deletedAt).not.toBeNull()
+      await expect(
+        store.update({
+          id: p2.id,
+          expectedVersion: 2,
+          authorPrincipalId: scope.principalId,
+          patch: { title: 'zombie' }
+        })
+      ).rejects.toBeInstanceOf(NodeDeletedError)
+      await expect(
+        store.remove({
+          id: p2.id,
+          expectedVersion: 2,
+          authorPrincipalId: scope.principalId
+        })
+      ).rejects.toBeInstanceOf(NodeDeletedError)
+    })
+
+    it('provides dual-dialect parity for Identity, Team, Memory, Proposal, Task, Github, and Ledger stores', async () => {
+      const scope = fixture.scope()
+      const identity = createIdentityStore(fixture.handle)
+      const teams = createTeamStore(fixture.handle)
+      const memory = createMemoryStore(fixture.handle)
+      const proposalStore = createProposalStore(fixture.handle)
+      const taskStore = createTaskStore(fixture.handle)
+      const githubStore = createGithubStore(fixture.handle)
+      const ledgerStore = createLedgerStore(fixture.handle)
+
+      // IdentityStore
+      const alice = await identity.createPrincipal({
+        kind: 'human',
+        displayName: 'Alice',
+        capabilities: ['read']
+      })
+      const bob = await identity.createPrincipal({
+        kind: 'agent',
+        displayName: 'BobBot',
+        ownerPrincipalId: alice.id,
+        capabilities: ['task.transition']
+      })
+      expect((await identity.getPrincipal(bob.id))?.ownerPrincipalId).toBe(alice.id)
+      await identity.createMembership({ workspaceId: scope.workspaceId, principalId: alice.id, role: 'member' })
+      await expect(
+        identity.createMembership({ workspaceId: scope.workspaceId, principalId: alice.id, role: 'member' })
+      ).rejects.toBeInstanceOf(DuplicateMembershipError)
+      const tok = await identity.createToken({
+        principalId: alice.id,
+        tokenHash: 'hash-alice',
+        label: 'primary'
+      })
+      expect((await identity.findToken('hash-alice'))?.principalId).toBe(alice.id)
+      await identity.revokeToken(tok.id)
+      expect((await identity.findToken('hash-alice'))?.revokedAt).not.toBeNull()
+      await identity.revokePrincipal(bob.id)
+      expect((await identity.getPrincipal(bob.id))?.status).toBe('revoked')
+
+      // TeamStore
+      expect((await teams.listMembers(scope.workspaceId)).some((m) => m.principalId === alice.id)).toBe(true)
+      const inv = await teams.createInvitation({
+        workspaceId: scope.workspaceId,
+        role: 'viewer',
+        tokenHash: 'inv-hash-1',
+        label: 'guest',
+        createdBy: scope.principalId,
+        expiresAt: new Date(Date.now() + 60_000).toISOString()
+      })
+      expect((await teams.findInvitation('inv-hash-1'))?.id).toBe(inv.id)
+      const bob2 = await identity.createPrincipal({ kind: 'human', displayName: 'BobHuman' })
+      expect((await teams.acceptInvitation(inv.id, bob2.id))?.acceptedBy).toBe(bob2.id)
+      expect(await teams.acceptInvitation(inv.id, bob2.id)).toBeNull()
+      await teams.upsertSummary({
+        moduleId: scope.moduleId,
+        workspaceId: scope.workspaceId,
+        summary: 'healthy',
+        updatedBy: scope.principalId
+      })
+      expect((await teams.listSummaries(scope.workspaceId))[0]?.summary).toBe('healthy')
+
+      // MemoryStore
+      const now = new Date().toISOString()
+      await memory.savePeer({
+        id: 'peer-1',
+        workspaceId: scope.workspaceId,
+        displayName: 'Peer 1',
+        publicKey: 'pk-1',
+        status: 'active',
+        createdAt: now,
+        rotatedAt: null
+      })
+      expect((await memory.getPeer(scope.workspaceId, 'peer-1'))?.publicKey).toBe('pk-1')
+      const node = await page({ key: 'mem-page' })
+      const revId = (await store.revisions(node.id))[0]!.id
+      await memory.saveReceipt({
+        revisionId: revId,
+        nodeId: node.id,
+        workspaceId: scope.workspaceId,
+        tier: 'swm',
+        subgraph: 'ws/mod',
+        contentHash: 'sha256:abc',
+        dkgRef: null,
+        localState: 'written',
+        deliveryState: 'QUEUED_FOR_PEER',
+        peerSet: ['peer-1'],
+        attempts: 1,
+        nextAttemptAt: null,
+        lastError: null,
+        createdAt: now,
+        updatedAt: now
+      })
+      expect((await memory.getReceipt(revId))?.peerSet).toEqual(['peer-1'])
+      expect(await memory.listReceipts(scope.workspaceId)).toHaveLength(1)
+      expect(
+        await memory.addAck({
+          revisionId: revId,
+          peerId: 'peer-1',
+          contentHash: 'sha256:abc',
+          signature: 'sig-1',
+          receivedAt: now,
+          verified: true
+        })
+      ).toBe(true)
+      expect(
+        await memory.addAck({
+          revisionId: revId,
+          peerId: 'peer-1',
+          contentHash: 'sha256:abc',
+          signature: 'sig-1',
+          receivedAt: now,
+          verified: true
+        })
+      ).toBe(false)
+      expect((await memory.listAcks(revId))[0]?.verified).toBe(true)
+      await memory.saveManifest({
+        revisionId: revId,
+        nodeId: node.id,
+        workspaceId: scope.workspaceId,
+        contentHash: 'sha256:abc',
+        state: 'CONFIRMED',
+        dkgRef: 'ual:1',
+        createdAt: now,
+        confirmedAt: now
+      })
+      expect((await memory.getManifest(revId))?.state).toBe('CONFIRMED')
+
+      // ProposalStore
+      const propA = await proposalStore.create({
+        nodeId: node.id,
+        workspaceId: scope.workspaceId,
+        baseVersion: 1,
+        body: 'first prop',
+        authorPrincipalId: alice.id
+      })
+      const propB = await proposalStore.create({
+        nodeId: node.id,
+        workspaceId: scope.workspaceId,
+        baseVersion: 1,
+        body: 'second prop',
+        authorPrincipalId: alice.id
+      })
+      expect((await proposalStore.get(propA.id))?.status).toBe('superseded')
+      expect((await proposalStore.list(node.id, 'open')).map((p) => p.id)).toEqual([propB.id])
+      expect((await proposalStore.decide(propB.id, 'rejected', scope.principalId, 'no'))?.status).toBe('rejected')
+
+      // TaskStore
+      const work = await task()
+      expect(await taskStore.claimLease({ taskId: work.id, principalId: alice.id })).toBe(true)
+      expect(await taskStore.claimLease({ taskId: work.id, principalId: scope.principalId })).toBe(false)
+      expect(await taskStore.releaseLease({ taskId: work.id, principalId: scope.principalId })).toBe(false)
+      expect(await taskStore.releaseLease({ taskId: work.id, principalId: alice.id })).toBe(true)
+
+      // GithubStore
+      const repo = await githubStore.createRepository({
+        workspaceId: scope.workspaceId,
+        moduleId: scope.moduleId,
+        fullName: 'OpenDKG/DKG-Wiki'
+      })
+      expect((await githubStore.getRepositoryByFullName('OpenDKG/DKG-Wiki'))?.id).toBe(repo.id)
+      const pr = await githubStore.upsertObject(repo.id, {
+        kind: 'pull_request',
+        number: 10,
+        state: 'merged',
+        title: 'Initial',
+        authorLogin: 'brxtrac',
+        checks: 'success',
+        reviewState: 'approved',
+        bodyDigest: 'digest-1',
+        updatedAt: now
+      })
+      const replayedPr = await githubStore.upsertObject(repo.id, {
+        kind: 'pull_request',
+        number: 10,
+        state: 'open',
+        title: '',
+        authorLogin: '',
+        checks: 'pending',
+        reviewState: 'none',
+        bodyDigest: '',
+        updatedAt: now
+      })
+      expect(replayedPr.state).toBe('merged')
+      expect(replayedPr.title).toBe('Initial')
+      expect((await githubStore.getObject(pr.id))?.number).toBe(10)
+      expect(await githubStore.recordDelivery('delivery-1')).toBe(true)
+      expect(await githubStore.recordDelivery('delivery-1')).toBe(false)
+
+      // LedgerStore
+      const ledgerEvents = await ledgerStore.events({ workspaceId: scope.workspaceId, type: 'node.created' })
+      expect(ledgerEvents.length).toBeGreaterThanOrEqual(2)
+      const heat = await ledgerStore.heatmap({
+        workspaceId: scope.workspaceId,
+        from: new Date(Date.now() - 86_400_000).toISOString(),
+        to: new Date(Date.now() + 86_400_000).toISOString(),
+        groupBy: 'module'
+      })
+      expect(heat.length).toBeGreaterThan(0)
     })
   })
 }

@@ -16,6 +16,7 @@ export interface Scope {
 }
 
 export interface Fixture {
+  handle: DbHandle
   store: NodeStore
   scope(): Scope
   reset(): Promise<Scope>
@@ -23,6 +24,17 @@ export interface Fixture {
 }
 
 const TABLES = [
+  'github_deliveries',
+  'github_objects',
+  'github_repositories',
+  'proposals',
+  'module_summaries',
+  'invitations',
+  'principal_tokens',
+  'archive_manifests',
+  'peer_acks',
+  'memory_receipts',
+  'peers',
   'outbox',
   'events',
   'node_links',
@@ -38,9 +50,10 @@ const TABLES = [
 async function wipe(handle: DbHandle): Promise<void> {
   if (handle.dialect === 'sqlite') {
     for (const table of TABLES) handle.raw.exec(`DELETE FROM ${table}`)
+    handle.raw.exec('DELETE FROM node_search')
     return
   }
-  await handle.pool.query(`TRUNCATE ${TABLES.join(', ')} CASCADE`)
+  await handle.pool.query(`TRUNCATE ${TABLES.join(', ')}, node_search CASCADE`)
 }
 
 async function seed(handle: DbHandle): Promise<Scope> {
@@ -121,6 +134,7 @@ async function makeFixture(handle: DbHandle): Promise<Fixture> {
   const store = createNodeStore(handle)
 
   return {
+    handle,
     store,
     scope: () => scope,
     async reset() {
