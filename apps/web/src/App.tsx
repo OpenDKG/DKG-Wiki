@@ -17,6 +17,7 @@ import { Sidebar } from './components/Sidebar'
 import { Topbar } from './components/Topbar'
 import { useKeyboardShortcuts } from './hooks/useKeyboardShortcuts'
 import { parseRoute, routeToPath, type AppRoute } from './lib/routes'
+import { DocumentsView } from './views/DocumentsView'
 import { GitHubView } from './views/GitHubView'
 import { InboxView } from './views/InboxView'
 import { LedgerView } from './views/LedgerView'
@@ -442,6 +443,21 @@ export function App() {
                 onNodesChanged={refreshWorkspace}
               />
             </Suspense>
+          )}
+
+          {route.view === 'documents' && (
+            <DocumentsView
+              api={api}
+              workspaceId={selectedWorkspaceId}
+              projectId={selectedProjectId}
+              moduleId={selectedModuleId}
+              modules={modules}
+              principalKind={session.principal.kind}
+              documentId={route.documentId}
+              onSelectDocument={(documentId) => navigate({ view: 'documents', documentId })}
+              onOpenNode={openNode}
+              onPromoted={refreshWorkspace}
+            />
           )}
 
           {route.view === 'board' && (

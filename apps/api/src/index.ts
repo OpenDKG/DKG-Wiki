@@ -1,5 +1,15 @@
 export { createMemoryOutboxHandlers } from './routes/memory.js'
 export { buildTree, createApiServer, type ApiOptions } from './server.js'
+export {
+  createObjectStorageFromEnv,
+  FileTooLargeError,
+  LocalFsObjectStorage,
+  S3ObjectStorage,
+  StorageBackendError,
+  StoragePathError,
+  type ObjectPutResult,
+  type ObjectStorage
+} from './storage.js'
 export { ValidationError } from './validation.js'
 export { drainOutbox, startOutboxWorker, type DrainResult, type OutboxHandler } from './worker.js'
 export { attachWebSocket, createEventBus, type EventBus } from './ws.js'

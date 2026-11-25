@@ -384,6 +384,98 @@ export interface WhiteboardExportResponse {
   contentText?: string
 }
 
+export interface DocumentRow {
+  id: string
+  workspaceId: string
+  projectId: string
+  moduleId: string | null
+  fileNodeId: string | null
+  folderPath: string
+  filename: string
+  title: string
+  mimeType: string
+  currentVersion: number
+  currentSha256: string
+  currentByteSize: number
+  extractionStatus: 'pending' | 'indexed' | 'failed'
+  extractionError: string | null
+  metadata: Record<string, unknown>
+  createdBy: string
+  updatedBy: string
+  createdAt: string
+  updatedAt: string
+  deletedAt: string | null
+}
+
+export interface DocumentVersionRow {
+  id: string
+  documentId: string
+  workspaceId: string
+  versionNumber: number
+  objectKey: string
+  sha256: string
+  byteSize: number
+  mimeType: string
+  extractedText: string
+  preview: Record<string, unknown>
+  createdBy: string
+  createdAt: string
+}
+
+export interface DocumentExtractionRow {
+  id: string
+  documentId: string
+  versionNumber: number
+  workspaceId: string
+  moduleId: string | null
+  proposalId: string | null
+  targetNodeId: string | null
+  targetType: string
+  proposedTitle: string
+  proposedBody: string
+  framedContent: string
+  trust: string
+  status: 'pending' | 'approved' | 'rejected'
+  promotedNodeId: string | null
+  createdBy: string
+  decidedBy: string | null
+  decidedAt: string | null
+  decisionNote: string | null
+  createdAt: string
+}
+
+export interface DocumentSearchHit {
+  chunkId: string
+  documentId: string
+  versionNumber: number
+  workspaceId: string
+  moduleId: string | null
+  documentTitle: string
+  filename: string
+  folderPath: string
+  mimeType: string
+  chunkIndex: number
+  headingPath: string
+  content: string
+  score: number
+  ftsScore: number
+  semanticScore: number
+}
+
+export interface DocumentDetailResponse {
+  document: DocumentRow
+  versions: DocumentVersionRow[]
+  extractions: DocumentExtractionRow[]
+}
+
+export interface DocumentPreviewResponse {
+  document: DocumentRow
+  version: DocumentVersionRow
+  preview: Record<string, unknown>
+  framedText: string
+  trust: string
+}
+
 export interface ProblemDetail {
   type?: string
   title: string

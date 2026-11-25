@@ -1,6 +1,12 @@
 import type {
   AgentRow,
   BacklinkItem,
+  DocumentDetailResponse,
+  DocumentExtractionRow,
+  DocumentPreviewResponse,
+  DocumentRow,
+  DocumentSearchHit,
+  DocumentVersionRow,
   EnrichedNoteItem,
   GithubObjectRow,
   GithubRepositoryRow,
@@ -96,7 +102,8 @@ export class ApiClient {
   private async request<T>(path: string, init: RequestInit = {}): Promise<T> {
     const headers = new Headers(init.headers)
     headers.set('authorization', `Bearer ${this.token}`)
-    if (init.body !== undefined && !headers.has('content-type')) {
+    const isFormData = typeof FormData !== 'undefined' && init.body instanceof FormData
+    if (init.body !== undefined && !isFormData && !headers.has('content-type')) {
       headers.set('content-type', 'application/json')
     }
     const response = await fetch(`${this.baseUrl}${path}`, { ...init, headers })
@@ -794,5 +801,139 @@ export class ApiClient {
       method: 'POST',
       body: JSON.stringify({ format, title })
     })
+  }
+
+  listDocuments(
+    workspaceId: string,
+    opts: { moduleId?: string | null; folderPath?: string; q?: string } = {}
+  ): Promise<{ items: DocumentRow[]; folders: string[] }> {
+    const params = new URLSearchParams({ workspaceId })
+    if (opts.moduleId) params.set('moduleId', opts.moduleId)
+    if (opts.folderPath) params.set('folderPath', opts.folderPath)
+    if (opts.q) params.set('q', opts.q)
+    return this.request(`/api/v1/documents?${params.toString()}`)
+  }
+
+  uploadDocument(input: {
+    workspaceId: string
+    projectId: string
+    moduleId?: string | null
+    folderPath?: string
+    filename?: string
+    title?: string
+    mimeType?: string
+    file?: File
+    contentText?: string
+    contentBase64?: string
+  }): Promise<{ document: DocumentRow; version: DocumentVersionRow; chunkCount: number }> {
+    if (input.file) {
+      const form = new FormData()
+      form.append('workspaceId', input.workspaceId)
+      form.append('projectId', input.projectId)
+      if (input.moduleId) form.append('moduleId', input.moduleId)
+      if (input.folderPath) form.append('folderPath', input.folderPath)
+      if (input.title) form.append('title', input.title)
+      if (input.filename) form.append('filename', input.filename)
+      if (input.mimeType) form.append('mimeType', input.mimeType)
+      form.append('file', input.file)
+      return this.request('/api/v1/documents', { method: 'POST', body: form })
+    }
+    return this.request('/api/v1/documents', {
+      method: 'POST',
+      body: JSON.stringify(input)
+    })
+  }
+
+  getDocument(documentId: string): Promise<DocumentDetailResponse> {
+    return this.request(`/api/v1/documents/${encodeURIComponent(documentId)}`)
+  }
+
+  uploadDocumentVersion(
+    documentId: string,
+    input: { file?: File; filename?: string; mimeType?: string; contentText?: string; contentBase64?: string }
+  ): Promise<{ document: DocumentRow; version: DocumentVersionRow; chunkCount: number }> {
+    if (input.file) {
+      const form = new FormData()
+      if (input.filename) form.append('filename', input.filename)
+      if (input.mimeType) form.append('mimeType', input.mimeType)
+      form.append('file', input.file)
+      return this.request(`/api/v1/documents/${encodeURIComponent(documentId)}/versions`, {
+        method: 'POST',
+        body: form
+      })
+    }
+    return this.request(`/api/v1/documents/${encodeURIComponent(documentId)}/versions`, {
+      method: 'POST',
+      body: JSON.stringify(input)
+    })
+  }
+
+  getDocumentPreview(documentId: string, version?: number): Promise<DocumentPreviewResponse> {
+    const query = version ? `?version=${version}` : ''
+    return this.request(`/api/v1/documents/${encodeURIComponent(documentId)}/preview${query}`)
+  }
+
+  async fetchDocumentContentBlob(documentId: string, version?: number): Promise<Blob> {
+    const query = version ? `?version=${version}` : ''
+    const response = await fetch(
+      `${this.baseUrl}/api/v1/documents/${encodeURIComponent(documentId)}/content${query}`,
+      { headers: { authorization: `Bearer ${this.token}` } }
+    )
+    if (!response.ok) {
+      throw new ApiError({ title: response.statusText || 'Failed to load document content', status: response.status })
+    }
+    return response.blob()
+  }
+
+  searchDocuments(
+    workspaceId: string,
+    q: string,
+    opts: { moduleId?: string | null; mode?: 'hybrid' | 'fts' | 'semantic'; limit?: number } = {}
+  ): Promise<{ items: DocumentSearchHit[] }> {
+    const params = new URLSearchParams({ workspaceId, q })
+    if (opts.moduleId) params.set('moduleId', opts.moduleId)
+    if (opts.mode) params.set('mode', opts.mode)
+    if (opts.limit) params.set('limit', String(opts.limit))
+    return this.request(`/api/v1/documents/search?${params.toString()}`)
+  }
+
+  extractDocument(
+    documentId: string,
+    input: { versionNumber?: number; targetType?: 'page' | 'note'; title?: string; summary?: string } = {}
+  ): Promise<{ extraction: DocumentExtractionRow; proposal: ProposalRow | null }> {
+    return this.request(`/api/v1/documents/${encodeURIComponent(documentId)}/extract`, {
+      method: 'POST',
+      body: JSON.stringify(input)
+    })
+  }
+
+  approveDocumentExtraction(
+    extractionId: string,
+    input: { title?: string; body?: string; targetType?: 'page' | 'note'; publishToArchive?: boolean; note?: string } = {}
+  ): Promise<{
+    extraction: DocumentExtractionRow
+    node: NodeEnvelope
+    proposal: ProposalRow | null
+    swmPromoted: boolean
+    archivePromoted: boolean
+  }> {
+    return this.request(`/api/v1/documents/extractions/${encodeURIComponent(extractionId)}/approve`, {
+      method: 'POST',
+      body: JSON.stringify(input)
+    })
+  }
+
+  rejectDocumentExtraction(
+    extractionId: string,
+    note?: string
+  ): Promise<{ extraction: DocumentExtractionRow; proposal: ProposalRow | null }> {
+    return this.request(`/api/v1/documents/extractions/${encodeURIComponent(extractionId)}/reject`, {
+      method: 'POST',
+      body: JSON.stringify({ note })
+    })
+  }
+
+  deleteDocument(documentId: string): Promise<{ removed: boolean }> {
+    return this.request(`/api/v1/documents/${encodeURIComponent(documentId)}`, { method: 'DELETE' })
   }
 }

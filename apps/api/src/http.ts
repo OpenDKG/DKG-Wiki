@@ -1,5 +1,6 @@
 import type { IncomingMessage, ServerResponse } from 'node:http'
 import type {
+  DocumentStore,
   FederationStore,
   GithubRepositoryRow,
   GithubStore,
@@ -19,6 +20,7 @@ import type { FederationSyncEngine, MemoryService } from '@opendkg/dkg-memory'
 import type { GithubAction, ProjectedObject } from '@opendkg/github'
 import type { Action } from '@opendkg/identity'
 import type { PresenceTracker } from './presence.js'
+import type { ObjectStorage } from './storage.js'
 import type { WhiteboardHub } from './whiteboard-hub.js'
 
 export interface GithubActionExecutionInput {
@@ -47,6 +49,8 @@ export interface ApiOptions {
   readonly notebooks?: NotebookStore
   readonly whiteboards?: WhiteboardStore
   readonly whiteboardHub?: WhiteboardHub
+  readonly documents?: DocumentStore
+  readonly storage?: ObjectStorage
   readonly presence?: PresenceTracker
   /** Optional provider for syncing a linked GitHub repository's issues & PRs. */
   readonly githubSyncProvider?: (repo: GithubRepositoryRow) => Promise<ProjectedObject[]>

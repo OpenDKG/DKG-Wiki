@@ -3,6 +3,7 @@ import type { AppRoute } from '../lib/routes'
 import {
   BoardIcon,
   DocIcon,
+  FilesIcon,
   GitBranchIcon,
   HomeIcon,
   InboxIcon,
@@ -79,6 +80,13 @@ export function Sidebar(props: SidebarProps) {
       active: props.route.view === 'whiteboard',
       icon: <WhiteboardIcon size={15} />,
       onClick: () => props.onNavigate({ view: 'whiteboard' })
+    },
+    {
+      id: 'documents',
+      label: 'Documents',
+      active: props.route.view === 'documents',
+      icon: <FilesIcon size={15} />,
+      onClick: () => props.onNavigate({ view: 'documents' })
     },
     {
       id: 'board',

@@ -160,3 +160,11 @@ export function WhiteboardIcon(props: IconProps) {
     </Icon>
   )
 }
+
+export function FilesIcon(props: IconProps) {
+  return (
+    <Icon {...props}>
+      <path d="M2.5 4.5a1 1 0 0 1 1-1h3l1.3 1.5h4.7a1 1 0 0 1 1 1v6.5a1 1 0 0 1-1 1h-9a1 1 0 0 1-1-1z" />
+    </Icon>
+  )
+}

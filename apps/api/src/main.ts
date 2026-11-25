@@ -1,4 +1,5 @@
 import {
+  createDocumentStore,
   createFederationStore,
   createGithubStore,
   createIdentityStore,
@@ -25,6 +26,7 @@ import {
 } from '@opendkg/dkg-memory'
 import { createMemoryOutboxHandlers } from './routes/memory.js'
 import { createApiServer } from './server.js'
+import { createObjectStorageFromEnv } from './storage.js'
 import { startOutboxWorker } from './worker.js'
 import { attachWebSocket, createEventBus } from './ws.js'
 
@@ -49,6 +51,8 @@ const memoryStore = createMemoryStore(handle)
 const federation = createFederationStore(handle)
 const notebooks = createNotebookStore(handle)
 const whiteboards = createWhiteboardStore(handle)
+const documents = createDocumentStore(handle)
+const storage = createObjectStorageFromEnv()
 
 const adapter = process.env.DKG_URL
   ? new HttpDkgV10Adapter({
@@ -84,6 +88,8 @@ const server = createApiServer({
   federationEngine,
   notebooks,
   whiteboards,
+  documents,
+  storage,
   githubSecret: process.env.GITHUB_WEBHOOK_SECRET,
   corsOrigin: process.env.CORS_ORIGIN,
   isReady: async () => true,
