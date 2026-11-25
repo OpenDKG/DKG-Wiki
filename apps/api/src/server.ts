@@ -2,6 +2,7 @@ import { randomUUID } from 'node:crypto'
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from 'node:http'
 import type { LinkRelation } from '@opendkg/shared'
 import {
+  DuplicateMembershipError,
   DuplicateNodeKeyError,
   NodeNotFoundError,
   VersionConflictError,
@@ -14,7 +15,7 @@ import {
   type LedgerStore,
   type TeamStore
 } from '@opendkg/db'
-import { authorize, generateToken, hashToken, principalForToken, type Action } from '@opendkg/identity'
+import { ROLES, authorize, generateToken, hashToken, principalForToken, type Action, type Role } from '@opendkg/identity'
 import { capabilitiesFor, mapEvent, verifySignature } from '@opendkg/github'
 import {
   TASK_STATUSES,
@@ -41,6 +42,8 @@ export interface ApiOptions {
 }
 
 const MAX_BODY_BYTES = 1024 * 1024
+const PROTECTED_KNOWLEDGE_TYPES = new Set(['page', 'decision'])
+const PUBLISHED_STATUSES = new Set(['published', 'archived', 'approved'])
 
 function sendJson(
   response: ServerResponse,
@@ -314,13 +317,25 @@ export function createApiServer(options: ApiOptions): Server {
         }
         if (request.method === 'POST') {
           if (await denied('admin', workspaceId)) return
+          if (principal!.kind !== 'human') {
+            return sendProblem(response, 403, 'human_approval_required', 'Membership changes require a human admin')
+          }
           const body = asRecord(await readJsonBody(request))
+          const role = requiredString(body, 'role')
+          if (!ROLES.includes(role as Role)) {
+            return sendProblem(response, 400, 'invalid_role', 'Role must be viewer, member, maintainer or admin')
+          }
+          const principalId = requiredString(body, 'principalId')
+          const targetPrincipal = await identity.getPrincipal(principalId)
+          if (!targetPrincipal) {
+            return sendProblem(response, 404, 'not_found', 'Principal not found')
+          }
           const moduleId = optionalString(body, 'moduleId') ?? null
           if (!(await verifyHierarchy(workspaceId, undefined, moduleId))) return
           const membership = await identity.createMembership({
             workspaceId,
-            principalId: requiredString(body, 'principalId'),
-            role: requiredString(body, 'role') as never,
+            principalId,
+            role: role as Role,
             moduleId
           })
           sendJson(response, 201, membership)
@@ -332,6 +347,9 @@ export function createApiServer(options: ApiOptions): Server {
         const workspaceId = segments[3]!
         if (request.method === 'DELETE') {
           if (await denied('admin', workspaceId)) return
+          if (principal!.kind !== 'human') {
+            return sendProblem(response, 403, 'human_approval_required', 'Membership changes require a human admin')
+          }
           const removed = await teams.removeMembership(workspaceId, segments[5]!)
           if (!removed) return sendProblem(response, 404, 'not_found', 'Membership not found')
           sendJson(response, 200, { removed: true })
@@ -343,15 +361,26 @@ export function createApiServer(options: ApiOptions): Server {
         const workspaceId = segments[3]!
         if (request.method === 'POST') {
           if (await denied('admin', workspaceId)) return
+          if (principal!.kind !== 'human') {
+            return sendProblem(response, 403, 'human_approval_required', 'Invitations require a human admin')
+          }
           const body = asRecord(await readJsonBody(request))
+          const role = requiredString(body, 'role')
+          if (!ROLES.includes(role as Role)) {
+            return sendProblem(response, 400, 'invalid_role', 'Role must be viewer, member, maintainer or admin')
+          }
+          const rawHours = body.expiresInHours ?? 168
+          const expiresInHours = typeof rawHours === 'number' ? rawHours : Number(rawHours)
+          if (!Number.isFinite(expiresInHours) || expiresInHours <= 0 || expiresInHours > 8760) {
+            return sendProblem(response, 400, 'invalid_expiry', 'expiresInHours must be between 0 and 8760')
+          }
           const moduleId = optionalString(body, 'moduleId') ?? null
           if (!(await verifyHierarchy(workspaceId, undefined, moduleId))) return
           const token = generateToken()
-          const expiresInHours = Number(body.expiresInHours ?? 168)
           const expiresAt = new Date(Date.now() + expiresInHours * 3_600_000).toISOString()
           const invitation = await teams.createInvitation({
             workspaceId,
-            role: requiredString(body, 'role') as never,
+            role: role as Role,
             moduleId,
             tokenHash: hashToken(token),
             label: optionalString(body, 'label') ?? '',
@@ -373,6 +402,9 @@ export function createApiServer(options: ApiOptions): Server {
         if (!principal) {
           return sendProblem(response, 401, 'unauthenticated', 'A bearer token is required')
         }
+        if (principal.kind !== 'human') {
+          return sendProblem(response, 403, 'human_approval_required', 'Only a human may accept an invitation')
+        }
         const body = asRecord(await readJsonBody(request))
         const invitation = await teams.findInvitation(hashToken(requiredString(body, 'token')))
         if (!invitation || invitation.revokedAt || invitation.acceptedAt) {
@@ -381,15 +413,12 @@ export function createApiServer(options: ApiOptions): Server {
         if (new Date(invitation.expiresAt).getTime() <= Date.now()) {
           return sendProblem(response, 410, 'invitation_expired', 'Invitation has expired')
         }
-        await identity.createMembership({
-          workspaceId: invitation.workspaceId,
-          principalId: principal.id,
-          role: invitation.role,
-          moduleId: invitation.moduleId
-        })
-        await teams.acceptInvitation(invitation.id, principal.id)
-        const workspace = await identity.getWorkspace(invitation.workspaceId)
-        sendJson(response, 200, { workspace, role: invitation.role, moduleId: invitation.moduleId })
+        const accepted = await teams.acceptInvitation(invitation.id, principal.id)
+        if (!accepted) {
+          return sendProblem(response, 409, 'invitation_already_used', 'Invitation is no longer usable')
+        }
+        const workspace = await identity.getWorkspace(accepted.workspaceId)
+        sendJson(response, 200, { workspace, role: accepted.role, moduleId: accepted.moduleId })
         return
       }
 
@@ -481,15 +510,30 @@ export function createApiServer(options: ApiOptions): Server {
         if (await denied('write', workspaceId, moduleId)) return
         if (!(await verifyHierarchy(workspaceId, projectId, moduleId))) return
 
+        const type = requiredString(body, 'type')
+        const status = requiredString(body, 'status')
+        if (
+          principal.kind !== 'human' &&
+          PROTECTED_KNOWLEDGE_TYPES.has(type) &&
+          PUBLISHED_STATUSES.has(status)
+        ) {
+          return sendProblem(
+            response,
+            403,
+            'human_approval_required',
+            'Agents cannot publish or archive pages/decisions directly; submit a proposal'
+          )
+        }
+
         const node = await store.create({
-          type: requiredString(body, 'type') as never,
+          type: type as never,
           workspaceId,
           projectId,
           moduleId,
           key: requiredString(body, 'key'),
           title: optionalString(body, 'title'),
           body: optionalString(body, 'body'),
-          status: requiredString(body, 'status'),
+          status,
           createdBy: principal.id,
           meta: (body.meta as Record<string, unknown> | undefined) ?? {},
           causeNodeId: optionalString(body, 'causeNodeId') ?? null
@@ -513,6 +557,20 @@ export function createApiServer(options: ApiOptions): Server {
 
         if (!child && (request.method === 'PATCH' || request.method === 'DELETE')) {
           if (await denied('write', node.workspaceId, node.moduleId)) return
+          if (
+            request.method === 'DELETE' &&
+            principal!.kind !== 'human' &&
+            PROTECTED_KNOWLEDGE_TYPES.has(node.type) &&
+            PUBLISHED_STATUSES.has(node.status)
+          ) {
+            return sendProblem(
+              response,
+              403,
+              'human_approval_required',
+              'Only a human may delete a published page or decision'
+            )
+          }
+
           const ifMatch = request.headers['if-match']
           const expectedVersion = Number(String(ifMatch ?? '').replaceAll('"', ''))
           if (!Number.isInteger(expectedVersion) || expectedVersion < 1) {
@@ -531,6 +589,19 @@ export function createApiServer(options: ApiOptions): Server {
           }
 
           const body = asRecord(await readJsonBody(request))
+          const nextStatus = optionalString(body, 'status')
+          if (
+            principal!.kind !== 'human' &&
+            PROTECTED_KNOWLEDGE_TYPES.has(node.type) &&
+            (PUBLISHED_STATUSES.has(node.status) || (nextStatus !== undefined && PUBLISHED_STATUSES.has(nextStatus)))
+          ) {
+            return sendProblem(
+              response,
+              403,
+              'human_approval_required',
+              'Agents must submit a proposal to modify or publish pages or decisions'
+            )
+          }
           const updated = await store.update({
             id,
             expectedVersion,
@@ -784,6 +855,9 @@ export function createApiServer(options: ApiOptions): Server {
           if (!principal) {
             return sendProblem(response, 401, 'unauthenticated', 'A bearer token is required')
           }
+          if (principal.kind !== 'human' && !principal.capabilities.includes('agent.register')) {
+            return sendProblem(response, 403, 'forbidden', 'Only humans may register agents')
+          }
           const body = asRecord(await readJsonBody(request))
           const workspaceId = requiredString(body, 'workspaceId')
           const moduleId = optionalString(body, 'moduleId') ?? null
@@ -836,7 +910,19 @@ export function createApiServer(options: ApiOptions): Server {
             return sendProblem(response, 404, 'not_found', 'Agent not found')
           }
           if (agent.ownerPrincipalId !== principal.id) {
-            return sendProblem(response, 403, 'forbidden', 'Only the owner may revoke an agent')
+            let isWorkspaceAdmin = false
+            if (principal.kind === 'human') {
+              const agentMemberships = await identity.listMembershipsForPrincipal(agent.id)
+              for (const membership of agentMemberships) {
+                if (await authorize(identity, principal.id, 'admin', { workspaceId: membership.workspaceId })) {
+                  isWorkspaceAdmin = true
+                  break
+                }
+              }
+            }
+            if (!isWorkspaceAdmin) {
+              return sendProblem(response, 403, 'forbidden', 'Only the owner or a workspace admin may revoke an agent')
+            }
           }
           await identity.revokePrincipal(agent.id)
           sendJson(response, 200, { revoked: true })
@@ -1225,6 +1311,18 @@ export function createApiServer(options: ApiOptions): Server {
         const node = await store.get(segments[3]!)
         if (!node) return sendProblem(response, 404, 'not_found', 'Node not found')
         if (await denied('write', node.workspaceId, node.moduleId)) return
+        if (
+          principal.kind !== 'human' &&
+          PROTECTED_KNOWLEDGE_TYPES.has(node.type) &&
+          PUBLISHED_STATUSES.has(node.status)
+        ) {
+          return sendProblem(
+            response,
+            403,
+            'human_approval_required',
+            'Only a human may rollback a published page or decision'
+          )
+        }
         if (node.deletedAt) return sendProblem(response, 409, 'node_deleted', 'Restore the node first')
 
         const body = asRecord(await readJsonBody(request))
@@ -1277,8 +1375,16 @@ export function createApiServer(options: ApiOptions): Server {
         sendProblem(response, 409, 'duplicate_key', 'Key already exists', error.message)
         return
       }
+      if (error instanceof DuplicateMembershipError) {
+        sendProblem(response, 409, 'duplicate_membership', 'Membership already exists', error.message)
+        return
+      }
       if (error instanceof NodeNotFoundError) {
         sendProblem(response, 404, 'not_found', 'Node not found', error.message)
+        return
+      }
+      if (error instanceof SyntaxError) {
+        sendProblem(response, 400, 'invalid_json', 'Malformed JSON request body')
         return
       }
       if (error instanceof Error) {

@@ -28,10 +28,12 @@ export async function effectiveRank(
 ): Promise<number> {
   let rank = Number.POSITIVE_INFINITY
   let current: PrincipalRow | null = await store.getPrincipal(principalId)
+  if (!current) return 0
   const seen = new Set<string>()
 
-  for (let depth = 0; current && depth < 5; depth += 1) {
-    if (seen.has(current.id)) break
+  for (let depth = 0; ; depth += 1) {
+    if (depth >= 5) return 0
+    if (seen.has(current.id)) return 0
     seen.add(current.id)
 
     if (current.status !== 'active') return 0
@@ -45,8 +47,12 @@ export async function effectiveRank(
     const local = relevant.reduce((max, membership) => Math.max(max, RANK[membership.role]), 0)
     rank = Math.min(rank, local)
 
+    if (current.kind === 'agent' && !current.ownerPrincipalId) return 0
     if (!current.ownerPrincipalId) break
-    current = await store.getPrincipal(current.ownerPrincipalId)
+
+    const owner = await store.getPrincipal(current.ownerPrincipalId)
+    if (!owner) return 0
+    current = owner
   }
 
   return Number.isFinite(rank) ? rank : 0
@@ -63,7 +69,7 @@ export async function authorize(
   return rank >= REQUIRED[action]
 }
 
-/** Token → principal. Revoked, expired, unknown and suspended all fail closed. */
+/** Token → principal. Revoked, expired, unknown, suspended or unowned agents all fail closed. */
 export async function principalForToken(
   store: IdentityStore,
   tokenHash: string,
@@ -76,5 +82,24 @@ export async function principalForToken(
 
   const principal = await store.getPrincipal(token.principalId)
   if (!principal || principal.status !== 'active') return null
+
+  const seen = new Set<string>([principal.id])
+  let current: PrincipalRow = principal
+  let depth = 0
+
+  while (current.kind === 'agent' || current.ownerPrincipalId) {
+    if (current.kind === 'agent' && !current.ownerPrincipalId) return null
+    if (!current.ownerPrincipalId) break
+
+    depth += 1
+    if (depth >= 5) return null
+    if (seen.has(current.ownerPrincipalId)) return null
+
+    const owner = await store.getPrincipal(current.ownerPrincipalId)
+    if (!owner || owner.status !== 'active') return null
+    seen.add(owner.id)
+    current = owner
+  }
+
   return principal
 }

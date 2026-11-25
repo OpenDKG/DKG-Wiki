@@ -71,7 +71,7 @@ export interface TeamStore {
     expiresAt: string
   }): Promise<InvitationRow>
   findInvitation(tokenHash: string): Promise<InvitationRow | null>
-  acceptInvitation(id: string, principalId: string): Promise<void>
+  acceptInvitation(id: string, principalId: string): Promise<InvitationRow | null>
   upsertSummary(input: {
     moduleId: string
     workspaceId: string
@@ -257,11 +257,53 @@ function createPgTeamStore(handle: Extract<DbHandle, { dialect: 'postgres' }>): 
     },
 
     async acceptInvitation(id, principalId) {
-      await pool.query('UPDATE invitations SET accepted_at = $2, accepted_by = $3 WHERE id = $1', [
-        id,
-        new Date().toISOString(),
-        principalId
-      ])
+      const now = new Date().toISOString()
+      const client = await pool.connect()
+      try {
+        await client.query('BEGIN')
+        const { rows } = await client.query(
+          `UPDATE invitations
+              SET accepted_at = $1, accepted_by = $2
+            WHERE id = $3
+              AND accepted_at IS NULL
+              AND revoked_at IS NULL
+              AND expires_at > $1
+          RETURNING *`,
+          [now, principalId, id]
+        )
+        const claimed = rows[0]
+        if (!claimed) {
+          await client.query('ROLLBACK')
+          return null
+        }
+
+        const invitation = mapInvitation(claimed as Record<string, unknown>)
+        const existing =
+          invitation.moduleId === null
+            ? await client.query(
+                'SELECT id FROM memberships WHERE workspace_id = $1 AND principal_id = $2 AND role = $3 AND module_id IS NULL LIMIT 1',
+                [invitation.workspaceId, principalId, invitation.role]
+              )
+            : await client.query(
+                'SELECT id FROM memberships WHERE workspace_id = $1 AND principal_id = $2 AND role = $3 AND module_id = $4 LIMIT 1',
+                [invitation.workspaceId, principalId, invitation.role, invitation.moduleId]
+              )
+        if (existing.rows.length === 0) {
+          await client.query(
+            `INSERT INTO memberships (id, workspace_id, principal_id, role, module_id, created_at)
+             VALUES ($1,$2,$3,$4,$5,$6)
+             ON CONFLICT DO NOTHING`,
+            [uuidv7(), invitation.workspaceId, principalId, invitation.role, invitation.moduleId, now]
+          )
+        }
+        await client.query('COMMIT')
+        return invitation
+      } catch (error) {
+        await client.query('ROLLBACK')
+        throw error
+      } finally {
+        client.release()
+      }
     },
 
     async upsertSummary(input) {
@@ -399,9 +441,44 @@ function createSqliteTeamStore(handle: Extract<DbHandle, { dialect: 'sqlite' }>)
     },
 
     async acceptInvitation(id, principalId) {
-      raw
-        .prepare('UPDATE invitations SET accepted_at = ?, accepted_by = ? WHERE id = ?')
-        .run(new Date().toISOString(), principalId, id)
+      const now = new Date().toISOString()
+      const claim = raw.transaction(() => {
+        const info = raw
+          .prepare(
+            `UPDATE invitations
+                SET accepted_at = ?, accepted_by = ?
+              WHERE id = ?
+                AND accepted_at IS NULL
+                AND revoked_at IS NULL
+                AND expires_at > ?`
+          )
+          .run(now, principalId, id, now)
+        if (info.changes !== 1) return null
+
+        const row = raw.prepare('SELECT * FROM invitations WHERE id = ?').get(id) as Record<string, unknown>
+        const invitation = mapInvitation(row)
+        const existing =
+          invitation.moduleId === null
+            ? raw
+                .prepare(
+                  'SELECT id FROM memberships WHERE workspace_id = ? AND principal_id = ? AND role = ? AND module_id IS NULL LIMIT 1'
+                )
+                .get(invitation.workspaceId, principalId, invitation.role)
+            : raw
+                .prepare(
+                  'SELECT id FROM memberships WHERE workspace_id = ? AND principal_id = ? AND role = ? AND module_id = ? LIMIT 1'
+                )
+                .get(invitation.workspaceId, principalId, invitation.role, invitation.moduleId)
+        if (!existing) {
+          raw
+            .prepare(
+              'INSERT INTO memberships (id, workspace_id, principal_id, role, module_id, created_at) VALUES (?,?,?,?,?,?)'
+            )
+            .run(uuidv7(), invitation.workspaceId, principalId, invitation.role, invitation.moduleId, now)
+        }
+        return invitation
+      })
+      return claim()
     },
 
     async upsertSummary(input) {
