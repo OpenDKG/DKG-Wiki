@@ -1079,3 +1079,255 @@ describe('ledger and rollback', () => {
     expect(missing.status).toBe(404)
   })
 })
+
+describe('tenant and module isolation (#73)', () => {
+  it('isolates keyword search by moduleId for module-scoped callers', async () => {
+    const modB = await ctx.identity.createModule({ projectId: ctx.ids.projectId, slug: 'web', name: 'Web' })
+    const scopedUser = await ctx.identity.createPrincipal({ kind: 'human', displayName: 'Scoped' })
+    await ctx.identity.createMembership({
+      workspaceId: ctx.ids.workspaceId,
+      principalId: scopedUser.id,
+      role: 'member',
+      moduleId: ctx.ids.moduleId
+    })
+    const scopedToken = generateToken()
+    await ctx.identity.createToken({ principalId: scopedUser.id, tokenHash: hashToken(scopedToken), label: 'scoped' })
+
+    await fetch(`${ctx.base}/api/v1/nodes`, {
+      method: 'POST',
+      headers: auth(ctx.tokens.member),
+      body: nodeBody({ key: 'alpha-a', title: 'Secret token alpha', moduleId: ctx.ids.moduleId })
+    })
+    await fetch(`${ctx.base}/api/v1/nodes`, {
+      method: 'POST',
+      headers: auth(ctx.tokens.member),
+      body: nodeBody({ key: 'alpha-b', title: 'Secret token beta', moduleId: modB.id })
+    })
+    await fetch(`${ctx.base}/api/v1/nodes`, {
+      method: 'POST',
+      headers: auth(ctx.tokens.member),
+      body: nodeBody({ key: 'alpha-root', title: 'Secret token root', moduleId: null })
+    })
+
+    const scopedRes = await fetch(
+      `${ctx.base}/api/v1/search?workspaceId=${ctx.ids.workspaceId}&moduleId=${ctx.ids.moduleId}&q=Secret`,
+      { headers: auth(scopedToken) }
+    )
+    expect(scopedRes.status).toBe(200)
+    const scopedBody = (await scopedRes.json()) as { items: NodeEnvelope[] }
+    expect(scopedBody.items.map((node) => node.key)).toEqual(['alpha-a'])
+
+    const crossModule = await fetch(
+      `${ctx.base}/api/v1/search?workspaceId=${ctx.ids.workspaceId}&moduleId=${modB.id}&q=Secret`,
+      { headers: auth(scopedToken) }
+    )
+    expect(crossModule.status).toBe(403)
+  })
+
+  it('prevents cross-workspace, soft-deleted, and unauthorized links and backlinks', async () => {
+    const modB = await ctx.identity.createModule({ projectId: ctx.ids.projectId, slug: 'secret', name: 'Secret' })
+    const scopedUser = await ctx.identity.createPrincipal({ kind: 'human', displayName: 'ScopedLink' })
+    await ctx.identity.createMembership({
+      workspaceId: ctx.ids.workspaceId,
+      principalId: scopedUser.id,
+      role: 'member',
+      moduleId: ctx.ids.moduleId
+    })
+    const scopedToken = generateToken()
+    await ctx.identity.createToken({ principalId: scopedUser.id, tokenHash: hashToken(scopedToken), label: 'scoped' })
+
+    const otherProject = await ctx.identity.createProject({
+      workspaceId: ctx.ids.otherWorkspaceId,
+      slug: 'other-p',
+      name: 'Other Project'
+    })
+    const foreignNode = await ctx.store.create({
+      type: 'page',
+      workspaceId: ctx.ids.otherWorkspaceId,
+      projectId: otherProject.id,
+      key: 'foreign',
+      title: 'Foreign',
+      status: 'draft',
+      createdBy: ctx.ids.memberId
+    })
+
+    const targetNode = (await (
+      await fetch(`${ctx.base}/api/v1/nodes`, {
+        method: 'POST',
+        headers: auth(ctx.tokens.member),
+        body: nodeBody({ key: 'target', title: 'Target', moduleId: ctx.ids.moduleId })
+      })
+    ).json()) as NodeEnvelope
+
+    const hiddenSource = (await (
+      await fetch(`${ctx.base}/api/v1/nodes`, {
+        method: 'POST',
+        headers: auth(ctx.tokens.member),
+        body: nodeBody({ key: 'hidden', title: 'Hidden Source', moduleId: modB.id })
+      })
+    ).json()) as NodeEnvelope
+
+    const deletedSource = (await (
+      await fetch(`${ctx.base}/api/v1/nodes`, {
+        method: 'POST',
+        headers: auth(ctx.tokens.member),
+        body: nodeBody({ key: 'deleted-src', title: 'Deleted Source', moduleId: ctx.ids.moduleId })
+      })
+    ).json()) as NodeEnvelope
+
+    // Reject missing, cross-workspace, unauthorized module, and soft-deleted targets
+    const missingLink = await fetch(`${ctx.base}/api/v1/nodes/${targetNode.id}/links`, {
+      method: 'POST',
+      headers: auth(ctx.tokens.member),
+      body: JSON.stringify({ toNodeId: 'nonexistent', relation: 'references' })
+    })
+    expect(missingLink.status).toBe(404)
+
+    const crossWsLink = await fetch(`${ctx.base}/api/v1/nodes/${targetNode.id}/links`, {
+      method: 'POST',
+      headers: auth(ctx.tokens.member),
+      body: JSON.stringify({ toNodeId: foreignNode.id, relation: 'references' })
+    })
+    expect(crossWsLink.status).toBe(403)
+
+    const forbiddenModLink = await fetch(`${ctx.base}/api/v1/nodes/${targetNode.id}/links`, {
+      method: 'POST',
+      headers: auth(scopedToken),
+      body: JSON.stringify({ toNodeId: hiddenSource.id, relation: 'references' })
+    })
+    expect(forbiddenModLink.status).toBe(403)
+
+    // Link hiddenSource and deletedSource -> targetNode as workspace member, then delete deletedSource
+    await fetch(`${ctx.base}/api/v1/nodes/${hiddenSource.id}/links`, {
+      method: 'POST',
+      headers: auth(ctx.tokens.member),
+      body: JSON.stringify({ toNodeId: targetNode.id, relation: 'references' })
+    })
+    await fetch(`${ctx.base}/api/v1/nodes/${deletedSource.id}/links`, {
+      method: 'POST',
+      headers: auth(ctx.tokens.member),
+      body: JSON.stringify({ toNodeId: targetNode.id, relation: 'references' })
+    })
+    await fetch(`${ctx.base}/api/v1/nodes/${deletedSource.id}`, {
+      method: 'DELETE',
+      headers: { ...auth(ctx.tokens.member), 'if-match': '"1"' }
+    })
+
+    const deletedLink = await fetch(`${ctx.base}/api/v1/nodes/${targetNode.id}/links`, {
+      method: 'POST',
+      headers: auth(ctx.tokens.member),
+      body: JSON.stringify({ toNodeId: deletedSource.id, relation: 'references' })
+    })
+    expect(deletedLink.status).toBe(404)
+
+    const backlinksForScoped = (await (
+      await fetch(`${ctx.base}/api/v1/nodes/${targetNode.id}/backlinks`, {
+        headers: auth(scopedToken)
+      })
+    ).json()) as { items: { node: NodeEnvelope }[] }
+    expect(backlinksForScoped.items).toHaveLength(0)
+
+    const backlinksForMember = (await (
+      await fetch(`${ctx.base}/api/v1/nodes/${targetNode.id}/backlinks`, {
+        headers: auth(ctx.tokens.member)
+      })
+    ).json()) as { items: { node: NodeEnvelope }[] }
+    expect(backlinksForMember.items.map((item) => item.node.id)).toEqual([hiddenSource.id])
+  })
+
+  it('rejects mismatched projectId or moduleId across creation endpoints', async () => {
+    const otherProject = await ctx.identity.createProject({
+      workspaceId: ctx.ids.otherWorkspaceId,
+      slug: 'foreign-proj',
+      name: 'Foreign Project'
+    })
+    const otherModule = await ctx.identity.createModule({
+      projectId: otherProject.id,
+      slug: 'foreign-mod',
+      name: 'Foreign Mod'
+    })
+    const secondProject = await ctx.identity.createProject({
+      workspaceId: ctx.ids.workspaceId,
+      slug: 'second-proj',
+      name: 'Second Project'
+    })
+
+    expect(
+      (
+        await fetch(`${ctx.base}/api/v1/nodes`, {
+          method: 'POST',
+          headers: auth(ctx.tokens.member),
+          body: nodeBody({ key: 'bad-proj', projectId: otherProject.id })
+        })
+      ).status
+    ).toBe(400)
+
+    expect(
+      (
+        await fetch(`${ctx.base}/api/v1/nodes`, {
+          method: 'POST',
+          headers: auth(ctx.tokens.member),
+          body: nodeBody({ key: 'bad-mod', projectId: secondProject.id, moduleId: ctx.ids.moduleId })
+        })
+      ).status
+    ).toBe(400)
+
+    expect(
+      (
+        await fetch(`${ctx.base}/api/v1/tasks`, {
+          method: 'POST',
+          headers: auth(ctx.tokens.member),
+          body: JSON.stringify({
+            workspaceId: ctx.ids.workspaceId,
+            projectId: otherProject.id,
+            title: 'Cross workspace task'
+          })
+        })
+      ).status
+    ).toBe(400)
+
+    expect(
+      (
+        await fetch(`${ctx.base}/api/v1/handoffs`, {
+          method: 'POST',
+          headers: auth(ctx.tokens.member),
+          body: JSON.stringify({
+            workspaceId: ctx.ids.workspaceId,
+            projectId: ctx.ids.projectId,
+            moduleId: otherModule.id,
+            toPrincipalId: ctx.ids.memberId,
+            summary: 'bad module',
+            nextSteps: ['fix']
+          })
+        })
+      ).status
+    ).toBe(400)
+
+    expect(
+      (
+        await fetch(`${ctx.base}/api/v1/workspaces/${ctx.ids.workspaceId}/members`, {
+          method: 'POST',
+          headers: auth(ctx.tokens.admin),
+          body: JSON.stringify({
+            principalId: ctx.ids.memberId,
+            role: 'member',
+            moduleId: otherModule.id
+          })
+        })
+      ).status
+    ).toBe(400)
+
+    expect(
+      (
+        await fetch(`${ctx.base}/api/v1/workspaces/${ctx.ids.workspaceId}/invitations`, {
+          method: 'POST',
+          headers: auth(ctx.tokens.admin),
+          body: JSON.stringify({
+            role: 'member',
+            moduleId: otherModule.id
+          })
+        })
+      ).status
+    ).toBe(400)
+  })
+})

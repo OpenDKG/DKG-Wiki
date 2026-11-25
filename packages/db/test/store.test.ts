@@ -214,6 +214,30 @@ function suite(name: string, make: () => Promise<Fixture>): void {
       expect(await store.search({ workspaceId: scope.workspaceId, q: 'release' })).toHaveLength(0)
     })
 
+    it('filters search by moduleId and paginates eventsAfter', async () => {
+      const scope = fixture.scope()
+      const scoped = await page({ key: 'scoped', title: 'Alpha gateway', moduleId: scope.moduleId })
+      await page({ key: 'unscoped', title: 'Alpha root', moduleId: null })
+
+      const onlyModule = await store.search({
+        workspaceId: scope.workspaceId,
+        moduleId: scope.moduleId,
+        q: 'alpha'
+      })
+      expect(onlyModule.map((node) => node.id)).toEqual([scoped.id])
+
+      await store.update({
+        id: scoped.id,
+        expectedVersion: 1,
+        authorPrincipalId: scope.principalId,
+        patch: { title: 'Alpha gateway v2' }
+      })
+      const afterFirst = await store.eventsAfter(scope.workspaceId, 1, 1)
+      expect(afterFirst.map((event) => event.seq)).toEqual([2])
+      const afterSecond = await store.eventsAfter(scope.workspaceId, 2, 10)
+      expect(afterSecond.map((event) => event.seq)).toEqual([3])
+    })
+
     it('leases, completes and retries outbox work', async () => {
       await page()
       const scope = fixture.scope()

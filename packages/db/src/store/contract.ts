@@ -14,6 +14,7 @@ export interface NodeStore {
   links(nodeId: string): Promise<{ outgoing: NodeLink[]; incoming: NodeLink[] }>
   revisions(nodeId: string): Promise<NodeRevision[]>
   events(workspaceId: string, limit?: number): Promise<AuditEvent[]>
+  eventsAfter(workspaceId: string, afterSeq: number, limit?: number): Promise<AuditEvent[]>
   outbox(workspaceId: string, limit?: number): Promise<OutboxItem[]>
   search(query: SearchQuery): Promise<NodeEnvelope[]>
   claimOutbox(input: ClaimOutboxInput): Promise<OutboxClaim[]>
@@ -24,6 +25,7 @@ export interface NodeStore {
 
 export interface SearchQuery {
   workspaceId: string
+  moduleId?: string | null
   q: string
   limit?: number
 }

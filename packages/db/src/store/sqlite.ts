@@ -1,4 +1,4 @@
-import { and, desc, eq, isNull } from 'drizzle-orm'
+import { and, asc, desc, eq, gt, isNull } from 'drizzle-orm'
 import { uuidv7 } from '@opendkg/core'
 import type { NodeEnvelope, NodeLink, NodeRevision } from '@opendkg/shared'
 import type { SqliteHandle } from '../client.js'
@@ -406,6 +406,30 @@ export function createSqliteStore(handle: SqliteHandle): NodeStore {
         .reverse()
     },
 
+    async eventsAfter(workspaceId, afterSeq, limit = 200) {
+      return db
+        .select()
+        .from(events)
+        .where(and(eq(events.workspaceId, workspaceId), gt(events.seq, afterSeq)))
+        .orderBy(asc(events.seq))
+        .limit(limit)
+        .all()
+        .map(
+          (row): AuditEvent => ({
+            id: row.id,
+            workspaceId: row.workspaceId,
+            seq: row.seq,
+            type: row.type,
+            principalId: row.principalId,
+            nodeId: row.nodeId,
+            payload: readJson<Record<string, unknown>>(row.payloadJson, {}),
+            prevHash: row.prevHash,
+            hash: row.hash,
+            createdAt: normalizeTimestamp(row.createdAt)!
+          })
+        )
+    },
+
     async outbox(workspaceId, limit = 100) {
       return db
         .select({
@@ -427,6 +451,14 @@ export function createSqliteStore(handle: SqliteHandle): NodeStore {
       const fts = buildFtsQuery(query.q)
       if (!fts) return []
 
+      const params: unknown[] = [fts, query.workspaceId]
+      let moduleFilter = ''
+      if (query.moduleId) {
+        moduleFilter = 'AND n.module_id = ?'
+        params.push(query.moduleId)
+      }
+      params.push(query.limit ?? 20)
+
       const rows = handle.raw
         .prepare(
           `SELECT s.node_id AS id
@@ -435,10 +467,11 @@ export function createSqliteStore(handle: SqliteHandle): NodeStore {
             WHERE node_search MATCH ?
               AND n.workspace_id = ?
               AND n.deleted_at IS NULL
+              ${moduleFilter}
             ORDER BY bm25(node_search), s.node_id
             LIMIT ?`
         )
-        .all(fts, query.workspaceId, query.limit ?? 20) as { id: string }[]
+        .all(...params) as { id: string }[]
 
       const results: NodeEnvelope[] = []
       for (const row of rows) {

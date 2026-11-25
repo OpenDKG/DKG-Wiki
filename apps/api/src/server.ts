@@ -180,6 +180,39 @@ export function createApiServer(options: ApiOptions): Server {
         return false
       }
 
+      const verifyHierarchy = async (
+        workspaceId: string,
+        projectId?: string,
+        moduleId?: string | null
+      ): Promise<boolean> => {
+        if (projectId !== undefined) {
+          const project = await teams.getProject(projectId)
+          if (!project || project.workspaceId !== workspaceId) {
+            sendProblem(response, 400, 'invalid_scope', 'Project does not belong to this workspace')
+            return false
+          }
+        }
+        if (moduleId !== undefined && moduleId !== null) {
+          const mod = await teams.getModule(moduleId)
+          if (!mod) {
+            sendProblem(response, 400, 'invalid_scope', 'Module not found')
+            return false
+          }
+          if (projectId !== undefined && mod.projectId !== projectId) {
+            sendProblem(response, 400, 'invalid_scope', 'Module does not belong to this project')
+            return false
+          }
+          if (projectId === undefined) {
+            const modProject = await teams.getProject(mod.projectId)
+            if (!modProject || modProject.workspaceId !== workspaceId) {
+              sendProblem(response, 400, 'invalid_scope', 'Module does not belong to this workspace')
+              return false
+            }
+          }
+        }
+        return true
+      }
+
       if (request.method === 'GET' && url.pathname === '/healthz') {
         sendJson(response, 200, { status: 'ok', version: options.version })
         return
@@ -282,11 +315,13 @@ export function createApiServer(options: ApiOptions): Server {
         if (request.method === 'POST') {
           if (await denied('admin', workspaceId)) return
           const body = asRecord(await readJsonBody(request))
+          const moduleId = optionalString(body, 'moduleId') ?? null
+          if (!(await verifyHierarchy(workspaceId, undefined, moduleId))) return
           const membership = await identity.createMembership({
             workspaceId,
             principalId: requiredString(body, 'principalId'),
             role: requiredString(body, 'role') as never,
-            moduleId: optionalString(body, 'moduleId') ?? null
+            moduleId
           })
           sendJson(response, 201, membership)
           return
@@ -309,13 +344,15 @@ export function createApiServer(options: ApiOptions): Server {
         if (request.method === 'POST') {
           if (await denied('admin', workspaceId)) return
           const body = asRecord(await readJsonBody(request))
+          const moduleId = optionalString(body, 'moduleId') ?? null
+          if (!(await verifyHierarchy(workspaceId, undefined, moduleId))) return
           const token = generateToken()
           const expiresInHours = Number(body.expiresInHours ?? 168)
           const expiresAt = new Date(Date.now() + expiresInHours * 3_600_000).toISOString()
           const invitation = await teams.createInvitation({
             workspaceId,
             role: requiredString(body, 'role') as never,
-            moduleId: optionalString(body, 'moduleId') ?? null,
+            moduleId,
             tokenHash: hashToken(token),
             label: optionalString(body, 'label') ?? '',
             createdBy: principal!.id,
@@ -399,10 +436,13 @@ export function createApiServer(options: ApiOptions): Server {
         if (!workspaceId || !q) {
           return sendProblem(response, 400, 'missing_query', 'workspaceId and q are required')
         }
-        if (await denied('read', workspaceId, url.searchParams.get('moduleId'))) return
+        const moduleId = url.searchParams.get('moduleId') || undefined
+        if (await denied('read', workspaceId, moduleId)) return
+        if (moduleId && !(await verifyHierarchy(workspaceId, undefined, moduleId))) return
         sendJson(response, 200, {
           items: await store.search({
             workspaceId,
+            moduleId,
             q,
             limit: Number(url.searchParams.get('limit') ?? 20)
           })
@@ -436,13 +476,15 @@ export function createApiServer(options: ApiOptions): Server {
         }
         const body = asRecord(await readJsonBody(request))
         const workspaceId = requiredString(body, 'workspaceId')
+        const projectId = requiredString(body, 'projectId')
         const moduleId = optionalString(body, 'moduleId') ?? null
         if (await denied('write', workspaceId, moduleId)) return
+        if (!(await verifyHierarchy(workspaceId, projectId, moduleId))) return
 
         const node = await store.create({
           type: requiredString(body, 'type') as never,
           workspaceId,
-          projectId: requiredString(body, 'projectId'),
+          projectId,
           moduleId,
           key: requiredString(body, 'key'),
           title: optionalString(body, 'title'),
@@ -515,9 +557,18 @@ export function createApiServer(options: ApiOptions): Server {
         if (child === 'links' && request.method === 'POST') {
           if (await denied('write', node.workspaceId, node.moduleId)) return
           const body = asRecord(await readJsonBody(request))
+          const toNodeId = requiredString(body, 'toNodeId')
+          const target = await store.get(toNodeId)
+          if (!target || target.deletedAt) {
+            return sendProblem(response, 404, 'not_found', 'Target node not found')
+          }
+          if (target.workspaceId !== node.workspaceId) {
+            return sendProblem(response, 403, 'cross_workspace_link', 'Cannot link nodes across workspaces')
+          }
+          if (await denied('read', target.workspaceId, target.moduleId)) return
           const link = await store.link({
             fromNodeId: id,
-            toNodeId: requiredString(body, 'toNodeId'),
+            toNodeId,
             relation: requiredString(body, 'relation') as LinkRelation,
             createdBy: principal!.id
           })
@@ -538,7 +589,12 @@ export function createApiServer(options: ApiOptions): Server {
           const items = []
           for (const link of incoming) {
             const source = await store.get(link.fromNodeId)
-            if (source) items.push({ relation: link.relation, node: source })
+            if (!source || source.deletedAt !== null || source.workspaceId !== node.workspaceId) continue
+            const canRead = await authorize(identity, principal!.id, 'read', {
+              workspaceId: source.workspaceId,
+              moduleId: source.moduleId
+            })
+            if (canRead) items.push({ relation: link.relation, node: source })
           }
           sendJson(response, 200, { items })
           return
@@ -732,6 +788,7 @@ export function createApiServer(options: ApiOptions): Server {
           const workspaceId = requiredString(body, 'workspaceId')
           const moduleId = optionalString(body, 'moduleId') ?? null
           if (await denied('write', workspaceId, moduleId)) return
+          if (!(await verifyHierarchy(workspaceId, undefined, moduleId))) return
 
           const agent = await identity.createPrincipal({
             kind: 'agent',
@@ -793,13 +850,15 @@ export function createApiServer(options: ApiOptions): Server {
         }
         const body = asRecord(await readJsonBody(request))
         const workspaceId = requiredString(body, 'workspaceId')
+        const projectId = requiredString(body, 'projectId')
         const moduleId = optionalString(body, 'moduleId') ?? null
         if (await denied('write', workspaceId, moduleId)) return
+        if (!(await verifyHierarchy(workspaceId, projectId, moduleId))) return
 
         const task = await store.create({
           type: 'task',
           workspaceId,
-          projectId: requiredString(body, 'projectId'),
+          projectId,
           moduleId,
           key: `task/${randomUUID()}`,
           title: requiredString(body, 'title'),
@@ -913,8 +972,10 @@ export function createApiServer(options: ApiOptions): Server {
         }
         const body = asRecord(await readJsonBody(request))
         const workspaceId = requiredString(body, 'workspaceId')
+        const projectId = requiredString(body, 'projectId')
         const moduleId = optionalString(body, 'moduleId') ?? null
         if (await denied('write', workspaceId, moduleId)) return
+        if (!(await verifyHierarchy(workspaceId, projectId, moduleId))) return
 
         const blockers = Array.isArray(body.blockers) ? (body.blockers as string[]) : []
         const nextSteps = Array.isArray(body.nextSteps) ? (body.nextSteps as string[]) : []
@@ -927,7 +988,7 @@ export function createApiServer(options: ApiOptions): Server {
         const handoff = await store.create({
           type: 'handoff',
           workspaceId,
-          projectId: requiredString(body, 'projectId'),
+          projectId,
           moduleId,
           key: `handoff/${randomUUID()}`,
           title: summary,
@@ -1038,6 +1099,7 @@ export function createApiServer(options: ApiOptions): Server {
           const workspaceId = requiredString(body, 'workspaceId')
           const moduleId = optionalString(body, 'moduleId') ?? null
           if (await denied('admin', workspaceId, moduleId)) return
+          if (!(await verifyHierarchy(workspaceId, undefined, moduleId))) return
           const repository = await github.createRepository({
             workspaceId,
             moduleId,

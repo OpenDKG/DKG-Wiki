@@ -1,4 +1,4 @@
-import { and, desc, eq, isNull, sql } from 'drizzle-orm'
+import { and, asc, desc, eq, gt, isNull, sql } from 'drizzle-orm'
 import { uuidv7 } from '@opendkg/core'
 import type { NodeEnvelope, NodeLink, NodeRevision } from '@opendkg/shared'
 import type { PgHandle } from '../client.js'
@@ -424,6 +424,30 @@ export function createPgStore(handle: PgHandle): NodeStore {
         .reverse()
     },
 
+    async eventsAfter(workspaceId, afterSeq, limit = 200) {
+      const rows = await db
+        .select()
+        .from(events)
+        .where(and(eq(events.workspaceId, workspaceId), gt(events.seq, afterSeq)))
+        .orderBy(asc(events.seq))
+        .limit(limit)
+
+      return rows.map(
+        (row): AuditEvent => ({
+          id: row.id,
+          workspaceId: row.workspaceId,
+          seq: row.seq,
+          type: row.type,
+          principalId: row.principalId,
+          nodeId: row.nodeId,
+          payload: readJson<Record<string, unknown>>(row.payloadJson, {}),
+          prevHash: row.prevHash,
+          hash: row.hash,
+          createdAt: normalizeTimestamp(row.createdAt)!
+        })
+      )
+    },
+
     async outbox(workspaceId, limit = 100) {
       const rows = await db
         .select({
@@ -444,6 +468,7 @@ export function createPgStore(handle: PgHandle): NodeStore {
 
     async search(query) {
       const limit = query.limit ?? 20
+      const moduleFilter = query.moduleId ? sql`AND n.module_id = ${query.moduleId}` : sql``
       const result = await db.execute(sql`
         SELECT s.node_id AS id
           FROM node_search s
@@ -451,6 +476,7 @@ export function createPgStore(handle: PgHandle): NodeStore {
          WHERE s.search_vector @@ plainto_tsquery('simple', ${query.q})
            AND n.workspace_id = ${query.workspaceId}
            AND n.deleted_at IS NULL
+           ${moduleFilter}
          ORDER BY ts_rank(s.search_vector, plainto_tsquery('simple', ${query.q})) DESC
          LIMIT ${limit}
       `)
