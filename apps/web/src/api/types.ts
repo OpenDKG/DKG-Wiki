@@ -266,6 +266,25 @@ export interface HeatmapCell {
   count: number
 }
 
+export interface LedgerVerifyResult {
+  workspaceId: string
+  valid: boolean
+  checkedCount: number
+  brokenAtSeq: number | null
+  reason: string | null
+}
+
+export interface RollbackGroupTarget {
+  nodeId: string
+  version: number
+}
+
+export interface RollbackGroupResponse {
+  rollbackGroupId: string
+  reason: string | null
+  items: NodeEnvelope[]
+}
+
 export type StudioArtifactKind = 'briefing' | 'architecture' | 'timeline' | 'mindmap'
 
 export interface NotebookCitation {
