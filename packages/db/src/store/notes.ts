@@ -11,6 +11,98 @@ export interface StructuredNoteMeta {
   action_items?: { text: string; done: boolean; assignee: string | null }[]
   auto_tags?: string[]
   related_note_ids?: string[]
+  semantic_terms?: Record<string, number>
+}
+
+const SEMANTIC_STOP_WORDS = new Set([
+  'the', 'and', 'for', 'that', 'with', 'this', 'from', 'have', 'are', 'was', 'were',
+  'not', 'but', 'you', 'your', 'about', 'into', 'than', 'then', 'they', 'their', 'what',
+  'when', 'where', 'which', 'while', 'will', 'would', 'could', 'should'
+])
+
+/** Build an L2-normalized term-frequency vector for Tier 2 cosine similarity ranking. */
+export function extractSemanticVector(text: string, maxTerms = 24): Record<string, number> {
+  const counts = new Map<string, number>()
+  const tokens = text
+    .toLowerCase()
+    .replace(/[^a-z0-9_-]+/g, ' ')
+    .split(/\s+/)
+    .filter((tok) => tok.length >= 3 && !SEMANTIC_STOP_WORDS.has(tok) && !/^\d+$/.test(tok))
+
+  for (const tok of tokens) {
+    counts.set(tok, (counts.get(tok) ?? 0) + 1)
+  }
+  if (counts.size === 0) return {}
+
+  const top = [...counts.entries()]
+    .sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0]))
+    .slice(0, maxTerms)
+  const norm = Math.sqrt(top.reduce((acc, [, weight]) => acc + weight * weight, 0))
+  if (norm === 0) return {}
+
+  const vector: Record<string, number> = {}
+  for (const [term, weight] of top) {
+    vector[term] = Number((weight / norm).toFixed(6))
+  }
+  return vector
+}
+
+/** Cosine similarity in [0, 1] between two sparse term-weight vectors. */
+export function cosineSimilarity(
+  a: Record<string, number> | undefined,
+  b: Record<string, number> | undefined
+): number {
+  if (!a || !b) return 0
+  let dot = 0
+  let normA = 0
+  let normB = 0
+  for (const [k, v] of Object.entries(a)) {
+    if (!Number.isFinite(v) || v <= 0) continue
+    normA += v * v
+    const bv = b[k]
+    if (typeof bv === 'number' && Number.isFinite(bv) && bv > 0) dot += v * bv
+  }
+  for (const v of Object.values(b)) {
+    if (Number.isFinite(v) && v > 0) normB += v * v
+  }
+  if (dot === 0 || normA === 0 || normB === 0) return 0
+  return dot / Math.sqrt(normA * normB)
+}
+
+function rankNotesByRelevance(input: {
+  rows: Record<string, unknown>[]
+  queryText: string
+  limit: number
+  offset: number
+}): EnrichedNoteItem[] {
+  const queryVec = extractSemanticVector(input.queryText, 32)
+  const hasVec = Object.keys(queryVec).length > 0
+
+  const scored = input.rows.map((row) => {
+    const item = mapEnrichedNote(row)
+    const sqlScore = Number(row.sql_relevance_score ?? 0)
+    const itemVec =
+      item.structuredMeta.semantic_terms && Object.keys(item.structuredMeta.semantic_terms).length > 0
+        ? item.structuredMeta.semantic_terms
+        : extractSemanticVector(`${item.title} ${item.body}`)
+    const cosine = hasVec ? cosineSimilarity(queryVec, itemVec) : 0
+    const isPinned = Boolean(row.profile_is_pinned) || item.meta.pinned === true
+    return {
+      item,
+      totalScore: sqlScore + cosine * 8.0,
+      isPinned
+    }
+  })
+
+  scored.sort(
+    (a, b) =>
+      b.totalScore - a.totalScore ||
+      Number(b.isPinned) - Number(a.isPinned) ||
+      b.item.updatedAt.localeCompare(a.item.updatedAt) ||
+      b.item.id.localeCompare(a.item.id)
+  )
+
+  return scored.slice(input.offset, input.offset + input.limit).map((entry) => entry.item)
 }
 
 export interface NoteProfileRow {
@@ -264,6 +356,7 @@ function createSqliteNoteStore(handle: Extract<DbHandle, { dialect: 'sqlite' }>)
       const sort = query.sort ?? 'pinned'
       let selectScore = ''
       const scoreParams: unknown[] = []
+      const trimmedQ = query.q?.trim() ?? ''
       let orderClause = `ORDER BY MAX(COALESCE(p.is_pinned, 0), COALESCE(json_extract(n.meta_json, '$.pinned'), 0)) DESC,
                                   COALESCE(p.pin_order, '~') ASC,
                                   n.updated_at DESC,
@@ -277,7 +370,6 @@ function createSqliteNoteStore(handle: Extract<DbHandle, { dialect: 'sqlite' }>)
         orderClause = `ORDER BY COALESCE(p.last_cited_at, '') DESC, n.updated_at DESC, n.id DESC`
       } else if (sort === 'relevance') {
         const terms: string[] = []
-        const trimmedQ = query.q?.trim() ?? ''
         const fts = trimmedQ ? buildFtsQuery(trimmedQ) : ''
         if (fts) {
           terms.push(
@@ -305,16 +397,20 @@ function createSqliteNoteStore(handle: Extract<DbHandle, { dialect: 'sqlite' }>)
           scoreParams.push(query.contextNodeId)
         }
         const scoreExpr = terms.length > 0 ? terms.join(' + ') : '0.0'
-        selectScore = `, (${scoreExpr}) AS relevance_score`
-        orderClause = `ORDER BY relevance_score DESC, COALESCE(p.is_pinned, 0) DESC, n.updated_at DESC, n.id DESC`
+        selectScore = `, (${scoreExpr}) AS sql_relevance_score`
+        orderClause = `ORDER BY sql_relevance_score DESC, COALESCE(p.is_pinned, 0) DESC, n.updated_at DESC, n.id DESC`
       }
 
       const limit = query.limit ?? 100
       const offset = query.offset ?? 0
+      const useSemanticRerank = sort === 'relevance' && Boolean(trimmedQ || query.contextNodeId)
+      const fetchLimit = useSemanticRerank ? Math.max(limit + offset, 500) : limit
+      const fetchOffset = useSemanticRerank ? 0 : offset
 
       const rows = raw
         .prepare(
           `SELECT n.*,
+                  COALESCE(p.is_pinned, 0) AS profile_is_pinned,
                   p.pin_order AS profile_pin_order,
                   p.color_token AS profile_color_token,
                   p.verification_status AS profile_verification_status,
@@ -328,7 +424,23 @@ function createSqliteNoteStore(handle: Extract<DbHandle, { dialect: 'sqlite' }>)
             ${orderClause}
             LIMIT ? OFFSET ?`
         )
-        .all(...scoreParams, ...params, limit, offset) as Record<string, unknown>[]
+        .all(...scoreParams, ...params, fetchLimit, fetchOffset) as Record<string, unknown>[]
+
+      if (useSemanticRerank) {
+        let contextText = ''
+        if (query.contextNodeId) {
+          const ctxRow = raw
+            .prepare('SELECT title, body FROM nodes WHERE id = ? AND workspace_id = ?')
+            .get(query.contextNodeId, query.workspaceId) as { title?: string; body?: string } | undefined
+          if (ctxRow) contextText = `${ctxRow.title ?? ''} ${ctxRow.body ?? ''}`
+        }
+        return rankNotesByRelevance({
+          rows,
+          queryText: `${trimmedQ} ${contextText}`.trim(),
+          limit,
+          offset
+        })
+      }
 
       return rows.map(mapEnrichedNote)
     }
@@ -429,11 +541,11 @@ function createPgNoteStore(handle: Extract<DbHandle, { dialect: 'postgres' }>): 
       }
 
       const sort = query.sort ?? 'pinned'
+      const trimmedQ = query.q?.trim() ?? ''
       let joinSearch = ''
       let selectScore = ''
       if (sort === 'relevance') {
         const terms: string[] = []
-        const trimmedQ = query.q?.trim() ?? ''
         if (trimmedQ) {
           const pQ = add(trimmedQ)
           joinSearch = 'LEFT JOIN node_search s ON s.node_id = n.id'
@@ -456,7 +568,7 @@ function createPgNoteStore(handle: Extract<DbHandle, { dialect: 'postgres' }>): 
                WHERE l1.from_node_id = n.id AND l2.from_node_id = ${pCtx}) * 2.0)`
           )
         }
-        selectScore = `, (${terms.length > 0 ? terms.join(' + ') : '0.0'}) AS relevance_score`
+        selectScore = `, (${terms.length > 0 ? terms.join(' + ') : '0.0'}) AS sql_relevance_score`
       }
 
       const where = [`n.workspace_id = $1`, `n.type = 'note'`, `n.deleted_at IS NULL`]
@@ -504,14 +616,18 @@ function createPgNoteStore(handle: Extract<DbHandle, { dialect: 'postgres' }>): 
       } else if (sort === 'cited') {
         orderClause = 'ORDER BY p.last_cited_at DESC NULLS LAST, n.updated_at DESC, n.id DESC'
       } else if (sort === 'relevance') {
-        orderClause = 'ORDER BY relevance_score DESC, COALESCE(p.is_pinned, false) DESC, n.updated_at DESC, n.id DESC'
+        orderClause = 'ORDER BY sql_relevance_score DESC, COALESCE(p.is_pinned, false) DESC, n.updated_at DESC, n.id DESC'
       }
 
-      const pLimit = add(query.limit ?? 100)
-      const pOffset = add(query.offset ?? 0)
+      const limit = query.limit ?? 100
+      const offset = query.offset ?? 0
+      const useSemanticRerank = sort === 'relevance' && Boolean(trimmedQ || query.contextNodeId)
+      const pLimit = add(useSemanticRerank ? Math.max(limit + offset, 500) : limit)
+      const pOffset = add(useSemanticRerank ? 0 : offset)
 
       const { rows } = await pool.query(
         `SELECT n.*,
+                COALESCE(p.is_pinned, false) AS profile_is_pinned,
                 p.pin_order AS profile_pin_order,
                 p.color_token AS profile_color_token,
                 p.verification_status AS profile_verification_status,
@@ -527,6 +643,24 @@ function createPgNoteStore(handle: Extract<DbHandle, { dialect: 'postgres' }>): 
           LIMIT ${pLimit} OFFSET ${pOffset}`,
         params
       )
+
+      if (useSemanticRerank) {
+        let contextText = ''
+        if (query.contextNodeId) {
+          const ctxRes = await pool.query<{ title: string | null; body: string | null }>(
+            'SELECT title, body FROM nodes WHERE id = $1 AND workspace_id = $2',
+            [query.contextNodeId, query.workspaceId]
+          )
+          const ctxRow = ctxRes.rows[0]
+          if (ctxRow) contextText = `${ctxRow.title ?? ''} ${ctxRow.body ?? ''}`
+        }
+        return rankNotesByRelevance({
+          rows: rows as Record<string, unknown>[],
+          queryText: `${trimmedQ} ${contextText}`.trim(),
+          limit,
+          offset
+        })
+      }
 
       return rows.map((row) => mapEnrichedNote(row as Record<string, unknown>))
     }

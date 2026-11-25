@@ -128,7 +128,7 @@ const VALID_NOTE_SORTS = new Set<NoteSortMode>(['pinned', 'relevance', 'updated'
 export function createApiServer(options: ApiOptions): Server {
   const { store, identity, teams, proposals, tasks, github, ledger, notes } = options
   const presence = options.presence ?? new PresenceTracker()
-  const enrichment = notes ? createNoteEnrichmentWorker({ store, notes }) : null
+  const enrichment = notes ? createNoteEnrichmentWorker({ store, notes, enricher: options.noteEnricher }) : null
   let defaultGithubReconciler: GithubReconciler | undefined = options.githubReconciler
   const getGithubReconciler = (): GithubReconciler => {
     if (!defaultGithubReconciler) {

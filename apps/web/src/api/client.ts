@@ -408,6 +408,7 @@ export class ApiClient {
     opts: {
       sort?: NoteSortMode
       q?: string
+      contextNodeId?: string
       tag?: string
       pinned?: boolean
       colorToken?: string
@@ -419,6 +420,7 @@ export class ApiClient {
     const params = new URLSearchParams({ workspaceId })
     if (opts.sort) params.set('sort', opts.sort)
     if (opts.q) params.set('q', opts.q)
+    if (opts.contextNodeId) params.set('contextNodeId', opts.contextNodeId)
     if (opts.tag) params.set('tag', opts.tag)
     if (opts.pinned) params.set('pinned', 'true')
     if (opts.colorToken) params.set('colorToken', opts.colorToken)
@@ -431,7 +433,15 @@ export class ApiClient {
   pinNote(
     noteId: string,
     pinned: boolean,
-    opts: number | { order?: number; beforeOrder?: string; afterOrder?: string; colorToken?: string | null } = {}
+    opts:
+      | number
+      | {
+          order?: number
+          beforeOrder?: string | null
+          afterOrder?: string | null
+          colorToken?: string | null
+          verificationStatus?: VerificationStatus
+        } = {}
   ): Promise<EnrichedNoteItem> {
     const payload = typeof opts === 'number' ? { pinned, order: opts } : { pinned, ...opts }
     return this.request(`/api/v1/notes/${encodeURIComponent(noteId)}/pin`, {
