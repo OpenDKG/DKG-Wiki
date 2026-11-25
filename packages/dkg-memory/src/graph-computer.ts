@@ -115,6 +115,7 @@ export interface GraphComputerProgramInfo {
 
 export interface GraphComputerExecutionRecord {
   invocationId: string
+  workspaceId?: string
   operationIri: string
   programIri: string
   executionMode: 'dkg-daemon-wasm' | 'local-wasm-sandbox'
@@ -419,13 +420,21 @@ export class GraphComputerClient {
     ]
   }
 
-  listExecutions(limit = 50): GraphComputerExecutionRecord[] {
-    return this.executions.slice(0, limit)
+  listExecutions(
+    limitOrOptions: number | { workspaceId?: string; limit?: number } = 50
+  ): GraphComputerExecutionRecord[] {
+    if (typeof limitOrOptions === 'number') {
+      return this.executions.slice(0, limitOrOptions)
+    }
+    const filtered = limitOrOptions.workspaceId
+      ? this.executions.filter((rec) => rec.workspaceId === limitOrOptions.workspaceId)
+      : this.executions
+    return filtered.slice(0, limitOrOptions.limit ?? 50)
   }
 
   private recordExecution(rec: GraphComputerExecutionRecord): GraphComputerExecutionRecord {
     this.executions.unshift(rec)
-    if (this.executions.length > 50) this.executions.length = 50
+    if (this.executions.length > 200) this.executions.length = 200
     return rec
   }
 
@@ -526,6 +535,7 @@ export class GraphComputerClient {
     const durationMs = Math.max(report.wasm.durationMs, Math.round((performance.now() - startedAt) * 1000) / 1000)
     const execution = this.recordExecution({
       invocationId: `gc-${randomUUID().slice(0, 12)}`,
+      workspaceId: input.node.workspaceId,
       operationIri: REVISION_VERIFIER_OPERATION_IRI,
       programIri: REVISION_VERIFIER_PROGRAM_IRI,
       executionMode: remote ? 'dkg-daemon-wasm' : 'local-wasm-sandbox',
@@ -577,6 +587,7 @@ export class GraphComputerClient {
 
     const execution = this.recordExecution({
       invocationId: `gc-${randomUUID().slice(0, 12)}`,
+      workspaceId: input.workspaceId,
       operationIri: REVISION_VERIFIER_OPERATION_IRI,
       programIri: REVISION_VERIFIER_PROGRAM_IRI,
       executionMode: remote ? 'dkg-daemon-wasm' : 'local-wasm-sandbox',

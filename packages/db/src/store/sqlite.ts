@@ -674,6 +674,10 @@ export function createSqliteStore(handle: SqliteHandle): NodeStore {
       if (query.moduleId) {
         moduleFilter = 'AND n.module_id = ?'
         params.push(query.moduleId)
+      } else if (query.allowedModuleIds !== undefined) {
+        if (query.allowedModuleIds.length === 0) return []
+        moduleFilter = `AND n.module_id IN (${query.allowedModuleIds.map(() => '?').join(', ')})`
+        params.push(...query.allowedModuleIds)
       }
       params.push(query.limit ?? 20)
 

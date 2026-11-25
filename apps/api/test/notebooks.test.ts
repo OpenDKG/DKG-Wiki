@@ -6,6 +6,7 @@ import {
   createGithubStore,
   createIdentityStore,
   createLedgerStore,
+  createMemoryStore,
   createNodeStore,
   createNotebookStore,
   createNoteStore,
@@ -20,6 +21,7 @@ import {
   type NotebookStore,
   type NoteStore
 } from '@opendkg/db'
+import { FakeDkgAdapter, MemoryService, type DkgAdapter } from '@opendkg/dkg-memory'
 import { generateToken, hashToken } from '@opendkg/identity'
 import { createApiServer } from '../src/server.js'
 import {
@@ -51,7 +53,7 @@ interface Ctx {
   close(): Promise<void>
 }
 
-async function startNotebookApi(): Promise<Ctx> {
+async function startNotebookApi(opts: { omitMemory?: boolean; dkgAdapter?: DkgAdapter } = {}): Promise<Ctx> {
   const handle = openSqliteDatabase(':memory:')
   await migrate(handle)
   const store = createNodeStore(handle)
@@ -63,6 +65,8 @@ async function startNotebookApi(): Promise<Ctx> {
   const ledger = createLedgerStore(handle)
   const notes = createNoteStore(handle)
   const notebooks = createNotebookStore(handle)
+  const memoryStore = createMemoryStore(handle)
+  const memory = opts.omitMemory ? undefined : new MemoryService(memoryStore, opts.dkgAdapter ?? new FakeDkgAdapter())
 
   const workspace = await identity.createWorkspace({ slug: 'team', name: 'Team' })
   const project = await identity.createProject({ workspaceId: workspace.id, slug: 'core', name: 'Core' })
@@ -103,7 +107,9 @@ async function startNotebookApi(): Promise<Ctx> {
     github,
     ledger,
     notes,
-    notebooks
+    notebooks,
+    memory,
+    memoryStore
   })
   await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve))
   const { port } = server.address() as AddressInfo
@@ -477,7 +483,7 @@ describe('Notebook HTTP API end-to-end (#51)', () => {
     expect(agentPublish.status).toBe(403)
     expect(agentPublish.json.code).toBe('human_approval_required')
 
-    // Promote as human with publishToArchive=true succeeds & indexes as note_promoted
+    // Promote as human with publishToArchive=true succeeds & indexes as note_promoted with real confirmed dkgRef
     const promoteRes = await req(
       ctx,
       'POST',
@@ -486,10 +492,15 @@ describe('Notebook HTTP API end-to-end (#51)', () => {
       { publishToArchive: true }
     )
     expect(promoteRes.status).toBe(201)
+    expect(promoteRes.json.publishedToArchive).toBe(true)
+    expect(typeof promoteRes.json.dkgRef).toBe('string')
     expect((promoteRes.json.source as Record<string, unknown>).sourceType).toBe('note_promoted')
+    expect((promoteRes.json.source as Record<string, unknown>).dkgUal).toBe(promoteRes.json.dkgRef)
     expect((promoteRes.json.notebookNote as Record<string, unknown>).promotedSourceId).toBe(
       (promoteRes.json.source as Record<string, unknown>).id
     )
+    expect((await ctx.store.get(pinnedNodeId))?.status).toBe('published')
+    expect((await ctx.store.get(pinnedNodeId))?.dkgRef).toBe(promoteRes.json.dkgRef)
     expect((await ctx.notes.getProfile(pinnedNodeId))?.verificationStatus).toBe('dkg_verified')
 
     // Hydrate notebook shows persisted messages, sources, notes, and editorDraft
@@ -508,5 +519,80 @@ describe('Notebook HTTP API end-to-end (#51)', () => {
       ctx.tokens.member
     )
     expect(delRes.status).toBe(200)
+  })
+
+  it('fails closed on archive promotion when memory is unconfigured (503) or archive adapter fails (502) (#106)', async () => {
+    // 1. Missing memory service -> 503 memory_unavailable, zero false verified/published state
+    const noMem = await startNotebookApi({ omitMemory: true })
+    try {
+      const nbRes = await req(noMem, 'POST', '/api/v1/notebooks', noMem.tokens.member, {
+        workspaceId: noMem.ids.workspaceId,
+        projectId: noMem.ids.projectId,
+        moduleId: noMem.ids.moduleId,
+        title: 'No Memory NB'
+      })
+      const nbId = String(nbRes.json.id)
+      const noteRes = await req(noMem, 'POST', `/api/v1/notebooks/${nbId}/notes`, noMem.tokens.member, {
+        title: 'Unarchived Note',
+        body: 'Should remain local draft if archive unavailable'
+      })
+      const nbNoteId = String((noteRes.json.notebookNote as { id: string }).id)
+      const noteNodeId = String((noteRes.json.node as { id: string }).id)
+
+      const fail503 = await req(
+        noMem,
+        'POST',
+        `/api/v1/notebooks/${nbId}/notes/${nbNoteId}/promote`,
+        noMem.tokens.member,
+        { publishToArchive: true }
+      )
+      expect(fail503.status).toBe(503)
+      expect(fail503.json.code).toBe('memory_unavailable')
+      expect((await noMem.store.get(noteNodeId))?.status).toBe('active')
+      const noMemVerif = (await noMem.notes.getProfile(noteNodeId))?.verificationStatus
+      expect(noMemVerif).not.toBe('dkg_verified')
+      expect(['local_draft', 'indexed']).toContain(noMemVerif)
+    } finally {
+      await noMem.close()
+    }
+
+    // 2. Failing DKG archive adapter -> 502 archive_failed, never marks dkg_verified or published
+    const failingAdapter = new FakeDkgAdapter()
+    failingAdapter.archive = async () => {
+      throw new Error('DKG archive edge node offline')
+    }
+    const failMem = await startNotebookApi({ dkgAdapter: failingAdapter })
+    try {
+      const nbRes = await req(failMem, 'POST', '/api/v1/notebooks', failMem.tokens.member, {
+        workspaceId: failMem.ids.workspaceId,
+        projectId: failMem.ids.projectId,
+        moduleId: failMem.ids.moduleId,
+        title: 'Fail Archive NB'
+      })
+      const nbId = String(nbRes.json.id)
+      const noteRes = await req(failMem, 'POST', `/api/v1/notebooks/${nbId}/notes`, failMem.tokens.member, {
+        title: 'Failing Archive Note',
+        body: 'Must fail closed'
+      })
+      const nbNoteId = String((noteRes.json.notebookNote as { id: string }).id)
+      const noteNodeId = String((noteRes.json.node as { id: string }).id)
+
+      const fail502 = await req(
+        failMem,
+        'POST',
+        `/api/v1/notebooks/${nbId}/notes/${nbNoteId}/promote`,
+        failMem.tokens.member,
+        { publishToArchive: true }
+      )
+      expect(fail502.status).toBe(502)
+      expect(fail502.json.code).toBe('archive_failed')
+      expect((await failMem.store.get(noteNodeId))?.status).toBe('active')
+      expect((await failMem.store.get(noteNodeId))?.dkgRef).toBeNull()
+      const failMemVerif = (await failMem.notes.getProfile(noteNodeId))?.verificationStatus
+      expect(failMemVerif).not.toBe('dkg_verified')
+      expect(['local_draft', 'indexed']).toContain(failMemVerif)
+    } finally {
+      await failMem.close()
+    }
   })
 })

@@ -729,6 +729,7 @@ export interface WasmKernelMetadata {
 
 export interface GraphComputerExecutionRecord {
   invocationId: string
+  workspaceId?: string
   operationIri: string
   programIri: string
   executionMode: 'dkg-daemon-wasm' | 'local-wasm-sandbox'

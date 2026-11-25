@@ -232,6 +232,8 @@ function asObject(body: unknown): Record<string, unknown> {
 }
 
 const ACTIVE_OR_HTML_MIME_PREFIXES = ['text/html', 'application/xhtml', 'image/svg+xml', 'application/javascript']
+const ALLOWED_EXTRACTION_TARGET_TYPES = new Set(['page', 'note', 'decision'])
+const PUBLISHED_STATUSES = new Set(['published', 'approved', 'archived'])
 
 function isUnsafeInlineMime(mimeType: string): boolean {
   const lower = mimeType.toLowerCase()
@@ -364,33 +366,106 @@ export async function handleDocumentRoutes(ctx: DocumentRouteContext): Promise<b
     const approvedTitle =
       typeof body.title === 'string' && body.title.trim().length > 0 ? body.title.trim() : extraction.proposedTitle
     const approvedBody = typeof body.body === 'string' ? body.body : extraction.proposedBody
-    const targetType = body.targetType === 'note' ? 'note' : extraction.targetType === 'note' ? 'note' : 'page'
+
+    const rawTargetType = body.targetType !== undefined ? body.targetType : extraction.targetType
+    if (typeof rawTargetType !== 'string' || !ALLOWED_EXTRACTION_TARGET_TYPES.has(rawTargetType)) {
+      sendProblem(response, 400, 'invalid_target_type', 'targetType must be one of page, note, decision')
+      return true
+    }
+    const targetType = rawTargetType as 'page' | 'note' | 'decision'
     const publishToArchive = body.publishToArchive === true
+    if (publishToArchive && !ctx.memory) {
+      sendProblem(response, 503, 'memory_unavailable', 'DKG memory service is not configured')
+      return true
+    }
+
     const explicitTargetNodeId =
       typeof body.targetNodeId === 'string' && body.targetNodeId.length > 0
         ? body.targetNodeId
         : extraction.targetNodeId
 
-    let promotedNode: NodeEnvelope
+    let linkedProposal: ProposalRow | null = null
+    if (extraction.proposalId) {
+      linkedProposal = await proposals.get(extraction.proposalId)
+      if (!linkedProposal || linkedProposal.status !== 'open') {
+        sendProblem(response, 409, 'proposal_closed', 'Linked proposal is no longer open')
+        return true
+      }
+      if (explicitTargetNodeId && linkedProposal.nodeId !== explicitTargetNodeId) {
+        sendProblem(
+          response,
+          409,
+          'proposal_target_mismatch',
+          'Approval targetNodeId does not match the staged proposal target'
+        )
+        return true
+      }
+      const anchorNode = await store.get(linkedProposal.nodeId)
+      if (!anchorNode || anchorNode.deletedAt !== null || anchorNode.workspaceId !== doc.workspaceId) {
+        sendProblem(response, 404, 'not_found', 'Proposal target node not found')
+        return true
+      }
+      if (anchorNode.version !== linkedProposal.baseVersion) {
+        sendProblem(
+          response,
+          409,
+          'stale_proposal',
+          'Target node changed since this extraction proposal was staged'
+        )
+        return true
+      }
+    }
+
+    let targetNode: NodeEnvelope | null = null
     if (explicitTargetNodeId) {
-      const target = await store.get(explicitTargetNodeId)
-      if (!target || target.deletedAt !== null) {
+      targetNode = await store.get(explicitTargetNodeId)
+      if (!targetNode || targetNode.deletedAt !== null) {
         sendProblem(response, 404, 'not_found', 'Target node not found')
         return true
       }
-      if (target.workspaceId !== doc.workspaceId) {
+      if (targetNode.workspaceId !== doc.workspaceId) {
         sendProblem(response, 403, 'cross_workspace_target', 'Cannot promote into another workspace')
         return true
       }
-      if (await ctx.denied('write', target.workspaceId, target.moduleId)) return true
+      if (await ctx.denied('write', targetNode.workspaceId, targetNode.moduleId)) return true
+      if (!ALLOWED_EXTRACTION_TARGET_TYPES.has(targetNode.type) || targetNode.status === 'archived') {
+        sendProblem(
+          response,
+          409,
+          'proposal_target_mismatch',
+          'Extraction target node type or archived status cannot be updated'
+        )
+        return true
+      }
+      if (body.targetType !== undefined && body.targetType !== targetNode.type) {
+        sendProblem(response, 409, 'proposal_target_mismatch', 'targetType does not match existing target node type')
+        return true
+      }
+      if (!linkedProposal && PUBLISHED_STATUSES.has(targetNode.status)) {
+        sendProblem(
+          response,
+          409,
+          'proposal_target_mismatch',
+          'Published target nodes require an open proposal bound to baseVersion'
+        )
+        return true
+      }
+      if (typeof body.baseVersion === 'number' && body.baseVersion !== targetNode.version) {
+        sendProblem(response, 409, 'version_conflict', 'Target node version changed since review started')
+        return true
+      }
+    }
+
+    let promotedNode: NodeEnvelope
+    if (targetNode) {
+      const expectedVersion = linkedProposal ? linkedProposal.baseVersion : targetNode.version
       promotedNode = await store.update({
-        id: target.id,
-        expectedVersion: target.version,
+        id: targetNode.id,
+        expectedVersion,
         authorPrincipalId: principal.id,
         patch: {
           title: approvedTitle,
-          body: approvedBody,
-          status: publishToArchive ? 'published' : target.status
+          body: approvedBody
         }
       })
     } else {
@@ -402,7 +477,7 @@ export async function handleDocumentRoutes(ctx: DocumentRouteContext): Promise<b
         key: `${targetType}/doc-${doc.id.slice(0, 8)}-${randomUUID().slice(0, 8)}`,
         title: approvedTitle,
         body: approvedBody,
-        status: targetType === 'note' ? (publishToArchive ? 'published' : 'active') : publishToArchive ? 'published' : 'draft',
+        status: targetType === 'note' ? 'active' : 'draft',
         createdBy: principal.id,
         meta: {
           documentId: doc.id,
@@ -421,19 +496,6 @@ export async function handleDocumentRoutes(ctx: DocumentRouteContext): Promise<b
       }
     }
 
-    let decidedProposal: ProposalRow | null = null
-    if (extraction.proposalId) {
-      decidedProposal = await proposals.decide(extraction.proposalId, 'accepted', principal.id, note)
-    }
-
-    const updatedExtraction = await documents.decideExtraction({
-      id: extraction.id,
-      status: 'approved',
-      decidedBy: principal.id,
-      decisionNote: note,
-      promotedNodeId: promotedNode.id
-    })
-
     let swmPromoted = false
     let archivePromoted = false
     if (ctx.memory) {
@@ -451,18 +513,39 @@ export async function handleDocumentRoutes(ctx: DocumentRouteContext): Promise<b
 
         if (publishToArchive) {
           const manifest = await ctx.memory.promoteToArchive(ref)
-          if (manifest.state === 'CONFIRMED' && manifest.dkgRef) {
-            promotedNode = await store.update({
-              id: promotedNode.id,
-              expectedVersion: promotedNode.version,
-              authorPrincipalId: principal.id,
-              patch: { dkgRef: manifest.dkgRef }
+          if (manifest.state !== 'CONFIRMED' || !manifest.dkgRef) {
+            sendJson(response, 502, {
+              type: 'about:blank',
+              title: 'Archive promotion failed',
+              status: 502,
+              code: 'archive_failed',
+              manifest
             })
-            archivePromoted = true
+            return true
           }
+          promotedNode = await store.update({
+            id: promotedNode.id,
+            expectedVersion: promotedNode.version,
+            authorPrincipalId: principal.id,
+            patch: { status: 'published', dkgRef: manifest.dkgRef }
+          })
+          archivePromoted = true
         }
       }
     }
+
+    let decidedProposal: ProposalRow | null = null
+    if (extraction.proposalId) {
+      decidedProposal = await proposals.decide(extraction.proposalId, 'accepted', principal.id, note)
+    }
+
+    const updatedExtraction = await documents.decideExtraction({
+      id: extraction.id,
+      status: 'approved',
+      decidedBy: principal.id,
+      decisionNote: note,
+      promotedNodeId: promotedNode.id
+    })
 
     await ctx.publishLatest(ctx.bus, store, doc.workspaceId)
     sendJson(response, 200, {
@@ -829,16 +912,39 @@ export async function handleDocumentRoutes(ctx: DocumentRouteContext): Promise<b
       return true
     }
 
-    const targetType = body.targetType === 'note' ? 'note' : 'page'
+    if (
+      body.targetType !== undefined &&
+      (typeof body.targetType !== 'string' || !ALLOWED_EXTRACTION_TARGET_TYPES.has(body.targetType))
+    ) {
+      sendProblem(response, 400, 'invalid_target_type', 'targetType must be one of page, note, decision')
+      return true
+    }
     const targetNodeId =
       typeof body.targetNodeId === 'string' && body.targetNodeId.length > 0 ? body.targetNodeId : null
+    let existingTargetType: 'page' | 'note' | 'decision' | null = null
     if (targetNodeId) {
       const targetNode = await store.get(targetNodeId)
       if (!targetNode || targetNode.deletedAt !== null || targetNode.workspaceId !== doc.workspaceId) {
         sendProblem(response, 404, 'not_found', 'Target node not found in workspace')
         return true
       }
+      if (!ALLOWED_EXTRACTION_TARGET_TYPES.has(targetNode.type) || targetNode.status === 'archived') {
+        sendProblem(
+          response,
+          409,
+          'proposal_target_mismatch',
+          'Extraction target node type or archived status cannot be targeted'
+        )
+        return true
+      }
+      if (await ctx.denied('write', targetNode.workspaceId, targetNode.moduleId)) return true
+      if (body.targetType !== undefined && body.targetType !== targetNode.type) {
+        sendProblem(response, 409, 'proposal_target_mismatch', 'targetType does not match existing target node type')
+        return true
+      }
+      existingTargetType = targetNode.type as 'page' | 'note' | 'decision'
     }
+    const targetType = (body.targetType ?? existingTargetType ?? 'page') as 'page' | 'note' | 'decision'
 
     const proposedTitle =
       typeof body.title === 'string' && body.title.trim().length > 0 ? body.title.trim() : doc.title

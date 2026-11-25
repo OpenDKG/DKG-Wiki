@@ -44,6 +44,7 @@ export interface RecordEventInput {
 export interface SearchQuery {
   workspaceId: string
   moduleId?: string | null
+  allowedModuleIds?: string[]
   q: string
   limit?: number
 }

@@ -664,13 +664,13 @@ export function createApiServer(options: ApiOptions): Server {
         if (!workspaceId || !q) {
           return sendProblem(response, 400, 'missing_query', 'workspaceId and q are required')
         }
-        const moduleId = url.searchParams.get('moduleId') || undefined
-        if (await denied('read', workspaceId, moduleId)) return
-        if (moduleId && !(await verifyHierarchy(workspaceId, undefined, moduleId))) return
+        const scope = await resolveReadableScope(workspaceId, url.searchParams.get('moduleId'))
+        if (!scope.ok) return
         sendJson(response, 200, {
           items: await store.search({
             workspaceId,
-            moduleId,
+            moduleId: scope.moduleId,
+            allowedModuleIds: scope.allowedModuleIds,
             q,
             limit: parseLimitQuery(url.searchParams.get('limit'), 20)
           })
@@ -1222,6 +1222,7 @@ export function createApiServer(options: ApiOptions): Server {
           store,
           notes,
           notebooks: options.notebooks,
+          memory: options.memory,
           enrichment,
           bus: options.bus,
           denied,

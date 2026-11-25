@@ -240,6 +240,20 @@ function suite(name: string, make: () => Promise<Fixture>): void {
       })
       expect(onlyModule.map((node) => node.id)).toEqual([scoped.id])
 
+      const allowedOnly = await store.search({
+        workspaceId: scope.workspaceId,
+        allowedModuleIds: [scope.moduleId],
+        q: 'alpha'
+      })
+      expect(allowedOnly.map((node) => node.id)).toEqual([scoped.id])
+      expect(
+        await store.search({
+          workspaceId: scope.workspaceId,
+          allowedModuleIds: [],
+          q: 'alpha'
+        })
+      ).toEqual([])
+
       await store.update({
         id: scoped.id,
         expectedVersion: 1,

@@ -467,6 +467,9 @@ export async function handleWhiteboardRoutes(ctx: WhiteboardRouteContext): Promi
   if (segments.length === 5 && segments[4] === 'export' && request.method === 'POST') {
     if (await ctx.denied('read', wb.workspaceId, wb.moduleId)) return true
     const body = asObject(await ctx.readJsonBody(request))
+    const persist = body.persist !== false
+    if (persist && (await ctx.denied('write', wb.workspaceId, wb.moduleId))) return true
+
     const rawFormat = reqString(body, 'format').toLowerCase()
     if (rawFormat !== 'svg' && rawFormat !== 'png' && rawFormat !== 'pdf') {
       sendProblem(response, 400, 'invalid_format', 'format must be one of: svg, png, pdf')
@@ -497,6 +500,23 @@ export async function handleWhiteboardRoutes(ctx: WhiteboardRouteContext): Promi
     })
     const contentBase64 = rendered.bytes.toString('base64')
     const fileName = `${wb.title.replace(/[^a-zA-Z0-9_-]+/g, '-').toLowerCase() || 'whiteboard'}.${format}`
+
+    if (!persist) {
+      sendJson(response, 200, {
+        fileNode: null,
+        link: null,
+        persisted: false,
+        format,
+        mimeType: rendered.mimeType,
+        byteLength: rendered.bytes.length,
+        byteSize: rendered.bytes.length,
+        fileName,
+        dataBase64: contentBase64,
+        contentBase64,
+        ...(rendered.text !== undefined ? { contentText: rendered.text } : {})
+      })
+      return true
+    }
 
     const fileNode = await ctx.store.create({
       type: 'file',
@@ -545,6 +565,7 @@ export async function handleWhiteboardRoutes(ctx: WhiteboardRouteContext): Promi
     sendJson(response, 201, {
       fileNode,
       link,
+      persisted: true,
       format,
       mimeType: rendered.mimeType,
       byteLength: rendered.bytes.length,
