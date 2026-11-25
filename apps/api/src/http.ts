@@ -1,0 +1,164 @@
+import type { IncomingMessage, ServerResponse } from 'node:http'
+import type {
+  GithubRepositoryRow,
+  GithubStore,
+  IdentityStore,
+  LedgerStore,
+  MemoryStore,
+  NodeStore,
+  NotebookStore,
+  NoteStore,
+  PrincipalRow,
+  ProposalStore,
+  TaskStore,
+  TeamStore
+} from '@opendkg/db'
+import type { MemoryService } from '@opendkg/dkg-memory'
+import type { GithubAction, ProjectedObject } from '@opendkg/github'
+import type { Action } from '@opendkg/identity'
+import type { PresenceTracker } from './presence.js'
+
+export interface GithubActionExecutionInput {
+  workspaceId: string
+  action: GithubAction
+  repoFullName: string
+  targetNumber: number | null
+  payload: Record<string, unknown>
+  principal: PrincipalRow
+}
+
+export interface ApiOptions {
+  readonly version: string
+  readonly store: NodeStore
+  readonly identity: IdentityStore
+  readonly teams: TeamStore
+  readonly proposals: ProposalStore
+  readonly tasks: TaskStore
+  readonly github: GithubStore
+  readonly ledger: LedgerStore
+  readonly notes?: NoteStore
+  readonly memory?: MemoryService
+  readonly memoryStore?: MemoryStore
+  readonly notebooks?: NotebookStore
+  readonly presence?: PresenceTracker
+  /** Optional provider for syncing a linked GitHub repository's issues & PRs. */
+  readonly githubSyncProvider?: (repo: GithubRepositoryRow) => Promise<ProjectedObject[]>
+  /** Optional executor for outbound GitHub actions once RBAC & capability checks pass. */
+  readonly githubActionExecutor?: (input: GithubActionExecutionInput) => Promise<unknown>
+  /** Webhook secret; without it the endpoint refuses rather than trusting a payload. */
+  readonly githubSecret?: string
+  readonly corsOrigin?: string
+  readonly isReady?: () => boolean | Promise<boolean>
+  readonly bus?: { publish(event: unknown): void }
+}
+
+export interface RouteContext {
+  readonly request: IncomingMessage
+  readonly response: ServerResponse
+  readonly url: URL
+  readonly segments: string[]
+  readonly principal: PrincipalRow | null
+  readonly options: ApiOptions
+  readonly presence: PresenceTracker
+  readonly denied: (action: Action, workspaceId: string, moduleId?: string | null) => Promise<boolean>
+  readonly publishLatest: (workspaceId: string) => Promise<void>
+}
+
+const MAX_BODY_BYTES = 1024 * 1024
+
+export function sendJson(
+  response: ServerResponse,
+  status: number,
+  body: unknown,
+  headers: Record<string, string> = {}
+): void {
+  const payload = JSON.stringify(body)
+  response.writeHead(status, {
+    'content-type': 'application/json; charset=utf-8',
+    'content-length': Buffer.byteLength(payload),
+    ...headers
+  })
+  response.end(payload)
+}
+
+export function sendProblem(
+  response: ServerResponse,
+  status: number,
+  code: string,
+  title: string,
+  detail?: string
+): void {
+  const payload = JSON.stringify({ type: 'about:blank', title, status, code, detail })
+  response.writeHead(status, {
+    'content-type': 'application/problem+json; charset=utf-8',
+    'content-length': Buffer.byteLength(payload)
+  })
+  response.end(payload)
+}
+
+export async function readJsonBody(request: IncomingMessage): Promise<unknown> {
+  const chunks: Buffer[] = []
+  let size = 0
+  for await (const chunk of request) {
+    const buffer = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk)
+    size += buffer.length
+    if (size > MAX_BODY_BYTES) throw new Error('body_too_large')
+    chunks.push(buffer)
+  }
+  if (size === 0) return {}
+  return JSON.parse(Buffer.concat(chunks).toString('utf8'))
+}
+
+/** Webhook signatures cover the exact bytes, so they are read as text first. */
+export async function readRawBody(request: IncomingMessage): Promise<string> {
+  const chunks: Buffer[] = []
+  let size = 0
+  for await (const chunk of request) {
+    const buffer = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk)
+    size += buffer.length
+    if (size > MAX_BODY_BYTES) throw new Error('body_too_large')
+    chunks.push(buffer)
+  }
+  return Buffer.concat(chunks).toString('utf8')
+}
+
+export function asRecord(body: unknown): Record<string, unknown> {
+  if (typeof body !== 'object' || body === null || Array.isArray(body)) {
+    throw new Error('body_must_be_object')
+  }
+  return body as Record<string, unknown>
+}
+
+export function requiredString(body: Record<string, unknown>, key: string): string {
+  const value = body[key]
+  if (typeof value !== 'string' || value.length === 0) throw new Error(`missing_${key}`)
+  return value
+}
+
+export function optionalString(body: Record<string, unknown>, key: string): string | undefined {
+  const value = body[key]
+  return typeof value === 'string' ? value : undefined
+}
+
+export function optionalStringArray(body: Record<string, unknown>, key: string): string[] | undefined {
+  const value = body[key]
+  if (value === undefined) return undefined
+  if (!Array.isArray(value) || value.some((item) => typeof item !== 'string')) {
+    throw new Error(`invalid_${key}`)
+  }
+  return value.map((item) => item.trim()).filter(Boolean)
+}
+
+export function parsePositiveLimit(raw: string | null, fallback = 50, max = 500): number {
+  if (raw === null || raw === '') return fallback
+  const n = Number(raw)
+  if (!Number.isInteger(n) || n < 1) return fallback
+  return Math.min(n, max)
+}
+
+export function parseOffset(raw: string | null): number {
+  if (raw === null || raw === '') return 0
+  const n = Number(raw)
+  if (!Number.isInteger(n) || n < 0) return 0
+  return n
+}

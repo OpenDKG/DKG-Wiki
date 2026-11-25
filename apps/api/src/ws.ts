@@ -95,6 +95,13 @@ export function attachWebSocket(input: {
         return
       }
 
+      const rawNodeId = url.searchParams.get('nodeId')
+      if (rawNodeId === '') {
+        socket.close(1008, 'nodeId must not be empty')
+        return
+      }
+      const nodeId = rawNodeId
+
       const sinceRaw = url.searchParams.get('since')
       const since = sinceRaw === null ? 0 : Number(sinceRaw)
       if (!Number.isInteger(since) || since < 0) {
@@ -102,10 +109,33 @@ export function attachWebSocket(input: {
         return
       }
 
-      const allowed = await authorize(input.identity, principal.id, 'read', { workspaceId })
-      if (!allowed) {
-        socket.close(1008, 'forbidden')
-        return
+      if (nodeId) {
+        const node = await input.store.get(nodeId)
+        if (!node || node.workspaceId !== workspaceId) {
+          const wsAllowed = await authorize(input.identity, principal.id, 'read', { workspaceId })
+          socket.close(1008, wsAllowed && !node ? 'node_not_found' : 'forbidden')
+          return
+        }
+        const nodeAllowed = await authorize(input.identity, principal.id, 'read', {
+          workspaceId,
+          moduleId: node.moduleId
+        })
+        if (!nodeAllowed) {
+          socket.close(1008, 'forbidden')
+          return
+        }
+      } else {
+        const allowed = await authorize(input.identity, principal.id, 'read', { workspaceId })
+        if (!allowed) {
+          socket.close(1008, 'forbidden')
+          return
+        }
+      }
+
+      const matchesFilter = (event: AuditEvent): boolean => {
+        if (event.workspaceId !== workspaceId) return false
+        if (!nodeId) return true
+        return event.nodeId === nodeId || event.payload?.threadNodeId === nodeId
       }
 
       let closed = false
@@ -119,7 +149,7 @@ export function attachWebSocket(input: {
       }
 
       const unsubscribe = input.bus.subscribe((event) => {
-        if (event.workspaceId !== workspaceId) return
+        if (!matchesFilter(event)) return
         if (replaying) {
           buffered.push(event)
           return
@@ -146,7 +176,9 @@ export function attachWebSocket(input: {
         if (batch.length === 0) break
         if (firstSeq === null) firstSeq = batch[0]!.seq
         for (const event of batch) {
-          send({ type: 'event', seq: event.seq, event })
+          if (matchesFilter(event)) {
+            send({ type: 'event', seq: event.seq, event })
+          }
           cursor = event.seq
         }
         if (batch.length < REPLAY_PAGE_SIZE) break
@@ -178,7 +210,7 @@ export function attachWebSocket(input: {
       send({ type: 'ready', seq: lastSeq })
 
       for (const event of buffered) {
-        if (event.seq > lastSeq) {
+        if (matchesFilter(event) && event.seq > lastSeq) {
           lastSeq = event.seq
           send({ type: 'event', seq: event.seq, event })
         }

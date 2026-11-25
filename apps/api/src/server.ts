@@ -1,5 +1,5 @@
 import { randomUUID } from 'node:crypto'
-import { createServer, type IncomingMessage, type Server, type ServerResponse } from 'node:http'
+import { createServer, type IncomingMessage, type Server } from 'node:http'
 import { canonicalJson, fractionalMidpoint, numberToPinKey, sha256Hex } from '@opendkg/core'
 import type { LinkRelation } from '@opendkg/shared'
 import {
@@ -12,23 +12,32 @@ import {
   ProposalNotFoundError,
   StaleProposalError,
   VersionConflictError,
-  type GithubStore,
   type IdentityStore,
-  type LedgerStore,
-  type MemoryStore,
   type NodeStore,
-  type NotebookStore,
   type NoteSortMode,
-  type NoteStore,
   type PrincipalRow,
-  type ProposalStore,
-  type TaskStore,
-  type TeamStore,
   type VerificationStatus
 } from '@opendkg/db'
-import type { MemoryService } from '@opendkg/dkg-memory'
 import { createNoteEnrichmentWorker } from './enrichment.js'
+import {
+  asRecord,
+  optionalString,
+  optionalStringArray,
+  parseOffset,
+  parsePositiveLimit,
+  readJsonBody,
+  readRawBody,
+  requiredString,
+  sendJson,
+  sendProblem,
+  type ApiOptions,
+  type RouteContext
+} from './http.js'
 import { reconcileMentions } from './mentions.js'
+import { PresenceTracker } from './presence.js'
+import { handleAgentsExtra } from './routes/agents-extra.js'
+import { handleGithubExtra } from './routes/github-extra.js'
+import { handleLedgerVerify } from './routes/ledger-verify.js'
 import { handleMemoryRoutes, resolveNodeProvenance } from './routes/memory.js'
 import { handleNotebookRoutes } from './routes/notebooks.js'
 import { ROLES, authorize, generateToken, hashToken, principalForToken, type Action, type Role } from '@opendkg/identity'
@@ -42,117 +51,10 @@ import {
   type TaskStatus
 } from '@opendkg/agents'
 
-export interface ApiOptions {
-  readonly version: string
-  readonly store: NodeStore
-  readonly identity: IdentityStore
-  readonly teams: TeamStore
-  readonly proposals: ProposalStore
-  readonly tasks: TaskStore
-  readonly github: GithubStore
-  readonly ledger: LedgerStore
-  readonly notes?: NoteStore
-  readonly memory?: MemoryService
-  readonly memoryStore?: MemoryStore
-  readonly notebooks?: NotebookStore
-  /** Webhook secret; without it the endpoint refuses rather than trusting a payload. */
-  readonly githubSecret?: string
-  readonly corsOrigin?: string
-  readonly isReady?: () => boolean | Promise<boolean>
-  readonly bus?: { publish(event: unknown): void }
-}
+export type { ApiOptions } from './http.js'
 
-const MAX_BODY_BYTES = 1024 * 1024
 const PROTECTED_KNOWLEDGE_TYPES = new Set(['page', 'decision'])
 const PUBLISHED_STATUSES = new Set(['published', 'archived', 'approved'])
-
-function sendJson(
-  response: ServerResponse,
-  status: number,
-  body: unknown,
-  headers: Record<string, string> = {}
-): void {
-  const payload = JSON.stringify(body)
-  response.writeHead(status, {
-    'content-type': 'application/json; charset=utf-8',
-    'content-length': Buffer.byteLength(payload),
-    ...headers
-  })
-  response.end(payload)
-}
-
-function sendProblem(
-  response: ServerResponse,
-  status: number,
-  code: string,
-  title: string,
-  detail?: string
-): void {
-  const payload = JSON.stringify({ type: 'about:blank', title, status, code, detail })
-  response.writeHead(status, {
-    'content-type': 'application/problem+json; charset=utf-8',
-    'content-length': Buffer.byteLength(payload)
-  })
-  response.end(payload)
-}
-
-async function readJsonBody(request: IncomingMessage): Promise<unknown> {
-  const chunks: Buffer[] = []
-  let size = 0
-  for await (const chunk of request) {
-    const buffer = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk)
-    size += buffer.length
-    if (size > MAX_BODY_BYTES) throw new Error('body_too_large')
-    chunks.push(buffer)
-  }
-  if (size === 0) return {}
-  return JSON.parse(Buffer.concat(chunks).toString('utf8'))
-}
-
-/** Webhook signatures cover the exact bytes, so they are read as text first. */
-async function readRawBody(request: IncomingMessage): Promise<string> {
-  const chunks: Buffer[] = []
-  let size = 0
-  for await (const chunk of request) {
-    const buffer = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk)
-    size += buffer.length
-    if (size > MAX_BODY_BYTES) throw new Error('body_too_large')
-    chunks.push(buffer)
-  }
-  return Buffer.concat(chunks).toString('utf8')
-}
-
-function asRecord(body: unknown): Record<string, unknown> {
-  if (typeof body !== 'object' || body === null || Array.isArray(body)) {
-    throw new Error('body_must_be_object')
-  }
-  return body as Record<string, unknown>
-}
-
-function requiredString(body: Record<string, unknown>, key: string): string {
-  const value = body[key]
-  if (typeof value !== 'string' || value.length === 0) throw new Error(`missing_${key}`)
-  return value
-}
-
-function optionalString(body: Record<string, unknown>, key: string): string | undefined {
-  const value = body[key]
-  return typeof value === 'string' ? value : undefined
-}
-
-function parsePositiveLimit(raw: string | null, fallback = 50, max = 500): number {
-  if (raw === null || raw === '') return fallback
-  const n = Number(raw)
-  if (!Number.isInteger(n) || n < 1) return fallback
-  return Math.min(n, max)
-}
-
-function parseOffset(raw: string | null): number {
-  if (raw === null || raw === '') return 0
-  const n = Number(raw)
-  if (!Number.isInteger(n) || n < 0) return 0
-  return n
-}
 
 async function authenticate(
   request: IncomingMessage,
@@ -195,15 +97,6 @@ export function buildTree<T extends { key: string }>(items: T[]): TreeNode<T>[] 
   return roots
 }
 
-function optionalStringArray(body: Record<string, unknown>, key: string): string[] | undefined {
-  const value = body[key]
-  if (value === undefined) return undefined
-  if (!Array.isArray(value) || value.some((item) => typeof item !== 'string')) {
-    throw new Error(`invalid_${key}`)
-  }
-  return value.map((item) => item.trim()).filter(Boolean)
-}
-
 function pinKeyFromMeta(meta: Record<string, unknown>): string | null {
   if (typeof meta.pinKey === 'string' && meta.pinKey.length > 0) return meta.pinKey
   if (typeof meta.pinOrder === 'string' && meta.pinOrder.length > 0) return meta.pinOrder
@@ -216,6 +109,7 @@ const VALID_NOTE_SORTS = new Set<NoteSortMode>(['pinned', 'relevance', 'updated'
 
 export function createApiServer(options: ApiOptions): Server {
   const { store, identity, teams, proposals, tasks, github, ledger, notes } = options
+  const presence = options.presence ?? new PresenceTracker()
   const enrichment = notes ? createNoteEnrichmentWorker({ store, notes }) : null
 
   return createServer((request, response) => {
@@ -248,6 +142,18 @@ export function createApiServer(options: ApiOptions): Server {
           return true
         }
         return false
+      }
+
+      const routeCtx: RouteContext = {
+        request,
+        response,
+        url,
+        segments,
+        principal,
+        options,
+        presence,
+        denied,
+        publishLatest: (workspaceId) => publishLatest(options.bus, store, workspaceId)
       }
 
       const verifyHierarchy = async (
@@ -1287,11 +1193,26 @@ export function createApiServer(options: ApiOptions): Server {
       }
 
       if (isV1 && segments[2] === 'agents') {
+        if (await handleAgentsExtra(routeCtx)) return
+
         if (segments.length === 3 && request.method === 'GET') {
           const workspaceId = url.searchParams.get('workspaceId')
           if (!workspaceId) return sendProblem(response, 400, 'missing_workspace', 'workspaceId is required')
           if (await denied('read', workspaceId)) return
-          sendJson(response, 200, { items: await teams.listAgents(workspaceId) })
+          const agents = await teams.listAgents(workspaceId)
+          const now = Date.now()
+          sendJson(response, 200, {
+            items: agents.map((agent) => {
+              const heartbeat = presence.get(agent.id)
+              return {
+                ...agent,
+                presence: presence.presenceOf(agent.id, now),
+                lastHeartbeatAt: heartbeat?.lastHeartbeatAt ?? null,
+                currentTaskId: heartbeat?.currentTaskId ?? null,
+                note: heartbeat?.note ?? null
+              }
+            })
+          })
           return
         }
 
@@ -1630,7 +1551,9 @@ export function createApiServer(options: ApiOptions): Server {
         return
       }
 
-      if (isV1 && segments[2] === 'github' && segments[3] === 'repositories') {
+      if (await handleGithubExtra(routeCtx)) return
+
+      if (isV1 && segments[2] === 'github' && segments[3] === 'repositories' && segments.length === 4) {
         if (request.method === 'GET') {
           const workspaceId = url.searchParams.get('workspaceId')
           if (!workspaceId) return sendProblem(response, 400, 'missing_workspace', 'workspaceId is required')
@@ -1722,6 +1645,8 @@ export function createApiServer(options: ApiOptions): Server {
         })
         return
       }
+
+      if (await handleLedgerVerify(routeCtx)) return
 
       if (isV1 && segments[2] === 'ledger' && segments[3] === 'heatmap' && request.method === 'GET') {
         const workspaceId = url.searchParams.get('workspaceId')

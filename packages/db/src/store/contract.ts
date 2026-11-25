@@ -23,12 +23,21 @@ export interface NodeStore {
   events(workspaceId: string, limit?: number): Promise<AuditEvent[]>
   eventsAfter(workspaceId: string, afterSeq: number, limit?: number): Promise<AuditEvent[]>
   getEvent(id: string): Promise<AuditEvent | null>
+  recordEvent(input: RecordEventInput): Promise<AuditEvent>
   outbox(workspaceId: string, limit?: number): Promise<OutboxItem[]>
   search(query: SearchQuery): Promise<NodeEnvelope[]>
   claimOutbox(input: ClaimOutboxInput): Promise<OutboxClaim[]>
   completeOutbox(id: string): Promise<void>
   failOutbox(input: FailOutboxInput): Promise<'retried' | 'failed'>
   close(): Promise<void>
+}
+
+export interface RecordEventInput {
+  workspaceId: string
+  type: string
+  principalId: string
+  nodeId?: string | null
+  payload: Record<string, unknown>
 }
 
 export interface SearchQuery {

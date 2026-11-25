@@ -1,4 +1,5 @@
 import type { DbHandle } from '../client.js'
+import { eventHash } from './contract.js'
 
 export interface LedgerQuery {
   workspaceId: string
@@ -38,9 +39,17 @@ export interface HeatmapCell {
   count: number
 }
 
+export interface LedgerVerifyResult {
+  valid: boolean
+  checkedCount: number
+  brokenAtSeq: number | null
+  reason: string | null
+}
+
 export interface LedgerStore {
   events(query: LedgerQuery): Promise<LedgerEventRow[]>
   heatmap(query: HeatmapQuery): Promise<HeatmapCell[]>
+  verifyChain(workspaceId: string): Promise<LedgerVerifyResult>
 }
 
 type Raw = string | Date | null
@@ -72,6 +81,78 @@ function mapEvent(row: Record<string, unknown>): LedgerEventRow {
     payload: parseJson(row.payload_json ?? row.payloadJson),
     hash: String(row.hash),
     createdAt: iso(row.created_at as Raw ?? row.createdAt as Raw)
+  }
+}
+
+function verifyEventChain(workspaceId: string, rows: Record<string, unknown>[]): LedgerVerifyResult {
+  let expectedSeq = 1
+  let expectedPrevHash: string | null = null
+  let checkedCount = 0
+
+  for (const row of rows) {
+    const seq = Number(row.seq)
+    if (seq !== expectedSeq) {
+      return {
+        valid: false,
+        checkedCount,
+        brokenAtSeq: seq,
+        reason: expectedSeq === 1 ? 'seq_must_start_at_1' : 'seq_gap'
+      }
+    }
+
+    const prevHash = (row.prev_hash ?? row.prevHash ?? null) as string | null
+    if (prevHash !== expectedPrevHash) {
+      return {
+        valid: false,
+        checkedCount,
+        brokenAtSeq: seq,
+        reason: 'prev_hash_mismatch'
+      }
+    }
+
+    let payload: Record<string, unknown>
+    try {
+      payload = parseJson(row.payload_json ?? row.payloadJson)
+    } catch {
+      return {
+        valid: false,
+        checkedCount,
+        brokenAtSeq: seq,
+        reason: 'corrupt_payload'
+      }
+    }
+
+    const expectedHash = eventHash({
+      workspaceId,
+      seq,
+      type: String(row.type),
+      principalId: String(row.principal_id ?? row.principalId),
+      nodeId: (row.node_id ?? row.nodeId ?? null) as string | null,
+      payload,
+      prevHash,
+      createdAt: iso((row.created_at ?? row.createdAt) as Raw)
+    })
+
+    const actualHash = String(row.hash)
+    if (actualHash !== expectedHash) {
+      return {
+        valid: false,
+        checkedCount,
+        brokenAtSeq: seq,
+        reason: 'hash_mismatch'
+      }
+    }
+
+    checkedCount += 1
+    expectedSeq += 1
+    expectedPrevHash = actualHash
+  }
+
+  return {
+    valid: true,
+    checkedCount,
+    brokenAtSeq: null,
+    reason: null
   }
 }
 
@@ -136,6 +217,18 @@ function createSqliteLedgerStore(handle: Extract<DbHandle, { dialect: 'sqlite' }
         bucket: String(row.bucket),
         count: Number(row.count)
       }))
+    },
+
+    async verifyChain(workspaceId) {
+      const rows = raw
+        .prepare(
+          `SELECT seq, type, principal_id, node_id, payload_json, prev_hash, hash, created_at
+             FROM events
+            WHERE workspace_id = ?
+            ORDER BY seq ASC`
+        )
+        .all(workspaceId) as Record<string, unknown>[]
+      return verifyEventChain(workspaceId, rows)
     }
   }
 }
@@ -191,6 +284,17 @@ function createPgLedgerStore(handle: Extract<DbHandle, { dialect: 'postgres' }>)
         bucket: String(row.bucket),
         count: Number(row.count)
       }))
+    },
+
+    async verifyChain(workspaceId) {
+      const { rows } = await pool.query(
+        `SELECT seq, type, principal_id, node_id, payload_json, prev_hash, hash, created_at
+           FROM events
+          WHERE workspace_id = $1
+          ORDER BY seq ASC`,
+        [workspaceId]
+      )
+      return verifyEventChain(workspaceId, rows as Record<string, unknown>[])
     }
   }
 }

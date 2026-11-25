@@ -75,7 +75,7 @@ export function createSqliteStore(handle: SqliteHandle): NodeStore {
       payload: Record<string, unknown>
       createdAt: string
     }
-  ): void {
+  ): AuditEvent {
     const last = tx
       .select({ seq: events.seq, hash: events.hash })
       .from(events)
@@ -123,6 +123,19 @@ export function createSqliteStore(handle: SqliteHandle): NodeStore {
           createdAt: event.createdAt
         })
         .run()
+    }
+
+    return {
+      id: event.id,
+      workspaceId: event.workspaceId,
+      seq: event.seq,
+      type: event.type,
+      principalId: event.principalId,
+      nodeId: event.nodeId,
+      payload: event.payload,
+      prevHash: event.prevHash,
+      hash: event.hash,
+      createdAt: event.createdAt
     }
   }
 
@@ -181,7 +194,13 @@ export function createSqliteStore(handle: SqliteHandle): NodeStore {
           type: 'node.created',
           principalId: input.createdBy,
           nodeId: id,
-          payload: { nodeId: id, nodeType: input.type, key: input.key, version: 1 },
+          payload: {
+            nodeId: id,
+            nodeType: input.type,
+            key: input.key,
+            version: 1,
+            ...(typeof input.meta?.threadNodeId === 'string' ? { threadNodeId: input.meta.threadNodeId } : {})
+          },
           createdAt: now
         })
 
@@ -587,6 +606,20 @@ export function createSqliteStore(handle: SqliteHandle): NodeStore {
         hash: row.hash,
         createdAt: normalizeTimestamp(row.createdAt)!
       }
+    },
+
+    async recordEvent(input) {
+      const now = new Date().toISOString()
+      return db.transaction((tx) =>
+        record(tx, {
+          workspaceId: input.workspaceId,
+          type: input.type,
+          principalId: input.principalId,
+          nodeId: input.nodeId ?? null,
+          payload: input.payload,
+          createdAt: now
+        })
+      )
     },
 
     async outbox(workspaceId, limit = 100) {

@@ -86,7 +86,7 @@ export function createPgStore(handle: PgHandle): NodeStore {
       payload: Record<string, unknown>
       createdAt: string
     }
-  ): Promise<void> {
+  ): Promise<AuditEvent> {
     // Serialise the hash chain per workspace for the duration of the transaction.
     await tx.execute(sql`SELECT pg_advisory_xact_lock(hashtext(${input.workspaceId}))`)
 
@@ -134,6 +134,19 @@ export function createPgStore(handle: PgHandle): NodeStore {
         state: 'pending',
         createdAt: event.createdAt
       })
+    }
+
+    return {
+      id: event.id,
+      workspaceId: event.workspaceId,
+      seq: event.seq,
+      type: event.type,
+      principalId: event.principalId,
+      nodeId: event.nodeId,
+      payload: event.payload,
+      prevHash: event.prevHash,
+      hash: event.hash,
+      createdAt: event.createdAt
     }
   }
 
@@ -187,7 +200,13 @@ export function createPgStore(handle: PgHandle): NodeStore {
             type: 'node.created',
             principalId: input.createdBy,
             nodeId: id,
-            payload: { nodeId: id, nodeType: input.type, key: input.key, version: 1 },
+            payload: {
+              nodeId: id,
+              nodeType: input.type,
+              key: input.key,
+              version: 1,
+              ...(typeof input.meta?.threadNodeId === 'string' ? { threadNodeId: input.meta.threadNodeId } : {})
+            },
             createdAt: now
           })
 
@@ -598,6 +617,20 @@ export function createPgStore(handle: PgHandle): NodeStore {
         hash: row.hash,
         createdAt: normalizeTimestamp(row.createdAt)!
       }
+    },
+
+    async recordEvent(input) {
+      const now = new Date().toISOString()
+      return db.transaction((tx) =>
+        record(tx, {
+          workspaceId: input.workspaceId,
+          type: input.type,
+          principalId: input.principalId,
+          nodeId: input.nodeId ?? null,
+          payload: input.payload,
+          createdAt: now
+        })
+      )
     },
 
     async outbox(workspaceId, limit = 100) {
