@@ -43,6 +43,7 @@ export const principals = sqliteTable('principals', {
   kind: text('kind', { enum: ['human', 'agent', 'system'] }).notNull(),
   displayName: text('display_name').notNull(),
   ownerPrincipalId: text('owner_principal_id'),
+  capabilitiesJson: text('capabilities_json').notNull().default('[]'),
   status: text('status', { enum: ['active', 'suspended', 'revoked'] })
     .notNull()
     .default('active'),
@@ -95,6 +96,8 @@ export const nodes = sqliteTable(
     updatedAt: text('updated_at').notNull(),
     deletedAt: text('deleted_at'),
     dkgRef: text('dkg_ref'),
+    leaseOwner: text('lease_owner'),
+    leaseExpiresAt: text('lease_expires_at'),
     metaJson: text('meta_json').notNull().default('{}')
   },
   (table) => [

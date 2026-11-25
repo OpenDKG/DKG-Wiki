@@ -5,6 +5,7 @@ import {
   createIdentityStore,
   createNodeStore,
   createProposalStore,
+  createTaskStore,
   createTeamStore,
   migrate,
   openSqliteDatabase,
@@ -12,6 +13,7 @@ import {
   type IdentityStore,
   type NodeStore,
   type TeamStore,
+  type TaskStore,
   type ProposalStore
 } from '@opendkg/db'
 import { generateToken, hashToken } from '@opendkg/identity'
@@ -25,6 +27,7 @@ interface Ctx {
   identity: IdentityStore
   teams: TeamStore
   proposals: ProposalStore
+  tasks: TaskStore
   tokens: Record<'admin' | 'member' | 'viewer' | 'agent' | 'stranger' | 'invitee', string>
   ids: {
     workspaceId: string
@@ -44,6 +47,7 @@ async function startApi(): Promise<Ctx> {
   const identity = createIdentityStore(handle)
   const teams = createTeamStore(handle)
   const proposals = createProposalStore(handle)
+  const tasks = createTaskStore(handle)
 
   const workspace = await identity.createWorkspace({ slug: 'team', name: 'Team' })
   const project = await identity.createProject({ workspaceId: workspace.id, slug: 'core', name: 'Core' })
@@ -78,7 +82,7 @@ async function startApi(): Promise<Ctx> {
     expiresAt: new Date(Date.now() - 60_000).toISOString()
   })
 
-  const server: Server = createApiServer({ version: '0.0.0', store, identity, teams, proposals })
+  const server: Server = createApiServer({ version: '0.0.0', store, identity, teams, proposals, tasks })
   await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve))
   const { port } = server.address() as AddressInfo
 
@@ -89,6 +93,7 @@ async function startApi(): Promise<Ctx> {
     identity,
     teams,
     proposals,
+    tasks,
     tokens,
     ids: {
       workspaceId: workspace.id,
@@ -542,5 +547,253 @@ describe('knowledge base', () => {
     const updated = (await pinned.json()) as NodeEnvelope
     expect(updated.meta.pinned).toBe(true)
     expect(pinnedLate.id).toBeTruthy()
+  })
+})
+
+describe('agent hub', () => {
+  async function createTask(token: string) {
+    const response = await fetch(`${ctx.base}/api/v1/tasks`, {
+      method: 'POST',
+      headers: auth(token),
+      body: JSON.stringify({
+        workspaceId: ctx.ids.workspaceId,
+        projectId: ctx.ids.projectId,
+        moduleId: ctx.ids.moduleId,
+        title: 'Ship the memory engine',
+        acceptanceCriteria: ['tests pass']
+      })
+    })
+    expect(response.status).toBe(201)
+    return (await response.json()) as NodeEnvelope
+  }
+
+  it('registers an agent, issues its token and lets only the owner do it', async () => {
+    const created = await fetch(`${ctx.base}/api/v1/agents`, {
+      method: 'POST',
+      headers: auth(ctx.tokens.member),
+      body: JSON.stringify({ workspaceId: ctx.ids.workspaceId, displayName: 'builder', capabilities: ['task.transition'] })
+    })
+    expect(created.status).toBe(201)
+    const agent = (await created.json()) as { id: string; ownerPrincipalId: string }
+    expect(agent.ownerPrincipalId).toBe(ctx.ids.memberId)
+
+    const denied = await fetch(`${ctx.base}/api/v1/agents/${agent.id}/token`, {
+      method: 'POST',
+      headers: auth(ctx.tokens.viewer),
+      body: JSON.stringify({})
+    })
+    expect(denied.status).toBe(403)
+
+    const issued = await fetch(`${ctx.base}/api/v1/agents/${agent.id}/token`, {
+      method: 'POST',
+      headers: auth(ctx.tokens.member),
+      body: JSON.stringify({})
+    })
+    expect(issued.status).toBe(201)
+    const { token } = (await issued.json()) as { token: string }
+
+    const session = await fetch(`${ctx.base}/api/v1/session`, { headers: auth(token) })
+    const body = (await session.json()) as { principal: { kind: string; ownerPrincipalId: string } }
+    expect(body.principal.kind).toBe('agent')
+    expect(body.principal.ownerPrincipalId).toBe(ctx.ids.memberId)
+  })
+
+  it('claims a task under a lease and refuses a second claim', async () => {
+    const task = await createTask(ctx.tokens.member)
+
+    const claimed = await fetch(`${ctx.base}/api/v1/tasks/${task.id}/claim`, {
+      method: 'POST',
+      headers: auth(ctx.tokens.agent),
+      body: JSON.stringify({})
+    })
+    expect(claimed.status).toBe(200)
+    const claimedTask = (await claimed.json()) as NodeEnvelope
+    expect(claimedTask.status).toBe('in_progress')
+    expect(claimedTask.leaseOwner).toBe(ctx.ids.agentId)
+    expect(claimedTask.meta.assignee).toBe(ctx.ids.agentId)
+
+    const second = await fetch(`${ctx.base}/api/v1/tasks/${task.id}/claim`, {
+      method: 'POST',
+      headers: auth(ctx.tokens.member),
+      body: JSON.stringify({})
+    })
+    expect(second.status).toBe(409)
+    expect((await second.json()) as { code: string }).toMatchObject({ code: 'lease_held' })
+  })
+
+  it('guards review, requires an artifact and a different reviewer', async () => {
+    const task = await createTask(ctx.tokens.member)
+    await fetch(`${ctx.base}/api/v1/tasks/${task.id}/claim`, {
+      method: 'POST',
+      headers: auth(ctx.tokens.agent),
+      body: JSON.stringify({})
+    })
+
+    const tooEarly = await fetch(`${ctx.base}/api/v1/tasks/${task.id}/transition`, {
+      method: 'POST',
+      headers: auth(ctx.tokens.agent),
+      body: JSON.stringify({ to: 'awaiting_review' })
+    })
+    expect(tooEarly.status).toBe(409)
+    expect((await tooEarly.json()) as { code: string }).toMatchObject({ code: 'artifact_required' })
+
+    const artifact = await fetch(`${ctx.base}/api/v1/nodes`, {
+      method: 'POST',
+      headers: auth(ctx.tokens.member),
+      body: nodeBody({ key: 'artifact/pr-1' })
+    })
+    const artifactNode = (await artifact.json()) as NodeEnvelope
+    await fetch(`${ctx.base}/api/v1/nodes/${task.id}/links`, {
+      method: 'POST',
+      headers: auth(ctx.tokens.agent),
+      body: JSON.stringify({ toNodeId: artifactNode.id, relation: 'produced' })
+    })
+
+    const review = await fetch(`${ctx.base}/api/v1/tasks/${task.id}/transition`, {
+      method: 'POST',
+      headers: auth(ctx.tokens.agent),
+      body: JSON.stringify({ to: 'awaiting_review' })
+    })
+    expect(review.status).toBe(200)
+
+    const selfReview = await fetch(`${ctx.base}/api/v1/tasks/${task.id}/transition`, {
+      method: 'POST',
+      headers: auth(ctx.tokens.agent),
+      body: JSON.stringify({ to: 'done' })
+    })
+    expect(selfReview.status).toBe(409)
+    expect((await selfReview.json()) as { code: string }).toMatchObject({ code: 'reviewer_must_differ' })
+
+    const done = await fetch(`${ctx.base}/api/v1/tasks/${task.id}/transition`, {
+      method: 'POST',
+      headers: auth(ctx.tokens.member),
+      body: JSON.stringify({ to: 'done' })
+    })
+    expect(done.status).toBe(200)
+    expect(((await done.json()) as NodeEnvelope).status).toBe('done')
+  })
+
+  it('keeps chat bound to a node', async () => {
+    const task = await createTask(ctx.tokens.member)
+    await fetch(`${ctx.base}/api/v1/nodes/${task.id}/chat`, {
+      method: 'POST',
+      headers: auth(ctx.tokens.agent),
+      body: JSON.stringify({ body: 'which branch?' })
+    })
+
+    const list = (await (
+      await fetch(`${ctx.base}/api/v1/nodes/${task.id}/chat`, { headers: auth(ctx.tokens.viewer) })
+    ).json()) as { items: NodeEnvelope[] }
+    expect(list.items).toHaveLength(1)
+    expect(list.items[0]!.body).toBe('which branch?')
+    expect(list.items[0]!.meta.threadNodeId).toBe(task.id)
+  })
+
+  it('sends a handoff, acknowledges it and closes it', async () => {
+    const incomplete = await fetch(`${ctx.base}/api/v1/handoffs`, {
+      method: 'POST',
+      headers: auth(ctx.tokens.member),
+      body: JSON.stringify({
+        workspaceId: ctx.ids.workspaceId,
+        projectId: ctx.ids.projectId,
+        toPrincipalId: ctx.ids.memberId,
+        summary: 'nothing to do'
+      })
+    })
+    expect(incomplete.status).toBe(400)
+    expect((await incomplete.json()) as { code: string }).toMatchObject({ code: 'work_required' })
+
+    const viewerId = ((await (
+      await fetch(`${ctx.base}/api/v1/members`, { headers: auth(ctx.tokens.admin) })
+    ).json()) as never) as unknown
+    expect(viewerId).toBeTruthy()
+
+    const members = (await (
+      await fetch(`${ctx.base}/api/v1/workspaces/${ctx.ids.workspaceId}/members`, { headers: auth(ctx.tokens.member) })
+    ).json()) as { items: { principalId: string; displayName: string }[] }
+    const viewer = members.items.find((member) => member.displayName === 'Viewer')!
+
+    const created = await fetch(`${ctx.base}/api/v1/handoffs`, {
+      method: 'POST',
+      headers: auth(ctx.tokens.member),
+      body: JSON.stringify({
+        workspaceId: ctx.ids.workspaceId,
+        projectId: ctx.ids.projectId,
+        toPrincipalId: viewer.principalId,
+        summary: 'please review auth',
+        nextSteps: ['read the threat model']
+      })
+    })
+    expect(created.status).toBe(201)
+    const handoff = (await created.json()) as NodeEnvelope
+
+    const memberInbox = (await (
+      await fetch(`${ctx.base}/api/v1/inbox?workspaceId=${ctx.ids.workspaceId}`, { headers: auth(ctx.tokens.member) })
+    ).json()) as { items: NodeEnvelope[] }
+    expect(memberInbox.items).toHaveLength(0)
+
+    const viewerInbox = (await (
+      await fetch(`${ctx.base}/api/v1/inbox?workspaceId=${ctx.ids.workspaceId}`, { headers: auth(ctx.tokens.viewer) })
+    ).json()) as { items: NodeEnvelope[] }
+    expect(viewerInbox.items).toHaveLength(1)
+
+    const wrongActor = await fetch(`${ctx.base}/api/v1/handoffs/${handoff.id}/ack`, {
+      method: 'POST',
+      headers: auth(ctx.tokens.member),
+      body: JSON.stringify({})
+    })
+    expect(wrongActor.status).toBe(403)
+
+    const ack = await fetch(`${ctx.base}/api/v1/handoffs/${handoff.id}/ack`, {
+      method: 'POST',
+      headers: auth(ctx.tokens.viewer),
+      body: JSON.stringify({})
+    })
+    expect(ack.status).toBe(200)
+
+    const closed = await fetch(`${ctx.base}/api/v1/handoffs/${handoff.id}/close`, {
+      method: 'POST',
+      headers: auth(ctx.tokens.viewer),
+      body: JSON.stringify({})
+    })
+    expect(closed.status).toBe(200)
+
+    const after = (await (
+      await fetch(`${ctx.base}/api/v1/inbox?workspaceId=${ctx.ids.workspaceId}`, { headers: auth(ctx.tokens.viewer) })
+    ).json()) as { items: NodeEnvelope[] }
+    expect(after.items).toHaveLength(0)
+  })
+})
+
+describe('concurrent task claims', () => {
+  it('lets exactly one of two simultaneous claims win', async () => {
+    const created = await fetch(`${ctx.base}/api/v1/tasks`, {
+      method: 'POST',
+      headers: auth(ctx.tokens.member),
+      body: JSON.stringify({
+        workspaceId: ctx.ids.workspaceId,
+        projectId: ctx.ids.projectId,
+        moduleId: ctx.ids.moduleId,
+        title: 'race',
+        acceptanceCriteria: ['one winner']
+      })
+    })
+    const task = (await created.json()) as NodeEnvelope
+
+    const [first, second] = await Promise.all([
+      fetch(`${ctx.base}/api/v1/tasks/${task.id}/claim`, {
+        method: 'POST',
+        headers: auth(ctx.tokens.agent),
+        body: JSON.stringify({})
+      }),
+      fetch(`${ctx.base}/api/v1/tasks/${task.id}/claim`, {
+        method: 'POST',
+        headers: auth(ctx.tokens.member),
+        body: JSON.stringify({})
+      })
+    ])
+
+    const statuses = [first.status, second.status].sort()
+    expect(statuses).toEqual([200, 409])
   })
 })

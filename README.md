@@ -22,6 +22,7 @@ Repository: `OpenDKG/DKG-Wiki` · Organization: OpenDKG · License: Apache-2.0
 | **Memory engine** | `packages/dkg-memory`: WM/SWM/archive, signed ACK, delivery states, rehydration | In progress ([#40](https://github.com/OpenDKG/DKG-Wiki/issues/40)) |
 | **Identity & authorization** | Bearer sessions, roles, module-scoped grants, `authorize()`, workspaces/projects/modules, members, invitations, module radar | Merged ([#41](https://github.com/OpenDKG/DKG-Wiki/issues/41)) |
 | **Knowledge base** | Page bodies in revisions, proposals with human approval, backlinks, page tree, notes ordering and pinning | In progress ([#42](https://github.com/OpenDKG/DKG-Wiki/issues/42)) |
+| **Agent hub** | Agent registry and tokens, node-bound chat, handoff inbox with ack/close, task state machine with leases, MCP server | In progress ([#43](https://github.com/OpenDKG/DKG-Wiki/issues/43)) |
 
 The gate is deliberate: schemas, memory contracts and permission boundaries are specified and reviewed before any production code is written.
 
@@ -199,6 +200,8 @@ packages/core       RFC 8785 canonical JSON, content hashing, MUTF-8 chunking, U
 packages/db         Drizzle schema for SQLite and PostgreSQL, node/identity/memory stores, audit, FTS
 packages/dkg-memory MemoryService: WM/SWM/archive, Ed25519 ACK, delivery states, rehydration
 packages/identity   Roles, effective-rank intersection, authorize(), token hashing
+packages/agents     Task state machine guards and handoff validation rules
+packages/mcp        MCP server and HTTP client for external coding agents
 docs/architecture   00-12 specifications, including the founder sign-off
 ```
 

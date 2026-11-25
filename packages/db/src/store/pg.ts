@@ -138,6 +138,8 @@ export function createPgStore(handle: PgHandle): NodeStore {
               updatedAt: now,
               deletedAt: null,
               dkgRef: null,
+              leaseOwner: null,
+              leaseExpiresAt: null,
               metaJson: input.meta ?? {}
             })
             .returning()

@@ -2,6 +2,7 @@ import {
   createIdentityStore,
   createNodeStore,
   createProposalStore,
+  createTaskStore,
   createTeamStore,
   migrate,
   openPgDatabase,
@@ -25,6 +26,7 @@ const store = createNodeStore(handle)
 const identity = createIdentityStore(handle)
 const teams = createTeamStore(handle)
 const proposals = createProposalStore(handle)
+const tasks = createTaskStore(handle)
 
 const bus = createEventBus()
 
@@ -34,6 +36,7 @@ const server = createApiServer({
   identity,
   teams,
   proposals,
+  tasks,
   isReady: async () => true,
   bus
 })

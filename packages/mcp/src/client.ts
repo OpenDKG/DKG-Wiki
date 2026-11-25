@@ -1,0 +1,112 @@
+import type { NodeEnvelope, NodeLink, NodeRevision } from '@opendkg/shared'
+
+export class OpenDkgError extends Error {
+  constructor(
+    readonly status: number,
+    readonly code: string,
+    message: string
+  ) {
+    super(message)
+    this.name = 'OpenDkgError'
+  }
+}
+
+export interface ClientOptions {
+  baseUrl: string
+  token: string
+  fetchImpl?: typeof fetch
+}
+
+export interface SessionInfo {
+  principal: { id: string; kind: string; displayName: string; ownerPrincipalId: string | null }
+  memberships: { workspaceId: string; workspaceName: string | null; role: string; moduleId: string | null }[]
+}
+
+/**
+ * Thin HTTP client for the workspace API. The MCP tools are wrappers around it,
+ * so an external agent and a browser exercise exactly the same contract.
+ */
+export class OpenDkgClient {
+  private readonly baseUrl: string
+  private readonly token: string
+  private readonly fetchImpl: typeof fetch
+
+  constructor(options: ClientOptions) {
+    this.baseUrl = options.baseUrl.replace(/\/$/, '')
+    this.token = options.token
+    this.fetchImpl = options.fetchImpl ?? fetch
+  }
+
+  private async request<T>(method: string, path: string, body?: unknown): Promise<T> {
+    const response = await this.fetchImpl(`${this.baseUrl}/api/v1${path}`, {
+      method,
+      headers: {
+        authorization: `Bearer ${this.token}`,
+        'content-type': 'application/json'
+      },
+      body: body === undefined ? undefined : JSON.stringify(body)
+    })
+
+    if (!response.ok) {
+      const problem = (await response.json().catch(() => ({}))) as { code?: string; title?: string }
+      throw new OpenDkgError(response.status, problem.code ?? 'http_error', problem.title ?? response.statusText)
+    }
+
+    return (await response.json()) as T
+  }
+
+  session(): Promise<SessionInfo> {
+    return this.request<SessionInfo>('GET', '/session')
+  }
+
+  search(workspaceId: string, q: string, limit = 20): Promise<{ items: NodeEnvelope[] }> {
+    return this.request('GET', `/search?workspaceId=${encodeURIComponent(workspaceId)}&q=${encodeURIComponent(q)}&limit=${limit}`)
+  }
+
+  getNode(id: string): Promise<NodeEnvelope> {
+    return this.request('GET', `/nodes/${encodeURIComponent(id)}`)
+  }
+
+  listTasks(workspaceId: string, status?: string): Promise<{ items: NodeEnvelope[] }> {
+    const query = status ? `&status=${encodeURIComponent(status)}` : ''
+    return this.request('GET', `/tasks?workspaceId=${encodeURIComponent(workspaceId)}${query}`)
+  }
+
+  claimTask(id: string): Promise<NodeEnvelope> {
+    return this.request('POST', `/tasks/${encodeURIComponent(id)}/claim`, {})
+  }
+
+  transitionTask(id: string, to: string, reason?: string): Promise<NodeEnvelope> {
+    return this.request('POST', `/tasks/${encodeURIComponent(id)}/transition`, { to, reason })
+  }
+
+  sendHandoff(input: {
+    workspaceId: string
+    projectId: string
+    moduleId?: string
+    toPrincipalId: string
+    summary: string
+    blockers?: string[]
+    nextSteps?: string[]
+    taskId?: string
+    artifacts?: string[]
+  }): Promise<NodeEnvelope> {
+    return this.request('POST', '/handoffs', input)
+  }
+
+  ackHandoff(id: string): Promise<NodeEnvelope> {
+    return this.request('POST', `/handoffs/${encodeURIComponent(id)}/ack`, {})
+  }
+
+  postChat(nodeId: string, body: string): Promise<NodeEnvelope> {
+    return this.request('POST', `/nodes/${encodeURIComponent(nodeId)}/chat`, { body })
+  }
+
+  link(fromNodeId: string, toNodeId: string, relation: string): Promise<NodeLink> {
+    return this.request('POST', `/nodes/${encodeURIComponent(fromNodeId)}/links`, { toNodeId, relation })
+  }
+
+  revisions(nodeId: string): Promise<{ items: NodeRevision[] }> {
+    return this.request('GET', `/nodes/${encodeURIComponent(nodeId)}/revisions`)
+  }
+}

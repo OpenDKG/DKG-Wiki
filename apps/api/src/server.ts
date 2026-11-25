@@ -1,3 +1,4 @@
+import { randomUUID } from 'node:crypto'
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from 'node:http'
 import type { LinkRelation } from '@opendkg/shared'
 import {
@@ -8,9 +9,18 @@ import {
   type NodeStore,
   type PrincipalRow,
   type ProposalStore,
+  type TaskStore,
   type TeamStore
 } from '@opendkg/db'
 import { authorize, generateToken, hashToken, principalForToken, type Action } from '@opendkg/identity'
+import {
+  TASK_STATUSES,
+  canAcknowledge,
+  canClose,
+  guardTransition,
+  validateHandoff,
+  type TaskStatus
+} from '@opendkg/agents'
 
 export interface ApiOptions {
   readonly version: string
@@ -18,6 +28,7 @@ export interface ApiOptions {
   readonly identity: IdentityStore
   readonly teams: TeamStore
   readonly proposals: ProposalStore
+  readonly tasks: TaskStore
   readonly isReady?: () => boolean | Promise<boolean>
   readonly bus?: { publish(event: unknown): void }
 }
@@ -127,7 +138,7 @@ export function buildTree<T extends { key: string }>(items: T[]): TreeNode<T>[] 
 }
 
 export function createApiServer(options: ApiOptions): Server {
-  const { store, identity, teams, proposals } = options
+  const { store, identity, teams, proposals, tasks } = options
 
   return createServer((request, response) => {
     void (async () => {
@@ -534,6 +545,35 @@ export function createApiServer(options: ApiOptions): Server {
           sendJson(response, 201, proposal)
           return
         }
+
+        if (child === 'chat' && request.method === 'GET') {
+          if (await denied('read', node.workspaceId, node.moduleId)) return
+          const messages = (await store.list({ workspaceId: node.workspaceId, type: 'message', limit: 200 }))
+            .filter((message) => message.meta.threadNodeId === id)
+            .sort((left, right) => left.createdAt.localeCompare(right.createdAt))
+          sendJson(response, 200, { items: messages })
+          return
+        }
+
+        if (child === 'chat' && request.method === 'POST') {
+          if (await denied('write', node.workspaceId, node.moduleId)) return
+          const body = asRecord(await readJsonBody(request))
+          const message = await store.create({
+            type: 'message',
+            workspaceId: node.workspaceId,
+            projectId: node.projectId,
+            moduleId: node.moduleId,
+            key: `chat/${id}/${randomUUID()}`,
+            title: '',
+            body: requiredString(body, 'body'),
+            status: 'sent',
+            createdBy: principal!.id,
+            meta: { threadNodeId: id }
+          })
+          await publishLatest(options.bus, store, node.workspaceId)
+          sendJson(response, 201, message)
+          return
+        }
       }
 
       if (isV1 && segments[2] === 'proposals' && segments[3] && segments[4]) {
@@ -653,6 +693,280 @@ export function createApiServer(options: ApiOptions): Server {
           sendJson(response, 200, updated)
           return
         }
+      }
+
+      if (isV1 && segments[2] === 'agents') {
+        if (segments.length === 3 && request.method === 'GET') {
+          const workspaceId = url.searchParams.get('workspaceId')
+          if (!workspaceId) return sendProblem(response, 400, 'missing_workspace', 'workspaceId is required')
+          if (await denied('read', workspaceId)) return
+          sendJson(response, 200, { items: await teams.listAgents(workspaceId) })
+          return
+        }
+
+        if (segments.length === 3 && request.method === 'POST') {
+          if (!principal) {
+            return sendProblem(response, 401, 'unauthenticated', 'A bearer token is required')
+          }
+          const body = asRecord(await readJsonBody(request))
+          const workspaceId = requiredString(body, 'workspaceId')
+          const moduleId = optionalString(body, 'moduleId') ?? null
+          if (await denied('write', workspaceId, moduleId)) return
+
+          const agent = await identity.createPrincipal({
+            kind: 'agent',
+            displayName: requiredString(body, 'displayName'),
+            ownerPrincipalId: principal.id,
+            capabilities: Array.isArray(body.capabilities) ? (body.capabilities as string[]) : []
+          })
+          await identity.createMembership({
+            workspaceId,
+            principalId: agent.id,
+            role: 'member',
+            moduleId
+          })
+          sendJson(response, 201, agent)
+          return
+        }
+
+        if (segments[3] && segments[4] === 'token' && request.method === 'POST') {
+          if (!principal) {
+            return sendProblem(response, 401, 'unauthenticated', 'A bearer token is required')
+          }
+          const agent = await identity.getPrincipal(segments[3]!)
+          if (!agent || agent.kind !== 'agent') {
+            return sendProblem(response, 404, 'not_found', 'Agent not found')
+          }
+          if (agent.ownerPrincipalId !== principal.id) {
+            return sendProblem(response, 403, 'forbidden', 'Only the owner may issue an agent token')
+          }
+          const token = generateToken()
+          const record = await identity.createToken({
+            principalId: agent.id,
+            tokenHash: hashToken(token),
+            label: 'agent'
+          })
+          sendJson(response, 201, { tokenId: record.id, token, expiresAt: record.expiresAt })
+          return
+        }
+
+        if (segments[3] && !segments[4] && request.method === 'DELETE') {
+          if (!principal) {
+            return sendProblem(response, 401, 'unauthenticated', 'A bearer token is required')
+          }
+          const agent = await identity.getPrincipal(segments[3]!)
+          if (!agent || agent.kind !== 'agent') {
+            return sendProblem(response, 404, 'not_found', 'Agent not found')
+          }
+          if (agent.ownerPrincipalId !== principal.id) {
+            return sendProblem(response, 403, 'forbidden', 'Only the owner may revoke an agent')
+          }
+          await identity.revokePrincipal(agent.id)
+          sendJson(response, 200, { revoked: true })
+          return
+        }
+      }
+
+      if (isV1 && segments[2] === 'tasks' && segments.length === 3 && request.method === 'POST') {
+        if (!principal) {
+          return sendProblem(response, 401, 'unauthenticated', 'A bearer token is required')
+        }
+        const body = asRecord(await readJsonBody(request))
+        const workspaceId = requiredString(body, 'workspaceId')
+        const moduleId = optionalString(body, 'moduleId') ?? null
+        if (await denied('write', workspaceId, moduleId)) return
+
+        const task = await store.create({
+          type: 'task',
+          workspaceId,
+          projectId: requiredString(body, 'projectId'),
+          moduleId,
+          key: `task/${randomUUID()}`,
+          title: requiredString(body, 'title'),
+          status: 'backlog',
+          createdBy: principal.id,
+          meta: {
+            acceptanceCriteria: Array.isArray(body.acceptanceCriteria) ? body.acceptanceCriteria : [],
+            assignee: optionalString(body, 'assignee') ?? null,
+            artifacts: []
+          }
+        })
+        await publishLatest(options.bus, store, workspaceId)
+        sendJson(response, 201, task)
+        return
+      }
+
+      if (isV1 && segments[2] === 'tasks' && segments.length === 3 && request.method === 'GET') {
+        const workspaceId = url.searchParams.get('workspaceId')
+        if (!workspaceId) return sendProblem(response, 400, 'missing_workspace', 'workspaceId is required')
+        if (await denied('read', workspaceId)) return
+        const status = url.searchParams.get('status')
+        const assignee = url.searchParams.get('assignee')
+        const items = (await store.list({ workspaceId, type: 'task', limit: 200 })).filter((task) => {
+          if (status && task.status !== status) return false
+          if (assignee && task.meta.assignee !== assignee) return false
+          return true
+        })
+        sendJson(response, 200, { items })
+        return
+      }
+
+      if (isV1 && segments[2] === 'tasks' && segments[3] && segments[4] === 'claim' && request.method === 'POST') {
+        if (!principal) {
+          return sendProblem(response, 401, 'unauthenticated', 'A bearer token is required')
+        }
+        const task = await store.get(segments[3]!)
+        if (!task || task.type !== 'task') return sendProblem(response, 404, 'not_found', 'Task not found')
+        if (await denied('write', task.workspaceId, task.moduleId)) return
+
+        const claimed = await tasks.claimLease({ taskId: task.id, principalId: principal.id })
+        if (!claimed) return sendProblem(response, 409, 'lease_held', 'Another principal holds the lease')
+
+        const updated =
+          task.status === 'backlog' || task.status === 'assigned'
+            ? await store.update({
+                id: task.id,
+                expectedVersion: task.version,
+                authorPrincipalId: principal.id,
+                patch: { status: 'in_progress', meta: { ...task.meta, assignee: principal.id } }
+              })
+            : task
+        await publishLatest(options.bus, store, task.workspaceId)
+        sendJson(response, 200, updated)
+        return
+      }
+
+      if (isV1 && segments[2] === 'tasks' && segments[3] && segments[4] === 'release' && request.method === 'POST') {
+        if (!principal) {
+          return sendProblem(response, 401, 'unauthenticated', 'A bearer token is required')
+        }
+        const released = await tasks.releaseLease({ taskId: segments[3]!, principalId: principal.id })
+        sendJson(response, 200, { released })
+        return
+      }
+
+      if (isV1 && segments[2] === 'tasks' && segments[3] && segments[4] === 'transition' && request.method === 'POST') {
+        if (!principal) {
+          return sendProblem(response, 401, 'unauthenticated', 'A bearer token is required')
+        }
+        const task = await store.get(segments[3]!)
+        if (!task || task.type !== 'task') return sendProblem(response, 404, 'not_found', 'Task not found')
+        if (await denied('write', task.workspaceId, task.moduleId)) return
+
+        const body = asRecord(await readJsonBody(request))
+        const to = requiredString(body, 'to') as TaskStatus
+        if (!TASK_STATUSES.includes(to)) {
+          return sendProblem(response, 400, 'unknown_status', 'Not a task status')
+        }
+
+        const hasArtifacts = (await store.links(task.id)).outgoing.length > 0
+        const reason = optionalString(body, 'reason') ?? null
+        const refusal = guardTransition({
+          from: task.status as TaskStatus,
+          to,
+          actorId: principal.id,
+          leaseOwner: task.leaseOwner,
+          meta: task.meta,
+          hasArtifacts,
+          reason
+        })
+        if (refusal) return sendProblem(response, 409, refusal, 'Transition refused')
+
+        const meta = reason ? { ...task.meta, blockedReason: reason } : { ...task.meta }
+        const updated = await store.update({
+          id: task.id,
+          expectedVersion: task.version,
+          authorPrincipalId: principal.id,
+          patch: { status: to, meta }
+        })
+        if (to === 'done' || to === 'blocked') {
+          await tasks.releaseLease({ taskId: task.id, principalId: principal.id })
+        }
+        await publishLatest(options.bus, store, task.workspaceId)
+        sendJson(response, 200, updated)
+        return
+      }
+
+      if (isV1 && segments[2] === 'handoffs' && segments.length === 3 && request.method === 'POST') {
+        if (!principal) {
+          return sendProblem(response, 401, 'unauthenticated', 'A bearer token is required')
+        }
+        const body = asRecord(await readJsonBody(request))
+        const workspaceId = requiredString(body, 'workspaceId')
+        const moduleId = optionalString(body, 'moduleId') ?? null
+        if (await denied('write', workspaceId, moduleId)) return
+
+        const blockers = Array.isArray(body.blockers) ? (body.blockers as string[]) : []
+        const nextSteps = Array.isArray(body.nextSteps) ? (body.nextSteps as string[]) : []
+        const toPrincipalId = requiredString(body, 'toPrincipalId')
+        const summary = requiredString(body, 'summary')
+
+        const problem = validateHandoff({ toPrincipalId, summary, blockers, nextSteps })
+        if (problem) return sendProblem(response, 400, problem, 'Handoff is incomplete')
+
+        const handoff = await store.create({
+          type: 'handoff',
+          workspaceId,
+          projectId: requiredString(body, 'projectId'),
+          moduleId,
+          key: `handoff/${randomUUID()}`,
+          title: summary,
+          status: 'sent',
+          createdBy: principal.id,
+          meta: {
+            toPrincipalId,
+            fromPrincipalId: principal.id,
+            summary,
+            blockers,
+            nextSteps,
+            taskId: optionalString(body, 'taskId') ?? null,
+            artifacts: Array.isArray(body.artifacts) ? body.artifacts : []
+          }
+        })
+        await publishLatest(options.bus, store, workspaceId)
+        sendJson(response, 201, handoff)
+        return
+      }
+
+      if (isV1 && segments[2] === 'inbox' && request.method === 'GET') {
+        if (!principal) {
+          return sendProblem(response, 401, 'unauthenticated', 'A bearer token is required')
+        }
+        const workspaceId = url.searchParams.get('workspaceId')
+        if (!workspaceId) return sendProblem(response, 400, 'missing_workspace', 'workspaceId is required')
+        if (await denied('read', workspaceId)) return
+        const items = (await store.list({ workspaceId, type: 'handoff', limit: 200 })).filter(
+          (handoff) => handoff.meta.toPrincipalId === principal.id && handoff.status !== 'closed'
+        )
+        sendJson(response, 200, { items })
+        return
+      }
+
+      if (isV1 && segments[2] === 'handoffs' && segments[3] && (segments[4] === 'ack' || segments[4] === 'close')) {
+        if (!principal) {
+          return sendProblem(response, 401, 'unauthenticated', 'A bearer token is required')
+        }
+        const handoff = await store.get(segments[3]!)
+        if (!handoff || handoff.type !== 'handoff') {
+          return sendProblem(response, 404, 'not_found', 'Handoff not found')
+        }
+        if (handoff.meta.toPrincipalId !== principal.id) {
+          return sendProblem(response, 403, 'forbidden', 'Only the receiver may change a handoff')
+        }
+
+        const closing = segments[4] === 'close'
+        const allowed = closing ? canClose(handoff.status) : canAcknowledge(handoff.status)
+        if (!allowed) return sendProblem(response, 409, 'handoff_state', 'Handoff is not in a usable state')
+
+        const updated = await store.update({
+          id: handoff.id,
+          expectedVersion: handoff.version,
+          authorPrincipalId: principal.id,
+          patch: { status: closing ? 'closed' : 'acknowledged' }
+        })
+        await publishLatest(options.bus, store, handoff.workspaceId)
+        sendJson(response, 200, updated)
+        return
       }
 
       sendProblem(response, 404, 'not_found', 'Not found')

@@ -165,6 +165,8 @@ export interface NodeRowLike {
   updatedAt: string
   deletedAt: string | null
   dkgRef: string | null
+  leaseOwner: string | null
+  leaseExpiresAt: string | null
   metaJson: unknown
 }
 
@@ -203,6 +205,8 @@ export function toEnvelope(row: NodeRowLike): NodeEnvelope {
     updatedAt: normalizeTimestamp(row.updatedAt)!,
     deletedAt: normalizeTimestamp(row.deletedAt),
     dkgRef: row.dkgRef,
+    leaseOwner: row.leaseOwner,
+    leaseExpiresAt: normalizeTimestamp(row.leaseExpiresAt),
     meta: readJson<Record<string, unknown>>(row.metaJson, {})
   }
 }
