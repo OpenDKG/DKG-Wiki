@@ -20,6 +20,7 @@ interface NotebookViewProps {
   sources: NodeEnvelope[]
   notes: NodeEnvelope[]
   onOpenNode: (node: NodeEnvelope) => void
+  onExploreGraph?: (notebookId: string) => void
   onCreatedNote: () => Promise<void>
 }
 
@@ -487,6 +488,16 @@ export function NotebookView(props: NotebookViewProps) {
             >
               + New
             </button>
+            {activeNotebook && props.onExploreGraph && (
+              <button
+                type="button"
+                onClick={() => props.onExploreGraph!(activeNotebook.id)}
+                className="text-[11px] px-2 py-0.5 rounded border cursor-pointer"
+                style={{ borderColor: 'var(--border)', color: 'var(--accent)' }}
+              >
+                Subgraph
+              </button>
+            )}
           </div>
           <div className="flex gap-1" role="tablist">
             <button

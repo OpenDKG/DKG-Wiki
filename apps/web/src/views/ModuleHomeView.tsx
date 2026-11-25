@@ -93,11 +93,17 @@ export function ModuleHomeView(props: ModuleHomeViewProps) {
           </button>
           <button
             type="button"
-            onClick={() => props.onNavigate({ view: 'graph' })}
+            onClick={() =>
+              props.onNavigate(
+                props.selectedModule
+                  ? { view: 'graph', rootNodeId: props.selectedModule.id, depth: 2 }
+                  : { view: 'graph' }
+              )
+            }
             className="px-3 py-1.5 rounded-[6px] border text-xs cursor-pointer"
             style={{ borderColor: 'var(--border)', color: 'var(--text-primary)' }}
           >
-            Open DKG Graph
+            {props.selectedModule ? 'Module Subgraph' : 'Open DKG Graph'}
           </button>
           <button
             type="button"
