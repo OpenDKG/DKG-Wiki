@@ -9,6 +9,8 @@ import type {
   DocumentSearchHit,
   DocumentVersionRow,
   EnrichedNoteItem,
+  GithubAssignAgentResult,
+  GithubCaptureDecisionResult,
   GithubObjectDetailsEnvelope,
   GithubObjectRow,
   GithubReconcileResult,
@@ -665,6 +667,39 @@ export class ApiClient {
 
   getGithubObjectDetails(objectId: string): Promise<GithubObjectDetailsEnvelope> {
     return this.request(`/api/v1/github/objects/${encodeURIComponent(objectId)}/details`)
+  }
+
+  assignAgentToGithubObject(
+    objectId: string,
+    input: { agentPrincipalId: string; projectId: string; title?: string; acceptanceCriteria?: string[] }
+  ): Promise<GithubAssignAgentResult> {
+    return this.request(`/api/v1/github/objects/${encodeURIComponent(objectId)}/assign-agent`, {
+      method: 'POST',
+      body: JSON.stringify(input)
+    })
+  }
+
+  captureGithubDecision(
+    objectId: string,
+    input: { projectId: string; title: string; body?: string; approve?: boolean; publishToArchive?: boolean }
+  ): Promise<GithubCaptureDecisionResult> {
+    return this.request(`/api/v1/github/objects/${encodeURIComponent(objectId)}/capture-decision`, {
+      method: 'POST',
+      body: JSON.stringify(input)
+    })
+  }
+
+  executeGithubAction(input: {
+    workspaceId: string
+    action: 'comment' | 'modify_labels_state' | 'open_pr' | 'merge_pr'
+    repoFullName: string
+    targetNumber?: number | null
+    payload?: Record<string, unknown>
+  }): Promise<{ executed: boolean; action: string; repoFullName: string; targetNumber: number | null; result: unknown }> {
+    return this.request('/api/v1/github/actions', {
+      method: 'POST',
+      body: JSON.stringify(input)
+    })
   }
 
   listLedger(

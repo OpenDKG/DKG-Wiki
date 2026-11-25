@@ -250,6 +250,20 @@ export interface GithubReconcileResult {
   budget: GithubRateLimitBudgetSnapshot
 }
 
+export interface GithubAssignAgentResult {
+  task: NodeEnvelope
+  object: GithubObjectRow
+}
+
+export interface GithubCaptureDecisionResult {
+  decision: NodeEnvelope
+  archive: {
+    revisionId: string
+    state: 'PENDING' | 'CONFIRMED' | 'FAILED'
+    dkgRef: string | null
+  } | null
+}
+
 export interface LedgerEventRow {
   id: string
   seq: number

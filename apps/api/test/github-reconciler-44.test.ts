@@ -6,6 +6,7 @@ import {
   createGithubStore,
   createIdentityStore,
   createLedgerStore,
+  createMemoryStore,
   createNodeStore,
   createNoteStore,
   createProposalStore,
@@ -13,18 +14,26 @@ import {
   createTeamStore,
   migrate,
   openSqliteDatabase,
-  type GithubStore
+  type GithubStore,
+  type IdentityStore,
+  type NodeStore
 } from '@opendkg/db'
+import { FakeDkgAdapter, MemoryService } from '@opendkg/dkg-memory'
 import { GithubRateLimitBudget, GithubReconciler } from '@opendkg/github'
 import { generateToken, hashToken } from '@opendkg/identity'
+import type { NodeEnvelope } from '@opendkg/shared'
 import { createApiServer, type ApiOptions } from '../src/server.js'
 
 interface TestContext {
   base: string
   github: GithubStore
+  identity: IdentityStore
+  store: NodeStore
   workspaceId: string
+  projectId: string
   moduleAId: string
   moduleBId: string
+  adminId: string
   tokens: {
     admin: string
     member: string
@@ -43,7 +52,10 @@ afterEach(async () => {
   }
 })
 
-async function startServer(extraOptions: Partial<ApiOptions> = {}): Promise<TestContext> {
+async function startServer(
+  extraOptions: Partial<ApiOptions> & { enableMemory?: boolean } = {}
+): Promise<TestContext> {
+  const { enableMemory, ...apiOverrides } = extraOptions
   const handle = openSqliteDatabase(':memory:')
   await migrate(handle)
   const store = createNodeStore(handle)
@@ -54,6 +66,8 @@ async function startServer(extraOptions: Partial<ApiOptions> = {}): Promise<Test
   const github = createGithubStore(handle)
   const ledger = createLedgerStore(handle)
   const notes = createNoteStore(handle)
+  const memoryStore = enableMemory ? createMemoryStore(handle) : undefined
+  const memory = memoryStore ? new MemoryService(memoryStore, new FakeDkgAdapter()) : undefined
 
   const workspace = await identity.createWorkspace({ slug: 'team', name: 'Team' })
   const project = await identity.createProject({ workspaceId: workspace.id, slug: 'core', name: 'Core' })
@@ -100,7 +114,9 @@ async function startServer(extraOptions: Partial<ApiOptions> = {}): Promise<Test
     github,
     ledger,
     notes,
-    ...extraOptions
+    memory,
+    memoryStore,
+    ...apiOverrides
   })
 
   await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve))
@@ -114,9 +130,13 @@ async function startServer(extraOptions: Partial<ApiOptions> = {}): Promise<Test
   return {
     base: `http://127.0.0.1:${port}`,
     github,
+    identity,
+    store,
     workspaceId: workspace.id,
+    projectId: project.id,
     moduleAId: moduleA.id,
     moduleBId: moduleB.id,
+    adminId: admin.id,
     tokens
   }
 }
@@ -419,5 +439,121 @@ describe('#44 GitHub reconciler, status, and untrusted details endpoints', () =>
       if (origEnv.inst === undefined) delete process.env.GITHUB_APP_INSTALLATION_ID
       else process.env.GITHUB_APP_INSTALLATION_ID = origEnv.inst
     }
+  })
+
+  it('assigns scoped agents as linked tasks and captures human-gated engineering decisions into DKG archive', async () => {
+    const ctx = await startServer({ enableMemory: true })
+    const repo = await ctx.github.createRepository({
+      workspaceId: ctx.workspaceId,
+      moduleId: ctx.moduleAId,
+      fullName: 'OpenDKG/DKG-Wiki'
+    })
+    const obj = await ctx.github.upsertObject(repo.id, {
+      kind: 'issue',
+      number: 44,
+      state: 'open',
+      title: 'Implement GitHub agent assignment',
+      authorLogin: 'brxtrac',
+      checks: 'passing',
+      reviewState: 'none',
+      bodyDigest: 'f'.repeat(64),
+      updatedAt: '2026-11-25T00:00:00Z'
+    })
+
+    const agentA = await ctx.identity.createPrincipal({
+      kind: 'agent',
+      displayName: 'AgentModA',
+      ownerPrincipalId: ctx.adminId
+    })
+    await ctx.identity.createMembership({
+      workspaceId: ctx.workspaceId,
+      principalId: agentA.id,
+      role: 'member',
+      moduleId: ctx.moduleAId
+    })
+    const agentATok = generateToken()
+    await ctx.identity.createToken({ principalId: agentA.id, tokenHash: hashToken(agentATok), label: 'a' })
+
+    const agentB = await ctx.identity.createPrincipal({
+      kind: 'agent',
+      displayName: 'AgentModB',
+      ownerPrincipalId: ctx.adminId
+    })
+    await ctx.identity.createMembership({
+      workspaceId: ctx.workspaceId,
+      principalId: agentB.id,
+      role: 'member',
+      moduleId: ctx.moduleBId
+    })
+
+    // Cross-module agent assignment is rejected (403)
+    const crossModule = await fetch(`${ctx.base}/api/v1/github/objects/${obj.id}/assign-agent`, {
+      method: 'POST',
+      headers: auth(ctx.tokens.modAMember),
+      body: JSON.stringify({ agentPrincipalId: agentB.id, projectId: ctx.projectId })
+    })
+    expect(crossModule.status).toBe(403)
+
+    // In-scope agent assignment creates an assigned task + references link to github_issue node
+    const assigned = await fetch(`${ctx.base}/api/v1/github/objects/${obj.id}/assign-agent`, {
+      method: 'POST',
+      headers: auth(ctx.tokens.modAMember),
+      body: JSON.stringify({ agentPrincipalId: agentA.id, projectId: ctx.projectId })
+    })
+    expect(assigned.status).toBe(201)
+    const assignedBody = (await assigned.json()) as { task: NodeEnvelope }
+    expect(assignedBody.task.status).toBe('assigned')
+    expect(assignedBody.task.meta.assignee).toBe(agentA.id)
+
+    const taskLinks = await ctx.store.links(assignedBody.task.id)
+    expect(taskLinks.outgoing.some((l) => l.relation === 'references')).toBe(true)
+
+    // Agent cannot approve or archive a decision directly (403 human_approval_required)
+    const agentApprove = await fetch(`${ctx.base}/api/v1/github/objects/${obj.id}/capture-decision`, {
+      method: 'POST',
+      headers: auth(agentATok),
+      body: JSON.stringify({
+        projectId: ctx.projectId,
+        title: 'Force approve',
+        body: 'bypass test',
+        approve: true,
+        publishToArchive: true
+      })
+    })
+    expect(agentApprove.status).toBe(403)
+    expect(((await agentApprove.json()) as { code: string }).code).toBe('human_approval_required')
+
+    // Agent can stage a proposed decision draft
+    const agentDraft = await fetch(`${ctx.base}/api/v1/github/objects/${obj.id}/capture-decision`, {
+      method: 'POST',
+      headers: auth(agentATok),
+      body: JSON.stringify({
+        projectId: ctx.projectId,
+        title: 'Draft capability boundary decision',
+        body: 'Proposed by agent'
+      })
+    })
+    expect(agentDraft.status).toBe(201)
+    expect(((await agentDraft.json()) as { decision: NodeEnvelope }).decision.status).toBe('proposed')
+
+    // Human can capture, approve, and promote directly to Persistent Archive
+    const humanArchived = await fetch(`${ctx.base}/api/v1/github/objects/${obj.id}/capture-decision`, {
+      method: 'POST',
+      headers: auth(ctx.tokens.admin),
+      body: JSON.stringify({
+        projectId: ctx.projectId,
+        title: 'Enforce App JWT scoping',
+        body: 'Signed installation tokens bound per workspace.',
+        publishToArchive: true
+      })
+    })
+    expect(humanArchived.status).toBe(201)
+    const humanBody = (await humanArchived.json()) as {
+      decision: NodeEnvelope
+      archive: { state: string; dkgRef: string } | null
+    }
+    expect(humanBody.decision.status).toBe('approved')
+    expect(humanBody.archive?.state).toBe('CONFIRMED')
+    expect(humanBody.decision.dkgRef).toBe(humanBody.archive?.dkgRef)
   })
 })
