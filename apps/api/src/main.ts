@@ -1,4 +1,5 @@
 import {
+  createGithubStore,
   createIdentityStore,
   createNodeStore,
   createProposalStore,
@@ -27,6 +28,7 @@ const identity = createIdentityStore(handle)
 const teams = createTeamStore(handle)
 const proposals = createProposalStore(handle)
 const tasks = createTaskStore(handle)
+const github = createGithubStore(handle)
 
 const bus = createEventBus()
 
@@ -37,6 +39,8 @@ const server = createApiServer({
   teams,
   proposals,
   tasks,
+  github,
+  githubSecret: process.env.GITHUB_WEBHOOK_SECRET,
   isReady: async () => true,
   bus
 })

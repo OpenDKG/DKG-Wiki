@@ -35,6 +35,9 @@ importers:
       '@opendkg/db':
         specifier: workspace:*
         version: link:../../packages/db
+      '@opendkg/github':
+        specifier: workspace:*
+        version: link:../../packages/github
       '@opendkg/identity':
         specifier: workspace:*
         version: link:../../packages/identity
@@ -78,6 +81,12 @@ importers:
       '@opendkg/shared':
         specifier: workspace:*
         version: link:../shared
+
+  packages/github:
+    dependencies:
+      '@opendkg/core':
+        specifier: workspace:*
+        version: link:../core
 
   packages/identity:
     dependencies:
