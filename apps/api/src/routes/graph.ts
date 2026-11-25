@@ -140,6 +140,9 @@ export function attachSyncTelemetry(input: {
   memory?: ApiOptions['memory']
   federationEngine?: FederationSyncEngine
   bus?: ApiOptions['bus']
+  documents?: ApiOptions['documents']
+  notebooks?: ApiOptions['notebooks']
+  whiteboards?: ApiOptions['whiteboards']
 }): SyncTelemetryAttachment {
   const publishTelemetry = input.bus?.publishTelemetry?.bind(input.bus)
   if (!publishTelemetry) {
@@ -158,6 +161,15 @@ export function attachSyncTelemetry(input: {
       try {
         if (typeof input.store.get === 'function') {
           moduleId = (await input.store.get(evt.nodeId))?.moduleId ?? null
+        }
+        if (moduleId === null && input.documents) {
+          moduleId = (await input.documents.getDocument(evt.nodeId))?.moduleId ?? null
+        }
+        if (moduleId === null && input.notebooks) {
+          moduleId = (await input.notebooks.getNotebook(evt.nodeId))?.moduleId ?? null
+        }
+        if (moduleId === null && input.whiteboards) {
+          moduleId = (await input.whiteboards.getWhiteboard(evt.nodeId))?.moduleId ?? null
         }
       } catch {
         moduleId = null
@@ -200,10 +212,11 @@ export function attachSyncTelemetry(input: {
     }
   }
 
+  let applyEmitCount = 0
   let wrappedEngine = input.federationEngine
   if (input.federationEngine) {
     wrappedEngine = new Proxy(input.federationEngine, {
-      get(target, prop, _receiver) {
+      get(target, prop, receiver) {
         const value = Reflect.get(target, prop, target)
         if (typeof value !== 'function') return value
 
@@ -215,6 +228,7 @@ export function attachSyncTelemetry(input: {
               | undefined
             const bundle = callArg?.bundle
             if (!closed && bundle && (result.appliedCount > 0 || result.status === 'applied')) {
+              applyEmitCount += 1
               const timestamp = result.ack?.receivedAt ?? new Date().toISOString()
               const nodeIds: string[] = []
               for (const item of bundle.nodes ?? []) {
@@ -248,11 +262,17 @@ export function attachSyncTelemetry(input: {
 
         if (prop === 'receiveRelayEnvelope') {
           return async (...args: unknown[]) => {
-            const result = (await Reflect.apply(value, target, args)) as ApplyBundleResult
+            const before = applyEmitCount
+            const result = (await Reflect.apply(value, receiver, args)) as ApplyBundleResult
             const envelope = args[0] as
               | { workspaceId: string; senderPeerId: string; bundleId: string; createdAt: string }
               | undefined
-            if (!closed && envelope && (result.appliedCount > 0 || result.status === 'applied')) {
+            if (
+              applyEmitCount === before &&
+              !closed &&
+              envelope &&
+              (result.appliedCount > 0 || result.status === 'applied')
+            ) {
               publishTelemetry({
                 workspaceId: envelope.workspaceId,
                 nodeId: null,
@@ -398,12 +418,24 @@ function buildNodeTelemetry(input: {
   acksByRevisionId: Map<string, PeerAckRow[]>
   swmTtlSeconds: number
   nowMs: number
+  explicitManifest?: ArchiveManifestRow
+  explicitReceipt?: MemoryReceipt | null
 }): NodeSyncTelemetry {
   let receipt: MemoryReceipt | undefined
   let manifest: ArchiveManifestRow | undefined
-  for (const id of input.candidateIds) {
-    receipt ??= input.receiptByNodeId.get(id)
-    manifest ??= input.manifestByNodeId.get(id)
+  if (input.explicitReceipt !== undefined) {
+    receipt = input.explicitReceipt ?? undefined
+  } else {
+    for (const id of input.candidateIds) {
+      receipt ??= input.receiptByNodeId.get(id)
+    }
+  }
+  if (input.explicitManifest) {
+    manifest = input.explicitManifest
+  } else {
+    for (const id of input.candidateIds) {
+      manifest ??= input.manifestByNodeId.get(id)
+    }
   }
 
   const targetRevisionId = receipt?.revisionId ?? manifest?.revisionId ?? null
@@ -640,9 +672,13 @@ export async function handleWorkspaceGraphRoutes(ctx: RouteContext): Promise<boo
   ])
 
   const receiptByNodeId = new Map<string, MemoryReceipt>()
+  const receiptByRevisionId = new Map<string, MemoryReceipt>()
   for (const receipt of receipts) {
     if (!receiptByNodeId.has(receipt.nodeId)) {
       receiptByNodeId.set(receipt.nodeId, receipt)
+    }
+    if (receipt.revisionId && !receiptByRevisionId.has(receipt.revisionId)) {
+      receiptByRevisionId.set(receipt.revisionId, receipt)
     }
   }
   const manifestByNodeId = new Map<string, ArchiveManifestRow>()
@@ -956,7 +992,9 @@ export async function handleWorkspaceGraphRoutes(ctx: RouteContext): Promise<boo
       manifestByNodeId,
       acksByRevisionId,
       swmTtlSeconds,
-      nowMs
+      nowMs,
+      explicitManifest: manifest,
+      explicitReceipt: receiptByRevisionId.get(manifest.revisionId) ?? null
     })
     addNode({
       id: kaId,

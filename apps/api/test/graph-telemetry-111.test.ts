@@ -135,7 +135,7 @@ async function setupGraphFixture() {
     bus
   })
 
-  const wsServer = attachWebSocket({ server, store, identity, bus, whiteboards })
+  const wsServer = attachWebSocket({ server, store, identity, bus, whiteboards, documents, notebooks })
   await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve))
   const { port } = server.address() as AddressInfo
 
@@ -855,5 +855,237 @@ describe('Visual DKG Knowledge Graph API & live sync telemetry (#111)', () => {
       (m) => m.type === 'sync.telemetry' && (m.telemetry?.nodeId === pageB.id || m.telemetry?.moduleId === f.modB.id)
     )
     expect(modBLeaks).toEqual([])
+  })
+
+  it('never leaks cross-module AuditEvent frames (replay, live broadcast, or topic subscribe) on module-scoped WS', async () => {
+    const f = await setupGraphFixture()
+
+    const prePageA = await f.store.create({
+      type: 'page',
+      workspaceId: f.wsId,
+      projectId: f.proj1.id,
+      moduleId: f.modA.id,
+      key: 'ws-rbac/pre-a',
+      title: 'Pre Page A',
+      body: 'alpha replay',
+      status: 'draft',
+      createdBy: f.modAUser.id
+    })
+    const prePageB = await f.store.create({
+      type: 'page',
+      workspaceId: f.wsId,
+      projectId: f.proj2.id,
+      moduleId: f.modB.id,
+      key: 'ws-rbac/pre-b',
+      title: 'Pre Page B',
+      body: 'secret beta replay',
+      status: 'draft',
+      createdBy: f.alice.id
+    })
+
+    const received: Array<{
+      type: string
+      topics?: string[]
+      event?: { nodeId?: string | null; type?: string }
+    }> = []
+    let ready = false
+
+    const modAWs = new WebSocket(`${f.wsBase}?workspaceId=${f.wsId}&moduleId=${f.modA.id}&since=0`, [
+      'opendkg-v1',
+      `bearer.${f.tokens.modA}`
+    ])
+    cleanups.push(async () => {
+      modAWs.close()
+    })
+    modAWs.on('message', (raw) => {
+      const msg = JSON.parse(String(raw)) as {
+        type: string
+        topics?: string[]
+        event?: { nodeId?: string | null; type?: string }
+      }
+      if (msg.type === 'ready') ready = true
+      received.push(msg)
+    })
+
+    await waitFor(() => ready)
+    const replayEvents = received.filter((m) => m.type === 'event')
+    expect(replayEvents.some((m) => m.event?.nodeId === prePageA.id)).toBe(true)
+    expect(replayEvents.some((m) => m.event?.nodeId === prePageB.id)).toBe(false)
+
+    // Dynamic topic subscribe to a modB node on a modA-scoped socket must refuse
+    modAWs.send(JSON.stringify({ type: 'subscribe', topics: [`node:${prePageB.id}`] }))
+    await waitFor(() => received.some((m) => m.type === 'subscribed'))
+    expect(received.find((m) => m.type === 'subscribed')?.topics).toEqual([])
+
+    // Live creation in modB via HTTP must not leak m.type === 'event' to modAWs; modA creation must arrive
+    const liveBRes = await fetch(`${f.base}/api/v1/nodes`, {
+      method: 'POST',
+      headers: auth(f.tokens.alice),
+      body: JSON.stringify({
+        workspaceId: f.wsId,
+        projectId: f.proj2.id,
+        moduleId: f.modB.id,
+        type: 'page',
+        key: 'ws-rbac/live-b',
+        title: 'Live B',
+        body: 'secret live beta',
+        status: 'draft'
+      })
+    })
+    expect(liveBRes.status).toBe(201)
+    const liveB = (await liveBRes.json()) as { id: string }
+
+    const liveARes = await fetch(`${f.base}/api/v1/nodes`, {
+      method: 'POST',
+      headers: auth(f.tokens.modA),
+      body: JSON.stringify({
+        workspaceId: f.wsId,
+        projectId: f.proj1.id,
+        moduleId: f.modA.id,
+        type: 'page',
+        key: 'ws-rbac/live-a',
+        title: 'Live A',
+        body: 'visible live alpha',
+        status: 'draft'
+      })
+    })
+    expect(liveARes.status).toBe(201)
+    const liveA = (await liveARes.json()) as { id: string }
+
+    await waitFor(() => received.some((m) => m.type === 'event' && m.event?.nodeId === liveA.id))
+    await new Promise((resolve) => setTimeout(resolve, 60))
+
+    const allEventNodeIds = received.filter((m) => m.type === 'event').map((m) => m.event?.nodeId)
+    expect(allEventNodeIds).not.toContain(prePageB.id)
+    expect(allEventNodeIds).not.toContain(liveB.id)
+  })
+
+  it('uses per-revision manifest and acks for multi-revision knowledge_asset nodes', async () => {
+    const f = await setupGraphFixture()
+    const peerKp = generateKeyPairSync('ed25519')
+    const peerPub = peerKp.publicKey.export({ type: 'spki', format: 'pem' }).toString()
+    const peerPriv = peerKp.privateKey.export({ type: 'pkcs8', format: 'pem' }).toString()
+    await f.memoryStore.savePeer({
+      id: 'peer-ka',
+      workspaceId: f.wsId,
+      displayName: 'KA Peer',
+      publicKey: peerPub,
+      status: 'active',
+      createdAt: new Date().toISOString(),
+      rotatedAt: null
+    })
+
+    const page = await f.store.create({
+      type: 'page',
+      workspaceId: f.wsId,
+      projectId: f.proj1.id,
+      moduleId: f.modA.id,
+      key: 'ka/multi-rev',
+      title: 'Multi Revision Page',
+      body: 'rev1 body',
+      status: 'published',
+      createdBy: f.modAUser.id
+    })
+    const rev1 = (await f.store.revisions(page.id))[0]!
+    const updated = await f.store.update({
+      id: page.id,
+      expectedVersion: page.version,
+      authorPrincipalId: f.modAUser.id,
+      patch: { body: 'rev2 body' }
+    })
+    const revs = await f.store.revisions(updated.id)
+    const rev2 = revs.find((r) => r.id !== rev1.id)!
+
+    const now = new Date().toISOString()
+    const rev1Time = new Date(Date.now() - 10_000).toISOString()
+    await f.memoryStore.saveReceipt({
+      revisionId: rev1.id,
+      nodeId: page.id,
+      workspaceId: f.wsId,
+      tier: 'archive',
+      subgraph: `module/${f.modA.id}`,
+      contentHash: 'sha256:rev1',
+      dkgRef: 'ual:dkg:rev1',
+      localState: 'written',
+      deliveryState: 'DELIVERED_ACKED',
+      peerSet: ['peer-ka'],
+      attempts: 1,
+      nextAttemptAt: null,
+      lastError: null,
+      createdAt: rev1Time,
+      updatedAt: now
+    })
+    await f.memoryStore.saveReceipt({
+      revisionId: rev2.id,
+      nodeId: page.id,
+      workspaceId: f.wsId,
+      tier: 'wm',
+      subgraph: `module/${f.modA.id}`,
+      contentHash: 'sha256:rev2',
+      dkgRef: null,
+      localState: 'written',
+      deliveryState: 'LOCAL_ONLY',
+      peerSet: [],
+      attempts: 0,
+      nextAttemptAt: null,
+      lastError: null,
+      createdAt: now,
+      updatedAt: now
+    })
+    await f.memoryStore.saveManifest({
+      revisionId: rev1.id,
+      nodeId: page.id,
+      workspaceId: f.wsId,
+      contentHash: 'sha256:rev1',
+      state: 'CONFIRMED',
+      dkgRef: 'ual:dkg:rev1',
+      createdAt: rev1Time,
+      confirmedAt: now
+    })
+    await f.memoryStore.saveManifest({
+      revisionId: rev2.id,
+      nodeId: page.id,
+      workspaceId: f.wsId,
+      contentHash: 'sha256:rev2',
+      state: 'PENDING',
+      dkgRef: null,
+      createdAt: now,
+      confirmedAt: null
+    })
+    const ackPayload = buildAckPayload({
+      revisionId: rev1.id,
+      contentHash: 'sha256:rev1',
+      subgraph: `module/${f.modA.id}`,
+      identity: { peerId: 'peer-ka', publicKeyPem: peerPub },
+      receivedAt: now
+    })
+    const signedAck = signAck(
+      { peerId: 'peer-ka', privateKeyPem: peerPriv, publicKeyPem: peerPub },
+      ackPayload
+    )
+    await f.memoryStore.addAck({
+      revisionId: rev1.id,
+      peerId: 'peer-ka',
+      contentHash: 'sha256:rev1',
+      signature: signedAck.signature,
+      receivedAt: now,
+      verified: true
+    })
+
+    const res = await fetch(`${f.base}/api/v1/workspaces/${f.wsId}/graph?types=page,knowledge_asset`, {
+      headers: auth(f.tokens.modA)
+    })
+    expect(res.status).toBe(200)
+    const body = (await res.json()) as WorkspaceGraphResponse
+    const ka1 = body.nodes.find((n) => n.id === `ka:${rev1.id}`)
+    const ka2 = body.nodes.find((n) => n.id === `ka:${rev2.id}`)
+    expect(ka1).toBeDefined()
+    expect(ka2).toBeDefined()
+    expect(ka1?.telemetry.archiveState).toBe('CONFIRMED')
+    expect(ka1?.telemetry.dkgRef).toBe('ual:dkg:rev1')
+    expect(ka1?.telemetry.verifiedAckCount).toBe(1)
+    expect(ka2?.telemetry.archiveState).toBe('PENDING')
+    expect(ka2?.telemetry.dkgRef).toBeNull()
+    expect(ka2?.telemetry.verifiedAckCount).toBe(0)
   })
 })

@@ -1,7 +1,14 @@
 import { randomUUID } from 'node:crypto'
 import type { IncomingMessage, Server } from 'node:http'
 import { WebSocketServer } from 'ws'
-import type { AuditEvent, IdentityStore, NodeStore, WhiteboardStore } from '@opendkg/db'
+import type {
+  AuditEvent,
+  DocumentStore,
+  IdentityStore,
+  NodeStore,
+  NotebookStore,
+  WhiteboardStore
+} from '@opendkg/db'
 import { authorize, hashToken, principalForToken } from '@opendkg/identity'
 import { getOrCreateWhiteboardHub, type WhiteboardAwarenessPayload, type WhiteboardHub } from './whiteboard-hub.js'
 
@@ -90,6 +97,8 @@ export function attachWebSocket(input: {
   identity: IdentityStore
   bus: EventBus
   whiteboards?: WhiteboardStore
+  documents?: DocumentStore
+  notebooks?: NotebookStore
   hub?: WhiteboardHub
   path?: string
 }): { close: () => Promise<void> } {
@@ -214,17 +223,68 @@ export function attachWebSocket(input: {
       const subscribedNodeIds = new Set<string>(nodeId ? [nodeId] : [])
       const hasTopicNodeFilter = Boolean(nodeId)
 
-      const matchesFilter = (event: AuditEvent): boolean => {
-        if (event.workspaceId !== workspaceId) return false
-        if (moduleIdParam) {
-          const evtModuleId = typeof event.payload?.moduleId === 'string' ? event.payload.moduleId : null
-          if (evtModuleId !== null && evtModuleId !== moduleIdParam) return false
+      const resolveEntityModuleId = async (
+        entityId: string
+      ): Promise<{ found: boolean; moduleId: string | null }> => {
+        if (typeof input.store.get === 'function') {
+          const targetNode = await input.store.get(entityId)
+          if (targetNode) {
+            return { found: targetNode.workspaceId === workspaceId, moduleId: targetNode.moduleId }
+          }
         }
+        if (input.documents) {
+          const doc = await input.documents.getDocument(entityId)
+          if (doc) {
+            return { found: doc.workspaceId === workspaceId, moduleId: doc.moduleId }
+          }
+        }
+        if (input.notebooks) {
+          const nb = await input.notebooks.getNotebook(entityId)
+          if (nb) {
+            return { found: nb.workspaceId === workspaceId, moduleId: nb.moduleId }
+          }
+        }
+        if (input.whiteboards) {
+          const wb = await input.whiteboards.getWhiteboard(entityId)
+          if (wb) {
+            return { found: wb.workspaceId === workspaceId, moduleId: wb.moduleId }
+          }
+        }
+        return { found: false, moduleId: null }
+      }
+
+      const matchesTopicScope = (event: AuditEvent): boolean => {
+        if (event.workspaceId !== workspaceId) return false
         if (subscribedNodeIds.size === 0) return !whiteboardId && !hasTopicNodeFilter
         return (
           (event.nodeId !== null && subscribedNodeIds.has(event.nodeId)) ||
           (typeof event.payload?.threadNodeId === 'string' && subscribedNodeIds.has(event.payload.threadNodeId))
         )
+      }
+
+      const auditEventAllowed = async (event: AuditEvent): Promise<boolean> => {
+        if (!matchesTopicScope(event)) return false
+        if (!moduleIdParam) return true
+
+        let evtModuleId: string | null
+        if (typeof event.payload?.moduleId === 'string') {
+          evtModuleId = event.payload.moduleId
+        } else {
+          const lookupNodeId =
+            event.nodeId ?? (typeof event.payload?.threadNodeId === 'string' ? event.payload.threadNodeId : null)
+          if (!lookupNodeId) return false
+          const resolved = await resolveEntityModuleId(lookupNodeId)
+          if (!resolved.found) return false
+          evtModuleId = resolved.moduleId
+        }
+
+        if (evtModuleId !== moduleIdParam) {
+          return false
+        }
+        return authorize(input.identity, principal.id, 'read', {
+          workspaceId,
+          moduleId: evtModuleId
+        })
       }
 
       const telemetryMatchesAndAuthorized = async (telemetry: SyncTelemetryEvent): Promise<boolean> => {
@@ -235,10 +295,10 @@ export function attachWebSocket(input: {
           if (!hitsPrimary && !hitsList) return false
         }
         let targetModuleId: string | null = telemetry.moduleId ?? null
-        if (targetModuleId === null && telemetry.nodeId && typeof input.store.get === 'function') {
-          const targetNode = await input.store.get(telemetry.nodeId)
-          if (!targetNode || targetNode.workspaceId !== workspaceId) return false
-          targetModuleId = targetNode.moduleId
+        if (targetModuleId === null && telemetry.nodeId) {
+          const resolved = await resolveEntityModuleId(telemetry.nodeId)
+          if (!resolved.found) return false
+          targetModuleId = resolved.moduleId
         }
         if (moduleIdParam && targetModuleId !== moduleIdParam) {
           return false
@@ -252,6 +312,7 @@ export function attachWebSocket(input: {
       let closed = false
       let replaying = !whiteboardId
       let lastSeq = since
+      let eventChain: Promise<void> = Promise.resolve()
       const buffered: AuditEvent[] = []
       const bufferedTelemetry: SyncTelemetryEvent[] = []
       const send = (payload: unknown) => {
@@ -261,14 +322,20 @@ export function attachWebSocket(input: {
       }
 
       const unsubscribe = input.bus.subscribe((event) => {
-        if (!matchesFilter(event)) return
+        if (closed || !matchesTopicScope(event)) return
         if (replaying) {
           buffered.push(event)
           return
         }
-        if (event.seq <= lastSeq) return
-        lastSeq = event.seq
-        send({ type: 'event', seq: event.seq, event })
+        eventChain = eventChain
+          .then(async () => {
+            if (closed || event.seq <= lastSeq) return
+            if (!(await auditEventAllowed(event))) return
+            if (closed || event.seq <= lastSeq) return
+            lastSeq = event.seq
+            send({ type: 'event', seq: event.seq, event })
+          })
+          .catch(() => {})
       })
 
       const unsubscribeTelemetry = input.bus.subscribeTelemetry?.((telemetry) => {
@@ -312,8 +379,9 @@ export function attachWebSocket(input: {
               if (typeof entry !== 'string' || !entry.startsWith('node:')) continue
               const targetNodeId = entry.slice('node:'.length)
               if (!targetNodeId) continue
-              const target = await input.store.get(targetNodeId)
+              const target = typeof input.store.get === 'function' ? await input.store.get(targetNodeId) : null
               if (!target || target.workspaceId !== workspaceId) continue
+              if (moduleIdParam && target.moduleId !== moduleIdParam) continue
               const canRead = await authorize(input.identity, principal.id, 'read', {
                 workspaceId,
                 moduleId: target.moduleId
@@ -424,7 +492,8 @@ export function attachWebSocket(input: {
         if (batch.length === 0) break
         if (firstSeq === null) firstSeq = batch[0]!.seq
         for (const event of batch) {
-          if (matchesFilter(event)) {
+          if (await auditEventAllowed(event)) {
+            if (closed) return
             send({ type: 'event', seq: event.seq, event })
           }
           cursor = event.seq
@@ -457,10 +526,15 @@ export function attachWebSocket(input: {
       lastSeq = cursor
       send({ type: 'ready', seq: lastSeq })
 
-      for (const event of buffered) {
-        if (matchesFilter(event) && event.seq > lastSeq) {
-          lastSeq = event.seq
-          send({ type: 'event', seq: event.seq, event })
+      while (buffered.length > 0) {
+        const event = buffered.shift()!
+        if (event.seq <= lastSeq) continue
+        if (await auditEventAllowed(event)) {
+          if (closed) return
+          if (event.seq > lastSeq) {
+            lastSeq = event.seq
+            send({ type: 'event', seq: event.seq, event })
+          }
         }
       }
       replaying = false

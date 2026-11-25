@@ -1957,7 +1957,10 @@ export function createApiServer(options: ApiOptions): Server {
     store,
     memory: options.memory,
     federationEngine: options.federationEngine,
-    bus: options.bus
+    bus: options.bus,
+    documents: options.documents,
+    notebooks: options.notebooks,
+    whiteboards: options.whiteboards
   })
   effectiveFederationEngine = telemetry.federationEngine
   return server
