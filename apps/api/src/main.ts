@@ -26,6 +26,7 @@ import {
   createFederationNodeIdentity
 } from '@opendkg/dkg-memory'
 import { createMemoryOutboxHandlers } from './routes/memory.js'
+import { resolveDatabaseUrl } from './paths.js'
 import { createApiServer } from './server.js'
 import { createObjectStorageFromEnv } from './storage.js'
 import { startOutboxWorker } from './worker.js'
@@ -33,7 +34,7 @@ import { attachWebSocket, createEventBus } from './ws.js'
 
 const port = Number(process.env.PORT ?? 3929)
 const host = process.env.HOST ?? '127.0.0.1'
-const databaseUrl = process.env.DATABASE_URL ?? './opendkg.db'
+const databaseUrl = resolveDatabaseUrl(process.env.DATABASE_URL)
 
 const handle: DbHandle = databaseUrl.startsWith('postgres')
   ? openPgDatabase(databaseUrl)

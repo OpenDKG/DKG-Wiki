@@ -1,6 +1,7 @@
 import { useState, type FormEvent } from 'react'
 import { formatErrorSentence, type ApiClient } from '../api/client'
 import type { MemberRow, NodeEnvelope } from '../api/types'
+import { PrincipalBadge } from '../components/PrincipalBadge'
 
 interface TaskBoardViewProps {
   api: ApiClient
@@ -249,11 +250,15 @@ export function TaskBoardView(props: TaskBoardViewProps) {
                           </span>
                         )}
                       </div>
-                      <div style={{ color: 'var(--text-disabled)' }}>
-                        Lease: {task.leaseOwner ? task.leaseOwner.slice(0, 10) : 'none'}
-                        {typeof task.meta.assignee === 'string' && task.meta.assignee
-                          ? ` · Assignee: ${task.meta.assignee.slice(0, 10)}`
-                          : ''}
+                      <div className="flex flex-wrap items-center gap-x-1.5 gap-y-0.5" style={{ color: 'var(--text-disabled)' }}>
+                        <span>Lease:</span>
+                        <PrincipalBadge principalId={task.leaseOwner} members={members} emptyLabel="none" />
+                        {typeof task.meta.assignee === 'string' && task.meta.assignee && (
+                          <>
+                            <span>· Assignee:</span>
+                            <PrincipalBadge principalId={task.meta.assignee} members={members} emptyLabel="unassigned" />
+                          </>
+                        )}
                       </div>
 
                       <div className="flex flex-wrap gap-1">

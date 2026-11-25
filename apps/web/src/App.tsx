@@ -543,6 +543,8 @@ export function App() {
           node={drawerNode}
           api={api}
           allNodes={nodes}
+          principalKind={session.principal.kind}
+          members={members}
           onSelectTab={setDrawerTab}
           onClose={() => setDrawerOpen(false)}
           onNodeUpdated={(updated) => {

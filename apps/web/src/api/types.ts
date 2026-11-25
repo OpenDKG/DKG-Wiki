@@ -165,15 +165,37 @@ export interface ProvenanceAckInfo {
   verified: boolean
 }
 
+export interface ArchiveManifestInfo {
+  revisionId: string
+  nodeId: string
+  workspaceId: string
+  contentHash: string
+  state: 'PENDING' | 'CONFIRMED' | 'FAILED'
+  dkgRef: string | null
+  createdAt: string
+  confirmedAt: string | null
+}
+
+export interface MemoryRehydrateResult {
+  revisionId: string
+  fidelity: 'restored' | 'partial' | 'missing'
+  content?: string
+  hashMatches: boolean
+}
+
 export interface ProvenanceInfo {
   nodeId: string
   version: number
   dkgRef: string | null
   deliveryState: 'LOCAL_ONLY' | 'QUEUED_FOR_PEER' | 'DELIVERED_ACKED' | 'FAILED_RETRY' | 'CONFIRMED'
   fidelity: 'local_only' | 'confirmed' | 'restored' | 'partial' | 'missing'
+  tier?: string | null
+  archiveState?: string | null
+  lastError?: string | null
   manifestDigest?: string | null
   acks?: ProvenanceAckInfo[]
   latestRevision: {
+    id?: string
     version: number
     authorPrincipalId: string
     createdAt: string

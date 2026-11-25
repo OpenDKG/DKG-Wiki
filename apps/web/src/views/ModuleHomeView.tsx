@@ -1,4 +1,5 @@
 import type { MemberRow, ModuleRow, NodeEnvelope, RadarEntry } from '../api/types'
+import { PrincipalBadge } from '../components/PrincipalBadge'
 import type { AppRoute } from '../lib/routes'
 
 interface ModuleHomeViewProps {
@@ -39,7 +40,6 @@ export function ModuleHomeView(props: ModuleHomeViewProps) {
   const verifiedCount = scopedNodes.filter((n) => Boolean(n.dkgRef)).length
   const totalTyped = Math.max(1, pagesCount + decisionsCount + notesCount + tasksCount)
   const memberList = props.members ?? []
-  const actorMap = new Map(memberList.map((m) => [m.principalId, m]))
 
   if (scopedNodes.length === 0 && props.inbox.length === 0) {
     return (
@@ -196,7 +196,7 @@ export function ModuleHomeView(props: ModuleHomeViewProps) {
                 </button>
                 <div className="flex items-center gap-3 text-xs shrink-0" style={{ color: 'var(--text-secondary)' }}>
                   <span>v{item.version}</span>
-                  <span>{actorMap.get(item.updatedBy)?.displayName ?? item.updatedBy.slice(0, 8)}</span>
+                  <PrincipalBadge principalId={item.updatedBy} members={memberList} />
                   <span>{new Date(item.updatedAt).toLocaleDateString()}</span>
                 </div>
               </li>
@@ -229,7 +229,11 @@ export function ModuleHomeView(props: ModuleHomeViewProps) {
                   <span className="px-2 py-0.5 rounded border" style={{ borderColor: 'var(--border)' }}>
                     {task.status.replace('_', ' ')}
                   </span>
-                  <span>{typeof task.meta.assignee === 'string' ? task.meta.assignee.slice(0, 8) : 'unassigned'}</span>
+                  <PrincipalBadge
+                    principalId={typeof task.meta.assignee === 'string' ? task.meta.assignee : null}
+                    members={memberList}
+                    emptyLabel="unassigned"
+                  />
                 </div>
               </li>
             ))}
