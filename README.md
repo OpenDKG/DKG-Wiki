@@ -18,7 +18,8 @@ Repository: `OpenDKG/DKG-Wiki` · Organization: OpenDKG · License: Apache-2.0
 | **Founder sign-off gate** | 13 architecture answers, authorization to build | Open ([#38](https://github.com/OpenDKG/DKG-Wiki/issues/38)) |
 | **Release 1 — Core Loop MVP** | Local/Self-hosted workspace | Blocked by gate ([#39](https://github.com/OpenDKG/DKG-Wiki/issues/39)–[#47](https://github.com/OpenDKG/DKG-Wiki/issues/47), [#51](https://github.com/OpenDKG/DKG-Wiki/issues/51)) |
 | **Release 2 — Whiteboard, federation, rich docs** | Visual and hybrid layers | Planned ([#48](https://github.com/OpenDKG/DKG-Wiki/issues/48)–[#50](https://github.com/OpenDKG/DKG-Wiki/issues/50)) |
-| **Repository foundation** | `pnpm` workspace, entity model, core primitives, dual-dialect store, audit chain, outbox worker, keyword search, node API, CI with PostgreSQL | In progress ([#39](https://github.com/OpenDKG/DKG-Wiki/issues/39)) |
+| **Repository foundation** | `pnpm` workspace, entity model, core primitives, dual-dialect store, audit chain, outbox worker, keyword search, node API, CI with PostgreSQL | Merged ([#39](https://github.com/OpenDKG/DKG-Wiki/issues/39)) |
+| **Memory engine** | `packages/dkg-memory`: WM/SWM/archive, signed ACK, delivery states, rehydration | In progress ([#40](https://github.com/OpenDKG/DKG-Wiki/issues/40)) |
 
 The gate is deliberate: schemas, memory contracts and permission boundaries are specified and reviewed before any production code is written.
 
@@ -190,10 +191,11 @@ Nothing is lost: the full history is in git (`08425b9` and earlier), including t
 The tree is now being rebuilt from the specifications:
 
 ```
-apps/api            Node API (nodes, links, revisions, search) + outbox worker
+apps/api            Node API (nodes, links, revisions, search) + outbox worker + WS bus
 packages/shared     Unified Entity types, principals, links, delivery states
 packages/core       RFC 8785 canonical JSON, content hashing, MUTF-8 chunking, UUIDv7
 packages/db         Drizzle schema for SQLite and PostgreSQL, node store, audit chain, outbox, FTS
+packages/dkg-memory MemoryService: WM/SWM/archive, Ed25519 ACK, delivery states, rehydration
 docs/architecture   00-12 specifications, including the founder sign-off
 ```
 
