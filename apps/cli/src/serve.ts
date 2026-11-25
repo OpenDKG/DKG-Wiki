@@ -25,7 +25,8 @@ import {
   createTaskStore,
   createTeamStore,
   createWhiteboardStore,
-  migrate
+  migrate,
+  type DbHandle
 } from '@opendkg/db'
 import {
   FakeDkgAdapter,
@@ -122,6 +123,20 @@ function tryServeStatic(
   return true
 }
 
+/** Probe database connectivity for `/readyz` health checks. */
+export async function checkDatabaseReady(handle: DbHandle): Promise<boolean> {
+  try {
+    if (handle.dialect === 'sqlite') {
+      handle.raw.prepare('SELECT 1').get()
+    } else {
+      await handle.pool.query('SELECT 1')
+    }
+    return true
+  } catch {
+    return false
+  }
+}
+
 /**
  * Start the modular-monolith HTTP + WebSocket server, outbox worker, and
  * optional static SPA bundle (`apps/web/dist`) from a single command.
@@ -197,18 +212,7 @@ export async function serve(options: ServeOptions = {}): Promise<ServeHandle> {
     graphComputer,
     githubSecret: options.githubSecret ?? process.env.GITHUB_WEBHOOK_SECRET,
     corsOrigin: options.corsOrigin ?? process.env.CORS_ORIGIN,
-    isReady: async () => {
-      try {
-        if (handle.dialect === 'sqlite') {
-          handle.raw.prepare('SELECT 1').get()
-        } else {
-          await handle.pool.query('SELECT 1')
-        }
-        return true
-      } catch {
-        return false
-      }
-    },
+    isReady: () => checkDatabaseReady(handle),
     bus
   })
 

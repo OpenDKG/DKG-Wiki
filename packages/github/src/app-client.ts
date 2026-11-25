@@ -56,7 +56,7 @@ export function buildGithubHeaders(authorization: string, extra: Record<string, 
 export function signAppJwt(input: SignAppJwtInput): string {
   const appId = String(input.appId).trim()
   if (!appId) throw new Error('missing_app_id')
-  const normalizedPem = input.privateKeyPem.replace(/\\n/g, '\n')
+  const normalizedPem = input.privateKeyPem.replace(/\\r\\n/g, '\n').replace(/\\n/g, '\n').replace(/\r\n/g, '\n')
   if (!normalizedPem.trim()) throw new Error('missing_private_key')
 
   const now = input.nowSec ?? Math.floor(Date.now() / 1000)
