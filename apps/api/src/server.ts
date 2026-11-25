@@ -4,21 +4,18 @@ import {
   DuplicateNodeKeyError,
   NodeNotFoundError,
   VersionConflictError,
-  type NodeStore
+  type IdentityStore,
+  type NodeStore,
+  type PrincipalRow
 } from '@opendkg/db'
-import type { EventBus } from './ws.js'
+import { authorize, hashToken, principalForToken, type Action } from '@opendkg/identity'
 
 export interface ApiOptions {
   readonly version: string
   readonly store: NodeStore
+  readonly identity: IdentityStore
   readonly isReady?: () => boolean | Promise<boolean>
-  readonly bus?: EventBus
-}
-
-async function publishLatest(bus: EventBus | undefined, store: NodeStore, workspaceId: string): Promise<void> {
-  if (!bus) return
-  const [event] = await store.events(workspaceId, 1)
-  if (event) bus.publish(event)
+  readonly bus?: { publish(event: unknown): void }
 }
 
 const MAX_BODY_BYTES = 1024 * 1024
@@ -66,11 +63,6 @@ async function readJsonBody(request: IncomingMessage): Promise<unknown> {
   return JSON.parse(Buffer.concat(chunks).toString('utf8'))
 }
 
-function principalOf(request: IncomingMessage): string | null {
-  const value = request.headers['x-principal-id']
-  return typeof value === 'string' && value.length > 0 ? value : null
-}
-
 function asRecord(body: unknown): Record<string, unknown> {
   if (typeof body !== 'object' || body === null || Array.isArray(body)) {
     throw new Error('body_must_be_object')
@@ -89,13 +81,49 @@ function optionalString(body: Record<string, unknown>, key: string): string | un
   return typeof value === 'string' ? value : undefined
 }
 
+async function authenticate(
+  request: IncomingMessage,
+  identity: IdentityStore
+): Promise<PrincipalRow | null> {
+  const header = request.headers.authorization
+  if (typeof header !== 'string' || !header.startsWith('Bearer ')) return null
+  const token = header.slice('Bearer '.length).trim()
+  if (token.length === 0) return null
+  return principalForToken(identity, hashToken(token))
+}
+
+async function publishLatest(
+  bus: ApiOptions['bus'],
+  store: NodeStore,
+  workspaceId: string
+): Promise<void> {
+  if (!bus) return
+  const [event] = await store.events(workspaceId, 1)
+  if (event) bus.publish(event)
+}
+
 export function createApiServer(options: ApiOptions): Server {
-  const { store } = options
+  const { store, identity } = options
 
   return createServer((request, response) => {
     void (async () => {
       const url = new URL(request.url ?? '/', 'http://localhost')
       const segments = url.pathname.split('/').filter(Boolean)
+
+      const principal = await authenticate(request, identity)
+
+      const denied = async (action: Action, workspaceId: string, moduleId?: string | null) => {
+        if (!principal) {
+          sendProblem(response, 401, 'unauthenticated', 'A bearer token is required')
+          return true
+        }
+        const allowed = await authorize(identity, principal.id, action, { workspaceId, moduleId })
+        if (!allowed) {
+          sendProblem(response, 403, 'forbidden', `Requires ${action} in this workspace`)
+          return true
+        }
+        return false
+      }
 
       if (request.method === 'GET' && url.pathname === '/healthz') {
         sendJson(response, 200, { status: 'ok', version: options.version })
@@ -109,18 +137,48 @@ export function createApiServer(options: ApiOptions): Server {
         return
       }
 
+      if (request.method === 'GET' && url.pathname === '/api/v1/session') {
+        if (!principal) {
+          sendProblem(response, 401, 'unauthenticated', 'A bearer token is required')
+          return
+        }
+        const memberships = await identity.listMembershipsForPrincipal(principal.id)
+        const enriched = []
+        for (const membership of memberships) {
+          const workspace = await identity.getWorkspace(membership.workspaceId)
+          enriched.push({
+            workspaceId: membership.workspaceId,
+            workspaceName: workspace?.name ?? null,
+            role: membership.role,
+            moduleId: membership.moduleId
+          })
+        }
+        sendJson(response, 200, {
+          principal: {
+            id: principal.id,
+            kind: principal.kind,
+            displayName: principal.displayName,
+            ownerPrincipalId: principal.ownerPrincipalId
+          },
+          memberships: enriched
+        })
+        return
+      }
+
       if (request.method === 'GET' && url.pathname === '/api/v1/search') {
         const workspaceId = url.searchParams.get('workspaceId')
         const q = url.searchParams.get('q')
         if (!workspaceId || !q) {
           return sendProblem(response, 400, 'missing_query', 'workspaceId and q are required')
         }
-        const items = await store.search({
-          workspaceId,
-          q,
-          limit: Number(url.searchParams.get('limit') ?? 20)
+        if (await denied('read', workspaceId, url.searchParams.get('moduleId'))) return
+        sendJson(response, 200, {
+          items: await store.search({
+            workspaceId,
+            q,
+            limit: Number(url.searchParams.get('limit') ?? 20)
+          })
         })
-        sendJson(response, 200, { items })
         return
       }
 
@@ -129,30 +187,39 @@ export function createApiServer(options: ApiOptions): Server {
       if (isNodes && segments.length === 3 && request.method === 'GET') {
         const workspaceId = url.searchParams.get('workspaceId')
         if (!workspaceId) return sendProblem(response, 400, 'missing_workspace', 'workspaceId is required')
-        const items = await store.list({
-          workspaceId,
-          type: (url.searchParams.get('type') as never) ?? undefined,
-          moduleId: url.searchParams.get('moduleId') ?? undefined,
-          includeDeleted: url.searchParams.get('includeDeleted') === 'true',
-          limit: Number(url.searchParams.get('limit') ?? 50)
+        if (await denied('read', workspaceId, url.searchParams.get('moduleId'))) return
+        sendJson(response, 200, {
+          items: await store.list({
+            workspaceId,
+            type: (url.searchParams.get('type') as never) ?? undefined,
+            moduleId: url.searchParams.get('moduleId') ?? undefined,
+            includeDeleted: url.searchParams.get('includeDeleted') === 'true',
+            limit: Number(url.searchParams.get('limit') ?? 50)
+          }),
+          nextCursor: null
         })
-        sendJson(response, 200, { items, nextCursor: null })
         return
       }
 
       if (isNodes && segments.length === 3 && request.method === 'POST') {
-        const principalId = principalOf(request)
-        if (!principalId) return sendProblem(response, 401, 'missing_principal', 'x-principal-id is required')
+        if (!principal) {
+          sendProblem(response, 401, 'unauthenticated', 'A bearer token is required')
+          return
+        }
         const body = asRecord(await readJsonBody(request))
+        const workspaceId = requiredString(body, 'workspaceId')
+        const moduleId = optionalString(body, 'moduleId') ?? null
+        if (await denied('write', workspaceId, moduleId)) return
+
         const node = await store.create({
           type: requiredString(body, 'type') as never,
-          workspaceId: requiredString(body, 'workspaceId'),
+          workspaceId,
           projectId: requiredString(body, 'projectId'),
-          moduleId: optionalString(body, 'moduleId') ?? null,
+          moduleId,
           key: requiredString(body, 'key'),
           title: optionalString(body, 'title'),
           status: requiredString(body, 'status'),
-          createdBy: principalId,
+          createdBy: principal.id,
           meta: (body.meta as Record<string, unknown> | undefined) ?? {},
           causeNodeId: optionalString(body, 'causeNodeId') ?? null
         })
@@ -164,17 +231,17 @@ export function createApiServer(options: ApiOptions): Server {
       if (isNodes && segments.length >= 4) {
         const id = segments[3]!
         const child = segments[4]
+        const node = await store.get(id)
+        if (!node) return sendProblem(response, 404, 'not_found', 'Node not found')
 
         if (!child && request.method === 'GET') {
-          const node = await store.get(id)
-          if (!node) return sendProblem(response, 404, 'not_found', 'Node not found')
+          if (await denied('read', node.workspaceId, node.moduleId)) return
           sendJson(response, 200, node, { etag: `"${node.version}"` })
           return
         }
 
         if (!child && (request.method === 'PATCH' || request.method === 'DELETE')) {
-          const principalId = principalOf(request)
-          if (!principalId) return sendProblem(response, 401, 'missing_principal', 'x-principal-id is required')
+          if (await denied('write', node.workspaceId, node.moduleId)) return
           const ifMatch = request.headers['if-match']
           const expectedVersion = Number(String(ifMatch ?? '').replaceAll('"', ''))
           if (!Number.isInteger(expectedVersion) || expectedVersion < 1) {
@@ -182,8 +249,12 @@ export function createApiServer(options: ApiOptions): Server {
           }
 
           if (request.method === 'DELETE') {
-            const removed = await store.remove({ id, expectedVersion, authorPrincipalId: principalId })
-          await publishLatest(options.bus, store, removed.workspaceId)
+            const removed = await store.remove({
+              id,
+              expectedVersion,
+              authorPrincipalId: principal!.id
+            })
+            await publishLatest(options.bus, store, removed.workspaceId)
             sendJson(response, 200, removed)
             return
           }
@@ -192,7 +263,7 @@ export function createApiServer(options: ApiOptions): Server {
           const updated = await store.update({
             id,
             expectedVersion,
-            authorPrincipalId: principalId,
+            authorPrincipalId: principal!.id,
             causeNodeId: optionalString(body, 'causeNodeId') ?? null,
             patch: {
               title: optionalString(body, 'title'),
@@ -206,27 +277,27 @@ export function createApiServer(options: ApiOptions): Server {
         }
 
         if (child === 'links' && request.method === 'GET') {
+          if (await denied('read', node.workspaceId, node.moduleId)) return
           sendJson(response, 200, await store.links(id))
           return
         }
 
         if (child === 'links' && request.method === 'POST') {
-          const principalId = principalOf(request)
-          if (!principalId) return sendProblem(response, 401, 'missing_principal', 'x-principal-id is required')
+          if (await denied('write', node.workspaceId, node.moduleId)) return
           const body = asRecord(await readJsonBody(request))
           const link = await store.link({
             fromNodeId: id,
             toNodeId: requiredString(body, 'toNodeId'),
             relation: requiredString(body, 'relation') as LinkRelation,
-            createdBy: principalId
+            createdBy: principal!.id
           })
-          const from = await store.get(id)
-          await publishLatest(options.bus, store, from?.workspaceId ?? '')
+          await publishLatest(options.bus, store, node.workspaceId)
           sendJson(response, 201, link)
           return
         }
 
         if (child === 'revisions' && request.method === 'GET') {
+          if (await denied('read', node.workspaceId, node.moduleId)) return
           sendJson(response, 200, { items: await store.revisions(id) })
           return
         }
@@ -251,9 +322,8 @@ export function createApiServer(options: ApiOptions): Server {
         return
       }
       if (error instanceof Error) {
-        const known = ['body_too_large', 'body_must_be_object']
         const missing = error.message.startsWith('missing_') || error.message === 'body_too_large'
-        if (known.includes(error.message) || missing) {
+        if (missing || error.message === 'body_must_be_object') {
           sendProblem(response, 400, error.message, 'Invalid request')
           return
         }

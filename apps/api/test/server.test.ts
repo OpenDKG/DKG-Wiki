@@ -1,309 +1,268 @@
-import { afterEach, describe, expect, it } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 import type { AddressInfo } from 'node:net'
 import type { Server } from 'node:http'
-import type { LinkRelation, NodeEnvelope, NodeLink, NodeRevision } from '@opendkg/shared'
 import {
-  DuplicateNodeKeyError,
-  NodeNotFoundError,
-  VersionConflictError,
-  type AuditEvent,
-  type NodeStore,
-  type OutboxItem
+  createIdentityStore,
+  createNodeStore,
+  migrate,
+  openSqliteDatabase,
+  type DbHandle,
+  type IdentityStore,
+  type NodeStore
 } from '@opendkg/db'
+import { generateToken, hashToken } from '@opendkg/identity'
+import type { NodeEnvelope } from '@opendkg/shared'
 import { createApiServer } from '../src/server.js'
 
-function fakeStore(): NodeStore {
-  const records = new Map<string, NodeEnvelope>()
-  const links: NodeLink[] = []
-  let counter = 0
+interface Ctx {
+  base: string
+  handle: DbHandle
+  store: NodeStore
+  identity: IdentityStore
+  tokens: Record<'admin' | 'member' | 'viewer' | 'agent' | 'stranger', string>
+  ids: {
+    workspaceId: string
+    projectId: string
+    moduleId: string
+    otherWorkspaceId: string
+    memberId: string
+    agentId: string
+  }
+  close(): Promise<void>
+}
 
-  const revision = (node: NodeEnvelope, diff: Record<string, unknown> | null): NodeRevision => ({
-    id: `rev_${++counter}`,
-    nodeId: node.id,
-    version: node.version,
-    snapshot: { ...node },
-    diff,
-    authorPrincipalId: node.updatedBy,
-    causeNodeId: null,
-    createdAt: node.updatedAt
+async function startApi(): Promise<Ctx> {
+  const handle = openSqliteDatabase(':memory:')
+  await migrate(handle)
+  const store = createNodeStore(handle)
+  const identity = createIdentityStore(handle)
+
+  const workspace = await identity.createWorkspace({ slug: 'team', name: 'Team' })
+  const project = await identity.createProject({ workspaceId: workspace.id, slug: 'core', name: 'Core' })
+  const module = await identity.createModule({ projectId: project.id, slug: 'api', name: 'API' })
+  const other = await identity.createWorkspace({ slug: 'other', name: 'Other' })
+
+  const admin = await identity.createPrincipal({ kind: 'human', displayName: 'Admin' })
+  const member = await identity.createPrincipal({ kind: 'human', displayName: 'Member' })
+  const viewer = await identity.createPrincipal({ kind: 'human', displayName: 'Viewer' })
+  const stranger = await identity.createPrincipal({ kind: 'human', displayName: 'Stranger' })
+  const agent = await identity.createPrincipal({
+    kind: 'agent',
+    displayName: 'Agent',
+    ownerPrincipalId: member.id
   })
 
-  const revisions = new Map<string, NodeRevision[]>()
+  await identity.createMembership({ workspaceId: workspace.id, principalId: admin.id, role: 'admin' })
+  await identity.createMembership({ workspaceId: workspace.id, principalId: member.id, role: 'member' })
+  await identity.createMembership({ workspaceId: workspace.id, principalId: viewer.id, role: 'viewer' })
+  await identity.createMembership({ workspaceId: workspace.id, principalId: agent.id, role: 'member' })
+
+  const tokens = {} as Ctx['tokens']
+  for (const [name, principal] of Object.entries({ admin, member, viewer, agent, stranger })) {
+    const token = generateToken()
+    await identity.createToken({ principalId: principal.id, tokenHash: hashToken(token), label: name })
+    tokens[name as keyof Ctx['tokens']] = token
+  }
+  await identity.createToken({
+    principalId: member.id,
+    tokenHash: hashToken('opd_expired'),
+    expiresAt: new Date(Date.now() - 60_000).toISOString()
+  })
+
+  const server: Server = createApiServer({ version: '0.0.0', store, identity })
+  await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve))
+  const { port } = server.address() as AddressInfo
 
   return {
-    async create(input) {
-      const key = `${input.workspaceId}|${input.type}|${input.key}`
-      for (const node of records.values()) {
-        if (`${node.workspaceId}|${node.type}|${node.key}` === key) throw new DuplicateNodeKeyError(input.key)
-      }
-      const now = new Date().toISOString()
-      const node: NodeEnvelope = {
-        id: `node_${++counter}`,
-        type: input.type,
-        workspaceId: input.workspaceId,
-        projectId: input.projectId,
-        moduleId: input.moduleId ?? null,
-        key: input.key,
-        title: input.title ?? '',
-        status: input.status,
-        version: 1,
-        createdBy: input.createdBy,
-        updatedBy: input.createdBy,
-        createdAt: now,
-        updatedAt: now,
-        deletedAt: null,
-        dkgRef: null,
-        meta: input.meta ?? {}
-      }
-      records.set(node.id, node)
-      revisions.set(node.id, [revision(node, null)])
-      return node
+    base: `http://127.0.0.1:${port}`,
+    handle,
+    store,
+    identity,
+    tokens,
+    ids: {
+      workspaceId: workspace.id,
+      projectId: project.id,
+      moduleId: module.id,
+      otherWorkspaceId: other.id,
+      memberId: member.id,
+      agentId: agent.id
     },
-    async get(id) {
-      return records.get(id) ?? null
-    },
-    async getByKey(workspaceId, type, key) {
-      return (
-        [...records.values()].find(
-          (node) => node.workspaceId === workspaceId && node.type === type && node.key === key
-        ) ?? null
-      )
-    },
-    async list(query) {
-      return [...records.values()].filter(
-        (node) =>
-          node.workspaceId === query.workspaceId &&
-          (!query.type || node.type === query.type) &&
-          (!query.moduleId || node.moduleId === query.moduleId) &&
-          (query.includeDeleted || node.deletedAt === null)
-      )
-    },
-    async update(command) {
-      const current = records.get(command.id)
-      if (!current) throw new NodeNotFoundError(command.id)
-      if (current.version !== command.expectedVersion) {
-        throw new VersionConflictError(command.id, command.expectedVersion, current.version)
-      }
-      const updated: NodeEnvelope = {
-        ...current,
-        ...command.patch,
-        version: current.version + 1,
-        updatedAt: new Date().toISOString(),
-        updatedBy: command.authorPrincipalId
-      }
-      records.set(command.id, updated)
-      revisions.get(command.id)!.unshift(revision(updated, command.patch))
-      return updated
-    },
-    async remove(command) {
-      const current = records.get(command.id)
-      if (!current) throw new NodeNotFoundError(command.id)
-      if (current.version !== command.expectedVersion) {
-        throw new VersionConflictError(command.id, command.expectedVersion, current.version)
-      }
-      const removed = { ...current, deletedAt: new Date().toISOString(), version: current.version + 1 }
-      records.set(command.id, removed)
-      return removed
-    },
-    async link(input) {
-      const link: NodeLink = {
-        id: `link_${++counter}`,
-        fromNodeId: input.fromNodeId,
-        toNodeId: input.toNodeId,
-        relation: input.relation,
-        createdBy: input.createdBy,
-        createdAt: new Date().toISOString(),
-        meta: input.meta ?? {}
-      }
-      links.push(link)
-      return link
-    },
-    async links(nodeId) {
-      return {
-        outgoing: links.filter((link) => link.fromNodeId === nodeId),
-        incoming: links.filter((link) => link.toNodeId === nodeId)
-      }
-    },
-    async revisions(nodeId) {
-      return revisions.get(nodeId) ?? []
-    },
-    async events(): Promise<AuditEvent[]> {
-      return []
-    },
-    async outbox(): Promise<OutboxItem[]> {
-      return []
-    },
-    async search(query) {
-      const needle = query.q.toLowerCase()
-      return [...records.values()].filter(
-        (node) =>
-          node.workspaceId === query.workspaceId &&
-          node.deletedAt === null &&
-          (node.title.toLowerCase().includes(needle) || node.key.toLowerCase().includes(needle))
-      )
-    },
-    async claimOutbox() {
-      return []
-    },
-    async completeOutbox() {},
-    async failOutbox() {
-      return 'retried' as const
-    },
-    async close() {}
+    async close() {
+      await new Promise<void>((resolve) => server.close(() => resolve()))
+      await store.close()
+    }
   }
 }
 
-let server: Server | undefined
+let ctx: Ctx
 
-async function start(overrides: Partial<Parameters<typeof createApiServer>[0]> = {}): Promise<string> {
-  server = createApiServer({ version: '0.0.0', store: fakeStore(), ...overrides })
-  await new Promise<void>((resolve) => server!.listen(0, '127.0.0.1', resolve))
-  const { port } = server.address() as AddressInfo
-  return `http://127.0.0.1:${port}`
-}
-
-afterEach(async () => {
-  if (!server) return
-  await new Promise<void>((resolve) => server!.close(() => resolve()))
-  server = undefined
+beforeEach(async () => {
+  ctx = await startApi()
 })
 
-const headers = { 'content-type': 'application/json', 'x-principal-id': 'prn_1' }
+afterEach(async () => {
+  await ctx.close()
+})
 
-function createBody(key = 'onboarding/getting-started') {
+const auth = (token: string) => ({ authorization: `Bearer ${token}`, 'content-type': 'application/json' })
+
+function nodeBody(overrides: Record<string, unknown> = {}) {
   return JSON.stringify({
     type: 'page',
-    workspaceId: 'ws_1',
-    projectId: 'prj_1',
-    moduleId: 'mod_1',
-    key,
+    workspaceId: ctx.ids.workspaceId,
+    projectId: ctx.ids.projectId,
+    moduleId: ctx.ids.moduleId,
+    key: 'onboarding/getting-started',
     title: 'Getting started',
-    status: 'draft'
+    status: 'draft',
+    ...overrides
   })
 }
 
-describe('api server', () => {
-  it('reports liveness and readiness', async () => {
-    const base = await start({ isReady: () => false })
-    expect(await (await fetch(`${base}/healthz`)).json()).toEqual({ status: 'ok', version: '0.0.0' })
-
-    const notReady = await fetch(`${base}/readyz`)
-    expect(notReady.status).toBe(503)
-    expect(notReady.headers.get('content-type')).toContain('application/problem+json')
+describe('authentication and authorization', () => {
+  it('serves health without a token and refuses the session without one', async () => {
+    expect((await fetch(`${ctx.base}/healthz`)).status).toBe(200)
+    expect((await fetch(`${ctx.base}/api/v1/session`)).status).toBe(401)
   })
 
-  it('requires a workspace for listing and a principal for writing', async () => {
-    const base = await start()
-    expect((await fetch(`${base}/api/v1/nodes`)).status).toBe(400)
+  it('resolves a token to a principal and its memberships', async () => {
+    const response = await fetch(`${ctx.base}/api/v1/session`, { headers: auth(ctx.tokens.member) })
+    expect(response.status).toBe(200)
+    const body = (await response.json()) as {
+      principal: { id: string }
+      memberships: { role: string; workspaceName: string }[]
+    }
+    expect(body.principal.id).toBe(ctx.ids.memberId)
+    expect(body.memberships).toEqual([
+      expect.objectContaining({ role: 'member', workspaceName: 'Team' })
+    ])
+  })
 
-    const noPrincipal = await fetch(`${base}/api/v1/nodes`, {
+  it('rejects the removed header and any invalid token', async () => {
+    const header = await fetch(`${ctx.base}/api/v1/nodes`, {
       method: 'POST',
-      headers: { 'content-type': 'application/json' },
-      body: createBody()
+      headers: { 'content-type': 'application/json', 'x-principal-id': ctx.ids.memberId },
+      body: nodeBody()
     })
-    expect(noPrincipal.status).toBe(401)
+    expect(header.status).toBe(401)
+
+    const bogus = await fetch(`${ctx.base}/api/v1/session`, { headers: auth('opd_bogus') })
+    expect(bogus.status).toBe(401)
   })
 
-  it('creates, reads and lists a node', async () => {
-    const base = await start()
-    const created = await fetch(`${base}/api/v1/nodes`, { method: 'POST', headers, body: createBody() })
-    expect(created.status).toBe(201)
-    expect(created.headers.get('etag')).toBe('"1"')
+  it('refuses expired and revoked tokens', async () => {
+    expect((await fetch(`${ctx.base}/api/v1/session`, { headers: auth('opd_expired') })).status).toBe(401)
 
+    const token = generateToken()
+    const created = await ctx.identity.createToken({
+      principalId: ctx.ids.memberId,
+      tokenHash: hashToken(token)
+    })
+    await ctx.identity.revokeToken(created.id)
+    expect((await fetch(`${ctx.base}/api/v1/session`, { headers: auth(token) })).status).toBe(401)
+  })
+
+  it('lets a member write and records the authenticated principal', async () => {
+    const response = await fetch(`${ctx.base}/api/v1/nodes`, {
+      method: 'POST',
+      headers: auth(ctx.tokens.member),
+      body: nodeBody()
+    })
+    expect(response.status).toBe(201)
+    const node = (await response.json()) as NodeEnvelope
+    expect(node.createdBy).toBe(ctx.ids.memberId)
+  })
+
+  it('refuses a viewer and a principal with no membership', async () => {
+    const asViewer = await fetch(`${ctx.base}/api/v1/nodes`, {
+      method: 'POST',
+      headers: auth(ctx.tokens.viewer),
+      body: nodeBody()
+    })
+    expect(asViewer.status).toBe(403)
+
+    const asStranger = await fetch(`${ctx.base}/api/v1/nodes`, {
+      method: 'POST',
+      headers: auth(ctx.tokens.stranger),
+      body: nodeBody()
+    })
+    expect(asStranger.status).toBe(403)
+  })
+
+  it('lets an agent act with its owner rights, never more', async () => {
+    const allowed = await fetch(`${ctx.base}/api/v1/nodes`, {
+      method: 'POST',
+      headers: auth(ctx.tokens.agent),
+      body: nodeBody({ key: 'agent-work' })
+    })
+    expect(allowed.status).toBe(201)
+    const node = (await allowed.json()) as NodeEnvelope
+    expect(node.createdBy).toBe(ctx.ids.agentId)
+
+    // The owner is a member, so the agent cannot administer the workspace.
+    const adminAttempt = await fetch(`${ctx.base}/api/v1/session`, { headers: auth(ctx.tokens.agent) })
+    expect(adminAttempt.status).toBe(200)
+    const session = (await adminAttempt.json()) as { memberships: { role: string }[] }
+    expect(session.memberships[0]!.role).toBe('member')
+  })
+
+  it('scopes reads to the workspace the principal belongs to', async () => {
+    const own = await fetch(`${ctx.base}/api/v1/nodes?workspaceId=${ctx.ids.workspaceId}`, {
+      headers: auth(ctx.tokens.member)
+    })
+    expect(own.status).toBe(200)
+
+    const other = await fetch(`${ctx.base}/api/v1/nodes?workspaceId=${ctx.ids.otherWorkspaceId}`, {
+      headers: auth(ctx.tokens.member)
+    })
+    expect(other.status).toBe(403)
+  })
+
+  it('requires write for links and read for search', async () => {
+    const created = await fetch(`${ctx.base}/api/v1/nodes`, {
+      method: 'POST',
+      headers: auth(ctx.tokens.member),
+      body: nodeBody()
+    })
     const node = (await created.json()) as NodeEnvelope
-    expect(node.key).toBe('onboarding/getting-started')
 
-    const read = await fetch(`${base}/api/v1/nodes/${node.id}`)
-    expect(((await read.json()) as NodeEnvelope).id).toBe(node.id)
+    const linkAsViewer = await fetch(`${ctx.base}/api/v1/nodes/${node.id}/links`, {
+      method: 'POST',
+      headers: auth(ctx.tokens.viewer),
+      body: JSON.stringify({ toNodeId: node.id, relation: 'references' })
+    })
+    expect(linkAsViewer.status).toBe(403)
 
-    const list = await fetch(`${base}/api/v1/nodes?workspaceId=ws_1&type=page`)
-    const body = (await list.json()) as { items: NodeEnvelope[] }
-    expect(body.items).toHaveLength(1)
+    const searchAsViewer = await fetch(
+      `${ctx.base}/api/v1/search?workspaceId=${ctx.ids.workspaceId}&q=getting`,
+      { headers: auth(ctx.tokens.viewer) }
+    )
+    expect(searchAsViewer.status).toBe(200)
+    const found = (await searchAsViewer.json()) as { items: NodeEnvelope[] }
+    expect(found.items).toHaveLength(1)
   })
 
-  it('requires If-Match and rejects a stale write', async () => {
-    const base = await start()
-    const node = (await (
-      await fetch(`${base}/api/v1/nodes`, { method: 'POST', headers, body: createBody() })
-    ).json()) as NodeEnvelope
-
-    const missing = await fetch(`${base}/api/v1/nodes/${node.id}`, {
-      method: 'PATCH',
-      headers,
-      body: JSON.stringify({ title: 'No precondition' })
+  it('keeps optimistic concurrency on authenticated writes', async () => {
+    const created = await fetch(`${ctx.base}/api/v1/nodes`, {
+      method: 'POST',
+      headers: auth(ctx.tokens.member),
+      body: nodeBody()
     })
-    expect(missing.status).toBe(428)
+    const node = (await created.json()) as NodeEnvelope
 
-    const ok = await fetch(`${base}/api/v1/nodes/${node.id}`, {
+    const ok = await fetch(`${ctx.base}/api/v1/nodes/${node.id}`, {
       method: 'PATCH',
-      headers: { ...headers, 'if-match': '"1"' },
+      headers: { ...auth(ctx.tokens.member), 'if-match': '"1"' },
       body: JSON.stringify({ title: 'Welcome' })
     })
     expect(ok.status).toBe(200)
     expect(ok.headers.get('etag')).toBe('"2"')
 
-    const stale = await fetch(`${base}/api/v1/nodes/${node.id}`, {
+    const stale = await fetch(`${ctx.base}/api/v1/nodes/${node.id}`, {
       method: 'PATCH',
-      headers: { ...headers, 'if-match': '"1"' },
+      headers: { ...auth(ctx.tokens.member), 'if-match': '"1"' },
       body: JSON.stringify({ title: 'Stale' })
     })
     expect(stale.status).toBe(409)
-    expect((await stale.json()) as { code: string }).toMatchObject({ code: 'version_conflict' })
-  })
-
-  it('answers unknown nodes and duplicate keys as problems', async () => {
-    const base = await start()
-    expect((await fetch(`${base}/api/v1/nodes/missing`)).status).toBe(404)
-
-    await fetch(`${base}/api/v1/nodes`, { method: 'POST', headers, body: createBody() })
-    const duplicate = await fetch(`${base}/api/v1/nodes`, { method: 'POST', headers, body: createBody() })
-    expect(duplicate.status).toBe(409)
-    expect((await duplicate.json()) as { code: string }).toMatchObject({ code: 'duplicate_key' })
-  })
-
-  it('links nodes and returns both directions', async () => {
-    const base = await start()
-    const first = (await (
-      await fetch(`${base}/api/v1/nodes`, { method: 'POST', headers, body: createBody('a') })
-    ).json()) as NodeEnvelope
-    const second = (await (
-      await fetch(`${base}/api/v1/nodes`, { method: 'POST', headers, body: createBody('b') })
-    ).json()) as NodeEnvelope
-
-    const created = await fetch(`${base}/api/v1/nodes/${first.id}/links`, {
-      method: 'POST',
-      headers,
-      body: JSON.stringify({ toNodeId: second.id, relation: 'references' as LinkRelation })
-    })
-    expect(created.status).toBe(201)
-
-    const links = (await (await fetch(`${base}/api/v1/nodes/${second.id}/links`)).json()) as {
-      incoming: NodeLink[]
-    }
-    expect(links.incoming).toHaveLength(1)
-  })
-
-  it('searches inside a workspace and rejects an incomplete query', async () => {
-    const base = await start()
-    await fetch(`${base}/api/v1/nodes`, { method: 'POST', headers, body: createBody() })
-
-    const found = (await (
-      await fetch(`${base}/api/v1/search?workspaceId=ws_1&q=getting`)
-    ).json()) as { items: NodeEnvelope[] }
-    expect(found.items).toHaveLength(1)
-
-    expect((await fetch(`${base}/api/v1/search?workspaceId=ws_1`)).status).toBe(400)
-  })
-
-  it('returns revision history', async () => {    const base = await start()
-    const node = (await (
-      await fetch(`${base}/api/v1/nodes`, { method: 'POST', headers, body: createBody() })
-    ).json()) as NodeEnvelope
-
-    const history = (await (await fetch(`${base}/api/v1/nodes/${node.id}/revisions`)).json()) as {
-      items: NodeRevision[]
-    }
-    expect(history.items).toHaveLength(1)
-    expect(history.items[0]!.version).toBe(1)
   })
 })

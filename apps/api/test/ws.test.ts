@@ -2,7 +2,7 @@ import { afterEach, describe, expect, it } from 'vitest'
 import type { AddressInfo } from 'node:net'
 import type { Server } from 'node:http'
 import WebSocket from 'ws'
-import type { AuditEvent, NodeStore } from '@opendkg/db'
+import type { AuditEvent, IdentityStore, NodeStore } from '@opendkg/db'
 import { createApiServer } from '../src/server.js'
 import { attachWebSocket, createEventBus } from '../src/ws.js'
 
@@ -54,7 +54,7 @@ describe('websocket event bus', () => {
   it('replays missed events and then streams live ones', async () => {
     const bus = createEventBus()
     const store = stubStore([event(1), event(2)])
-    server = createApiServer({ version: '0.0.0', store, bus })
+    server = createApiServer({ version: '0.0.0', store, identity: {} as IdentityStore, bus })
     closeWs = attachWebSocket({ server, store, bus }).close
 
     await new Promise<void>((resolve) => server!.listen(0, '127.0.0.1', resolve))
@@ -75,7 +75,7 @@ describe('websocket event bus', () => {
   it('closes a connection that does not name a workspace', async () => {
     const bus = createEventBus()
     const store = stubStore([])
-    server = createApiServer({ version: '0.0.0', store, bus })
+    server = createApiServer({ version: '0.0.0', store, identity: {} as IdentityStore, bus })
     closeWs = attachWebSocket({ server, store, bus }).close
 
     await new Promise<void>((resolve) => server!.listen(0, '127.0.0.1', resolve))

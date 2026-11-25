@@ -7,3 +7,24 @@ coverage/
 *.log
 .DS_Store
 Thumbs.db
+
+# Local AI agent handoff and tool instruction files (keep local, do not push)
+.claude/
+.codex/
+.cursor/
+.cursorrules
+.windsurf/
+.windsurfrules
+.gemini/
+.antigravity/
+.opencode/
+.roo/
+.cline/
+CLAUDE.md
+AGENTS.md
+GEMINI.md
+CODEX.md
+DEEPSEEK.md
+*handoff*.md
+*Handoff*.md
+*HANDOFF*.md
