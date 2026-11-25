@@ -1,7 +1,9 @@
+import { createHmac } from 'node:crypto'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 import type { AddressInfo } from 'node:net'
 import type { Server } from 'node:http'
 import {
+  createGithubStore,
   createIdentityStore,
   createNodeStore,
   createProposalStore,
@@ -14,6 +16,7 @@ import {
   type NodeStore,
   type TeamStore,
   type TaskStore,
+  type GithubStore,
   type ProposalStore
 } from '@opendkg/db'
 import { generateToken, hashToken } from '@opendkg/identity'
@@ -28,6 +31,7 @@ interface Ctx {
   teams: TeamStore
   proposals: ProposalStore
   tasks: TaskStore
+  github: GithubStore
   tokens: Record<'admin' | 'member' | 'viewer' | 'agent' | 'stranger' | 'invitee', string>
   ids: {
     workspaceId: string
@@ -48,6 +52,7 @@ async function startApi(): Promise<Ctx> {
   const teams = createTeamStore(handle)
   const proposals = createProposalStore(handle)
   const tasks = createTaskStore(handle)
+  const github = createGithubStore(handle)
 
   const workspace = await identity.createWorkspace({ slug: 'team', name: 'Team' })
   const project = await identity.createProject({ workspaceId: workspace.id, slug: 'core', name: 'Core' })
@@ -82,7 +87,7 @@ async function startApi(): Promise<Ctx> {
     expiresAt: new Date(Date.now() - 60_000).toISOString()
   })
 
-  const server: Server = createApiServer({ version: '0.0.0', store, identity, teams, proposals, tasks })
+  const server: Server = createApiServer({ version: '0.0.0', store, identity, teams, proposals, tasks, github, githubSecret: 'test-secret' })
   await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve))
   const { port } = server.address() as AddressInfo
 
@@ -94,6 +99,7 @@ async function startApi(): Promise<Ctx> {
     teams,
     proposals,
     tasks,
+    github,
     tokens,
     ids: {
       workspaceId: workspace.id,
@@ -795,5 +801,163 @@ describe('concurrent task claims', () => {
 
     const statuses = [first.status, second.status].sort()
     expect(statuses).toEqual([200, 409])
+  })
+})
+
+describe('github integration', () => {
+  const secret = 'test-secret'
+  const sign = (body: string) =>
+    `sha256=${createHmac('sha256', secret).update(body).digest('hex')}`
+
+  async function linkRepository() {
+    const response = await fetch(`${ctx.base}/api/v1/github/repositories`, {
+      method: 'POST',
+      headers: auth(ctx.tokens.admin),
+      body: JSON.stringify({ workspaceId: ctx.ids.workspaceId, fullName: 'OpenDKG/DKG-Wiki' })
+    })
+    expect(response.status).toBe(201)
+    return (await response.json()) as { id: string }
+  }
+
+  it('lets an admin link a repository and refuses a member', async () => {
+    const denied = await fetch(`${ctx.base}/api/v1/github/repositories`, {
+      method: 'POST',
+      headers: auth(ctx.tokens.member),
+      body: JSON.stringify({ workspaceId: ctx.ids.workspaceId, fullName: 'OpenDKG/other' })
+    })
+    expect(denied.status).toBe(403)
+
+    const repo = await linkRepository()
+    const list = (await (
+      await fetch(`${ctx.base}/api/v1/github/repositories?workspaceId=${ctx.ids.workspaceId}`, {
+        headers: auth(ctx.tokens.viewer)
+      })
+    ).json()) as { items: { fullName: string }[] }
+    expect(list.items.map((item) => item.fullName)).toContain('OpenDKG/DKG-Wiki')
+    expect(repo.id).toBeTruthy()
+  })
+
+  it('rejects a webhook with a bad signature', async () => {
+    await linkRepository()
+    const body = JSON.stringify({ repository: { full_name: 'OpenDKG/DKG-Wiki' } })
+    const response = await fetch(`${ctx.base}/api/v1/webhooks/github`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json', 'x-github-event': 'issues', 'x-hub-signature-256': 'sha256=nope' },
+      body
+    })
+    expect(response.status).toBe(401)
+  })
+
+  it('projects an issue, ignores a delivery replay and skips unknown repositories', async () => {
+    await linkRepository()
+    const payload = JSON.stringify({
+      repository: { full_name: 'OpenDKG/DKG-Wiki' },
+      issue: {
+        number: 7,
+        state: 'open',
+        title: 'Lease race',
+        body: 'two claims',
+        user: { login: 'alice' },
+        updated_at: new Date().toISOString()
+      }
+    })
+
+    const send = (delivery: string, event: string, raw: string) =>
+      fetch(`${ctx.base}/api/v1/webhooks/github`, {
+        method: 'POST',
+        headers: {
+          'content-type': 'application/json',
+          'x-github-event': event,
+          'x-github-delivery': delivery,
+          'x-hub-signature-256': sign(raw)
+        },
+        body: raw
+      })
+
+    expect((await send('d-1', 'issues', payload)).status).toBe(202)
+    expect((await send('d-1', 'issues', payload)).status).toBe(200)
+
+    const objects = (await (
+      await fetch(`${ctx.base}/api/v1/github/objects?workspaceId=${ctx.ids.workspaceId}`, {
+        headers: auth(ctx.tokens.viewer)
+      })
+    ).json()) as { items: { number: number; kind: string; title: string }[] }
+    expect(objects.items).toHaveLength(1)
+    expect(objects.items[0]).toMatchObject({ number: 7, kind: 'issue', title: 'Lease race' })
+
+    const unknown = JSON.stringify({ repository: { full_name: 'OpenDKG/unlinked' } })
+    expect((await send('d-2', 'issues', unknown)).status).toBe(202)
+  })
+
+  it('links a projected issue to a workspace node', async () => {
+    await linkRepository()
+    const payload = JSON.stringify({
+      repository: { full_name: 'OpenDKG/DKG-Wiki' },
+      pull_request: {
+        number: 42,
+        state: 'closed',
+        merged: true,
+        title: 'Memory engine',
+        user: { login: 'bob' },
+        updated_at: new Date().toISOString()
+      }
+    })
+    await fetch(`${ctx.base}/api/v1/webhooks/github`, {
+      method: 'POST',
+      headers: {
+        'content-type': 'application/json',
+        'x-github-event': 'pull_request',
+        'x-github-delivery': 'd-pr-1',
+        'x-hub-signature-256': sign(payload)
+      },
+      body: payload
+    })
+
+    const objects = (await (
+      await fetch(`${ctx.base}/api/v1/github/objects?workspaceId=${ctx.ids.workspaceId}`, {
+        headers: auth(ctx.tokens.member)
+      })
+    ).json()) as { items: { id: string; kind: string }[] }
+    const pull = objects.items.find((item) => item.kind === 'pull_request')!
+
+    const task = await fetch(`${ctx.base}/api/v1/tasks`, {
+      method: 'POST',
+      headers: auth(ctx.tokens.member),
+      body: JSON.stringify({
+        workspaceId: ctx.ids.workspaceId,
+        projectId: ctx.ids.projectId,
+        moduleId: ctx.ids.moduleId,
+        title: 'review memory PR',
+        acceptanceCriteria: ['linked']
+      })
+    })
+    const taskNode = (await task.json()) as NodeEnvelope
+
+    const linked = await fetch(`${ctx.base}/api/v1/github/objects/${pull.id}/link`, {
+      method: 'POST',
+      headers: auth(ctx.tokens.member),
+      body: JSON.stringify({ nodeId: taskNode.id })
+    })
+    expect(linked.status).toBe(201)
+    const result = (await linked.json()) as { node: NodeEnvelope }
+    expect(result.node.type).toBe('github_pull_request')
+    expect(result.node.status).toBe('merged')
+
+    const backlinks = (await (
+      await fetch(`${ctx.base}/api/v1/nodes/${result.node.id}/backlinks`, { headers: auth(ctx.tokens.member) })
+    ).json()) as { items: unknown[] }
+    expect(backlinks.items.length).toBeGreaterThan(0)
+  })
+
+  it('reports capabilities per principal and never grants merge to an agent', async () => {
+    const human = (await (
+      await fetch(`${ctx.base}/api/v1/github/capabilities`, { headers: auth(ctx.tokens.member) })
+    ).json()) as { items: string[] }
+    expect(human.items).toContain('github.merge_pr')
+
+    const agent = (await (
+      await fetch(`${ctx.base}/api/v1/github/capabilities`, { headers: auth(ctx.tokens.agent) })
+    ).json()) as { items: string[] }
+    expect(agent.items).not.toContain('github.merge_pr')
   })
 })

@@ -10,9 +10,11 @@ import {
   type PrincipalRow,
   type ProposalStore,
   type TaskStore,
+  type GithubStore,
   type TeamStore
 } from '@opendkg/db'
 import { authorize, generateToken, hashToken, principalForToken, type Action } from '@opendkg/identity'
+import { capabilitiesFor, mapEvent, verifySignature } from '@opendkg/github'
 import {
   TASK_STATUSES,
   canAcknowledge,
@@ -29,6 +31,9 @@ export interface ApiOptions {
   readonly teams: TeamStore
   readonly proposals: ProposalStore
   readonly tasks: TaskStore
+  readonly github: GithubStore
+  /** Webhook secret; without it the endpoint refuses rather than trusting a payload. */
+  readonly githubSecret?: string
   readonly isReady?: () => boolean | Promise<boolean>
   readonly bus?: { publish(event: unknown): void }
 }
@@ -76,6 +81,19 @@ async function readJsonBody(request: IncomingMessage): Promise<unknown> {
   }
   if (size === 0) return {}
   return JSON.parse(Buffer.concat(chunks).toString('utf8'))
+}
+
+/** Webhook signatures cover the exact bytes, so they are read as text first. */
+async function readRawBody(request: IncomingMessage): Promise<string> {
+  const chunks: Buffer[] = []
+  let size = 0
+  for await (const chunk of request) {
+    const buffer = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk)
+    size += buffer.length
+    if (size > MAX_BODY_BYTES) throw new Error('body_too_large')
+    chunks.push(buffer)
+  }
+  return Buffer.concat(chunks).toString('utf8')
 }
 
 function asRecord(body: unknown): Record<string, unknown> {
@@ -138,7 +156,7 @@ export function buildTree<T extends { key: string }>(items: T[]): TreeNode<T>[] 
 }
 
 export function createApiServer(options: ApiOptions): Server {
-  const { store, identity, teams, proposals, tasks } = options
+  const { store, identity, teams, proposals, tasks, github } = options
 
   return createServer((request, response) => {
     void (async () => {
@@ -966,6 +984,134 @@ export function createApiServer(options: ApiOptions): Server {
         })
         await publishLatest(options.bus, store, handoff.workspaceId)
         sendJson(response, 200, updated)
+        return
+      }
+
+      if (request.method === 'POST' && url.pathname === '/api/v1/webhooks/github') {
+        if (!options.githubSecret) {
+          return sendProblem(response, 503, 'not_configured', 'GitHub webhooks are not configured')
+        }
+        const raw = await readRawBody(request)
+        const signature = request.headers['x-hub-signature-256']
+        if (!verifySignature(options.githubSecret, raw, typeof signature === 'string' ? signature : undefined)) {
+          return sendProblem(response, 401, 'bad_signature', 'Webhook signature did not verify')
+        }
+
+        const deliveryId =
+          typeof request.headers['x-github-delivery'] === 'string' ? request.headers['x-github-delivery'] : ''
+        if (deliveryId && !(await github.recordDelivery(deliveryId))) {
+          sendJson(response, 200, { duplicate: true })
+          return
+        }
+
+        const event = typeof request.headers['x-github-event'] === 'string' ? request.headers['x-github-event'] : ''
+        const payload = asRecord(JSON.parse(raw))
+        const mapped = mapEvent(event, payload)
+        if (!mapped) {
+          sendJson(response, 202, { ignored: true })
+          return
+        }
+
+        const repo = await github.getRepositoryByFullName(mapped.repoFullName)
+        if (!repo) {
+          sendJson(response, 202, { ignored: true, reason: 'repository_not_linked' })
+          return
+        }
+
+        const object = mapped.object ? await github.upsertObject(repo.id, mapped.object) : null
+        sendJson(response, 202, { accepted: true, object })
+        return
+      }
+
+      if (isV1 && segments[2] === 'github' && segments[3] === 'repositories') {
+        if (request.method === 'GET') {
+          const workspaceId = url.searchParams.get('workspaceId')
+          if (!workspaceId) return sendProblem(response, 400, 'missing_workspace', 'workspaceId is required')
+          if (await denied('read', workspaceId)) return
+          sendJson(response, 200, { items: await github.listRepositories(workspaceId) })
+          return
+        }
+        if (request.method === 'POST') {
+          const body = asRecord(await readJsonBody(request))
+          const workspaceId = requiredString(body, 'workspaceId')
+          const moduleId = optionalString(body, 'moduleId') ?? null
+          if (await denied('admin', workspaceId, moduleId)) return
+          const repository = await github.createRepository({
+            workspaceId,
+            moduleId,
+            fullName: requiredString(body, 'fullName'),
+            defaultBranch: optionalString(body, 'defaultBranch') ?? 'main'
+          })
+          sendJson(response, 201, repository)
+          return
+        }
+      }
+
+      if (isV1 && segments[2] === 'github' && segments[3] === 'objects' && segments.length === 4 && request.method === 'GET') {
+        const workspaceId = url.searchParams.get('workspaceId')
+        if (!workspaceId) return sendProblem(response, 400, 'missing_workspace', 'workspaceId is required')
+        if (await denied('read', workspaceId)) return
+        sendJson(response, 200, {
+          items: await github.listObjects(workspaceId, url.searchParams.get('repoId') ?? undefined)
+        })
+        return
+      }
+
+      if (isV1 && segments[2] === 'github' && segments[3] === 'objects' && segments[4] && segments[5] === 'link' && request.method === 'POST') {
+        if (!principal) {
+          return sendProblem(response, 401, 'unauthenticated', 'A bearer token is required')
+        }
+        const object = await github.getObject(segments[4]!)
+        if (!object) return sendProblem(response, 404, 'not_found', 'GitHub object not found')
+
+        const body = asRecord(await readJsonBody(request))
+        const target = await store.get(requiredString(body, 'nodeId'))
+        if (!target) return sendProblem(response, 404, 'not_found', 'Node not found')
+        if (await denied('write', target.workspaceId, target.moduleId)) return
+
+        const repo = (await github.listRepositories(target.workspaceId)).find((item) => item.id === object.repoId)
+        if (!repo) return sendProblem(response, 409, 'repo_not_in_workspace', 'Repository is not linked here')
+
+        const key = `github/${repo.fullName}#${object.number}`
+        let node = await store.getByKey(target.workspaceId, object.kind === 'issue' ? 'github_issue' : 'github_pull_request', key)
+        if (!node) {
+          node = await store.create({
+            type: object.kind === 'issue' ? 'github_issue' : 'github_pull_request',
+            workspaceId: target.workspaceId,
+            projectId: target.projectId,
+            moduleId: repo.moduleId,
+            key,
+            title: object.title || `${repo.fullName}#${object.number}`,
+            status: object.state,
+            createdBy: principal.id,
+            meta: {
+              repoId: repo.id,
+              fullName: repo.fullName,
+              number: object.number,
+              checks: object.checks,
+              reviewState: object.reviewState
+            }
+          })
+        }
+
+        const link = await store.link({
+          fromNodeId: target.id,
+          toNodeId: node.id,
+          relation: 'references',
+          createdBy: principal.id
+        })
+        await publishLatest(options.bus, store, target.workspaceId)
+        sendJson(response, 201, { node, link })
+        return
+      }
+
+      if (isV1 && segments[2] === 'github' && segments[3] === 'capabilities' && request.method === 'GET') {
+        if (!principal) {
+          return sendProblem(response, 401, 'unauthenticated', 'A bearer token is required')
+        }
+        sendJson(response, 200, {
+          items: capabilitiesFor({ kind: principal.kind, capabilities: principal.capabilities })
+        })
         return
       }
 

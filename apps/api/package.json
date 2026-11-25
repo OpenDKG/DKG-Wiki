@@ -13,6 +13,7 @@
   "dependencies": {
     "@opendkg/agents": "workspace:*",
     "@opendkg/db": "workspace:*",
+    "@opendkg/github": "workspace:*",
     "@opendkg/identity": "workspace:*",
     "@opendkg/shared": "workspace:*",
     "ws": "^8.23.0"
