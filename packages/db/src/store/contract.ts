@@ -1,5 +1,6 @@
 import { canonicalJson, sha256Hex, uuidv7 } from '@opendkg/core'
 import type { LinkRelation, NodeEnvelope, NodeLink, NodeRevision, NodeType } from '@opendkg/shared'
+import type { ProposalRow } from './proposals.js'
 
 /** One repository interface, two dialects. Every method is async so the API
  *  does not care whether the store is SQLite (sync driver) or PostgreSQL. */
@@ -11,8 +12,14 @@ export interface NodeStore {
   update(command: UpdateNodeCommand): Promise<NodeEnvelope>
   remove(command: RemoveNodeCommand): Promise<NodeEnvelope>
   link(input: CreateLinkInput): Promise<NodeLink>
+  unlink(fromNodeId: string, toNodeId: string, relation: LinkRelation): Promise<boolean>
   links(nodeId: string): Promise<{ outgoing: NodeLink[]; incoming: NodeLink[] }>
   revisions(nodeId: string): Promise<NodeRevision[]>
+  acceptProposal(input: {
+    proposalId: string
+    decidedBy: string
+    note?: string | null
+  }): Promise<{ node: NodeEnvelope; proposal: ProposalRow }>
   events(workspaceId: string, limit?: number): Promise<AuditEvent[]>
   eventsAfter(workspaceId: string, afterSeq: number, limit?: number): Promise<AuditEvent[]>
   outbox(workspaceId: string, limit?: number): Promise<OutboxItem[]>
@@ -66,9 +73,15 @@ export interface CreateNodeInput {
 export interface ListNodesQuery {
   workspaceId: string
   type?: NodeType
-  moduleId?: string
+  moduleId?: string | null
+  allowedModuleIds?: string[]
+  status?: string
+  excludeStatus?: string
+  metaEquals?: Record<string, string | boolean>
+  orderBy?: 'updated_desc' | 'created_asc' | 'created_desc'
   includeDeleted?: boolean
   limit?: number
+  offset?: number
 }
 
 export interface UpdateNodeCommand {
@@ -76,10 +89,10 @@ export interface UpdateNodeCommand {
   expectedVersion: number
   authorPrincipalId: string
   causeNodeId?: string | null
-  /** 
-ode.reverted when the change restores an earlier revision. */
+  /** `node.reverted` when the change restores an earlier revision. */
   eventType?: 'node.updated' | 'node.reverted'
   patch: {
+    key?: string
     title?: string
     body?: string
     status?: string
@@ -148,6 +161,45 @@ export class NodeNotFoundError extends Error {
   constructor(readonly nodeId: string) {
     super(`node ${nodeId} not found`)
     this.name = 'NodeNotFoundError'
+  }
+}
+
+export class NodeDeletedError extends Error {
+  constructor(readonly nodeId: string) {
+    super(`node ${nodeId} has been deleted`)
+    this.name = 'NodeDeletedError'
+  }
+}
+
+export class DuplicateLinkError extends Error {
+  constructor(
+    readonly fromNodeId: string,
+    readonly toNodeId: string,
+    readonly relation: LinkRelation
+  ) {
+    super(`link ${relation} from ${fromNodeId} to ${toNodeId} already exists`)
+    this.name = 'DuplicateLinkError'
+  }
+}
+
+export class ProposalNotFoundError extends Error {
+  constructor(readonly proposalId: string) {
+    super(`proposal ${proposalId} not found`)
+    this.name = 'ProposalNotFoundError'
+  }
+}
+
+export class ProposalClosedError extends Error {
+  constructor(readonly proposalId: string) {
+    super(`proposal ${proposalId} is no longer open`)
+    this.name = 'ProposalClosedError'
+  }
+}
+
+export class StaleProposalError extends Error {
+  constructor(readonly proposalId: string) {
+    super(`node changed after proposal ${proposalId} was written`)
+    this.name = 'StaleProposalError'
   }
 }
 
@@ -221,7 +273,7 @@ export function computeDiff(
   after: NodeEnvelope
 ): Record<string, { from: unknown; to: unknown }> {
   const diff: Record<string, { from: unknown; to: unknown }> = {}
-  for (const field of ['title', 'status', 'moduleId', 'dkgRef'] as const) {
+  for (const field of ['key', 'title', 'body', 'status', 'moduleId', 'dkgRef'] as const) {
     if (JSON.stringify(before[field]) !== JSON.stringify(after[field])) {
       diff[field] = { from: before[field], to: after[field] }
     }

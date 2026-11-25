@@ -1,4 +1,14 @@
-import { pgTable, text, integer, timestamp, jsonb, uniqueIndex, index } from 'drizzle-orm/pg-core'
+import {
+  boolean,
+  customType,
+  index,
+  integer,
+  jsonb,
+  pgTable,
+  text,
+  timestamp,
+  uniqueIndex
+} from 'drizzle-orm/pg-core'
 
 /**
  * PostgreSQL mirror of schema.ts. Column names, indexes and constraints are
@@ -7,6 +17,11 @@ import { pgTable, text, integer, timestamp, jsonb, uniqueIndex, index } from 'dr
  */
 
 const at = (name: string) => timestamp(name, { withTimezone: true, mode: 'string' })
+const tsvector = customType<{ data: string }>({
+  dataType() {
+    return 'tsvector'
+  }
+})
 
 export const workspaces = pgTable('workspaces', {
   id: text('id').primaryKey(),
@@ -196,3 +211,214 @@ export const outbox = pgTable(
   },
   (table) => [uniqueIndex('outbox_event_consumer').on(table.eventId, table.consumer)]
 )
+
+/** Search projection (0002). */
+
+export const nodeSearch = pgTable(
+  'node_search',
+  {
+    nodeId: text('node_id')
+      .primaryKey()
+      .references(() => nodes.id, { onDelete: 'cascade' }),
+    text: text('text').notNull(),
+    searchVector: tsvector('search_vector').notNull()
+  },
+  (table) => [index('node_search_vector').using('gin', table.searchVector)]
+)
+
+/** Dual-layer DKG memory & provenance (0003). */
+
+export const peers = pgTable(
+  'peers',
+  {
+    id: text('id').primaryKey(),
+    workspaceId: text('workspace_id')
+      .notNull()
+      .references(() => workspaces.id),
+    displayName: text('display_name').notNull().default(''),
+    publicKey: text('public_key').notNull(),
+    status: text('status', { enum: ['active', 'revoked'] })
+      .notNull()
+      .default('active'),
+    createdAt: at('created_at').notNull(),
+    rotatedAt: at('rotated_at')
+  },
+  (table) => [index('peers_workspace').on(table.workspaceId)]
+)
+
+export const memoryReceipts = pgTable(
+  'memory_receipts',
+  {
+    revisionId: text('revision_id').primaryKey(),
+    nodeId: text('node_id').notNull(),
+    workspaceId: text('workspace_id')
+      .notNull()
+      .references(() => workspaces.id),
+    tier: text('tier', { enum: ['wm', 'swm', 'archive'] }).notNull(),
+    subgraph: text('subgraph').notNull(),
+    contentHash: text('content_hash').notNull(),
+    dkgRef: text('dkg_ref'),
+    localState: text('local_state', { enum: ['written', 'failed'] }).notNull(),
+    deliveryState: text('delivery_state', {
+      enum: ['LOCAL_ONLY', 'QUEUED_FOR_PEER', 'DELIVERED_ACKED', 'FAILED_RETRY']
+    }).notNull(),
+    peerSetJson: jsonb('peer_set_json').$type<string[]>().notNull().default([]),
+    attempts: integer('attempts').notNull().default(0),
+    nextAttemptAt: at('next_attempt_at'),
+    lastError: text('last_error'),
+    createdAt: at('created_at').notNull(),
+    updatedAt: at('updated_at').notNull()
+  },
+  (table) => [index('memory_receipts_workspace').on(table.workspaceId, table.createdAt)]
+)
+
+export const peerAcks = pgTable(
+  'peer_acks',
+  {
+    id: text('id').primaryKey(),
+    revisionId: text('revision_id').notNull(),
+    peerId: text('peer_id').notNull(),
+    contentHash: text('content_hash').notNull(),
+    signature: text('signature').notNull(),
+    receivedAt: at('received_at').notNull(),
+    verified: boolean('verified').notNull().default(false)
+  },
+  (table) => [uniqueIndex('peer_acks_revision_id_peer_id_unique').on(table.revisionId, table.peerId)]
+)
+
+export const archiveManifests = pgTable('archive_manifests', {
+  revisionId: text('revision_id').primaryKey(),
+  nodeId: text('node_id').notNull(),
+  workspaceId: text('workspace_id')
+    .notNull()
+    .references(() => workspaces.id),
+  contentHash: text('content_hash').notNull(),
+  state: text('state', { enum: ['PENDING', 'CONFIRMED', 'FAILED'] }).notNull(),
+  dkgRef: text('dkg_ref'),
+  createdAt: at('created_at').notNull(),
+  confirmedAt: at('confirmed_at')
+})
+
+/** Principal credentials (0004). */
+
+export const principalTokens = pgTable(
+  'principal_tokens',
+  {
+    id: text('id').primaryKey(),
+    principalId: text('principal_id')
+      .notNull()
+      .references(() => principals.id),
+    tokenHash: text('token_hash').notNull().unique(),
+    label: text('label').notNull().default(''),
+    createdAt: at('created_at').notNull(),
+    expiresAt: at('expires_at'),
+    revokedAt: at('revoked_at')
+  },
+  (table) => [index('principal_tokens_principal').on(table.principalId)]
+)
+
+/** Invitations and module radar summaries (0005). */
+
+export const invitations = pgTable(
+  'invitations',
+  {
+    id: text('id').primaryKey(),
+    workspaceId: text('workspace_id')
+      .notNull()
+      .references(() => workspaces.id),
+    role: text('role', { enum: ['viewer', 'member', 'maintainer', 'admin'] }).notNull(),
+    moduleId: text('module_id').references(() => modules.id),
+    tokenHash: text('token_hash').notNull().unique(),
+    label: text('label').notNull().default(''),
+    createdBy: text('created_by')
+      .notNull()
+      .references(() => principals.id),
+    createdAt: at('created_at').notNull(),
+    expiresAt: at('expires_at').notNull(),
+    acceptedAt: at('accepted_at'),
+    acceptedBy: text('accepted_by').references(() => principals.id),
+    revokedAt: at('revoked_at')
+  },
+  (table) => [index('invitations_workspace').on(table.workspaceId)]
+)
+
+export const moduleSummaries = pgTable('module_summaries', {
+  moduleId: text('module_id')
+    .primaryKey()
+    .references(() => modules.id),
+  workspaceId: text('workspace_id')
+    .notNull()
+    .references(() => workspaces.id),
+  summary: text('summary').notNull(),
+  updatedBy: text('updated_by')
+    .notNull()
+    .references(() => principals.id),
+  updatedAt: at('updated_at').notNull()
+})
+
+/** Agent proposals (0006). */
+
+export const proposals = pgTable(
+  'proposals',
+  {
+    id: text('id').primaryKey(),
+    nodeId: text('node_id')
+      .notNull()
+      .references(() => nodes.id),
+    workspaceId: text('workspace_id')
+      .notNull()
+      .references(() => workspaces.id),
+    baseVersion: integer('base_version').notNull(),
+    body: text('body').notNull(),
+    summary: text('summary').notNull().default(''),
+    authorPrincipalId: text('author_principal_id')
+      .notNull()
+      .references(() => principals.id),
+    status: text('status', { enum: ['open', 'accepted', 'rejected', 'superseded'] }).notNull(),
+    decidedBy: text('decided_by').references(() => principals.id),
+    decidedAt: at('decided_at'),
+    decisionNote: text('decision_note'),
+    createdAt: at('created_at').notNull()
+  },
+  (table) => [index('proposals_node').on(table.nodeId, table.status)]
+)
+
+/** GitHub repositories, objects and webhook deliveries (0008). */
+
+export const githubRepositories = pgTable('github_repositories', {
+  id: text('id').primaryKey(),
+  workspaceId: text('workspace_id')
+    .notNull()
+    .references(() => workspaces.id),
+  moduleId: text('module_id').references(() => modules.id),
+  fullName: text('full_name').notNull().unique(),
+  defaultBranch: text('default_branch').notNull().default('main'),
+  createdAt: at('created_at').notNull(),
+  lastSyncedAt: at('last_synced_at')
+})
+
+export const githubObjects = pgTable(
+  'github_objects',
+  {
+    id: text('id').primaryKey(),
+    repoId: text('repo_id')
+      .notNull()
+      .references(() => githubRepositories.id),
+    kind: text('kind', { enum: ['issue', 'pull_request'] }).notNull(),
+    number: integer('number').notNull(),
+    state: text('state').notNull(),
+    title: text('title').notNull().default(''),
+    authorLogin: text('author_login').notNull().default(''),
+    checks: text('checks').notNull().default('unknown'),
+    reviewState: text('review_state').notNull().default('none'),
+    bodyDigest: text('body_digest').notNull().default(''),
+    updatedAt: at('updated_at').notNull(),
+    createdAt: at('created_at').notNull()
+  },
+  (table) => [uniqueIndex('github_objects_repo_id_kind_number_unique').on(table.repoId, table.kind, table.number)]
+)
+
+export const githubDeliveries = pgTable('github_deliveries', {
+  deliveryId: text('delivery_id').primaryKey(),
+  receivedAt: at('received_at').notNull()
+})

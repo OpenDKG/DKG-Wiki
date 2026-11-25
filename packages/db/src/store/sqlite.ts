@@ -1,11 +1,16 @@
-import { and, asc, desc, eq, gt, isNull } from 'drizzle-orm'
+import { and, asc, desc, eq, gt, inArray, isNull, ne, sql } from 'drizzle-orm'
 import { uuidv7 } from '@opendkg/core'
 import type { NodeEnvelope, NodeLink, NodeRevision } from '@opendkg/shared'
 import type { SqliteHandle } from '../client.js'
-import { events, nodeLinks, nodeRevisions, nodes, outbox } from '../schema.js'
+import { events, nodeLinks, nodeRevisions, nodes, outbox, proposals } from '../schema.js'
 import {
+  DuplicateLinkError,
   DuplicateNodeKeyError,
+  NodeDeletedError,
   NodeNotFoundError,
+  ProposalClosedError,
+  ProposalNotFoundError,
+  StaleProposalError,
   VersionConflictError,
   buildFtsQuery,
   computeDiff,
@@ -19,8 +24,32 @@ import {
   type NodeStore,
   type OutboxItem
 } from './contract.js'
+import type { ProposalRow } from './proposals.js'
 
 type Tx = Parameters<Parameters<SqliteHandle['db']['transaction']>[0]>[0]
+
+const META_KEY_RE = /^[a-zA-Z0-9_]+$/
+
+function isSqliteUnique(error: unknown): boolean {
+  return error instanceof Error && error.message.includes('UNIQUE constraint failed')
+}
+
+function mapProposalRow(row: typeof proposals.$inferSelect): ProposalRow {
+  return {
+    id: row.id,
+    nodeId: row.nodeId,
+    workspaceId: row.workspaceId,
+    baseVersion: row.baseVersion,
+    body: row.body,
+    summary: row.summary,
+    authorPrincipalId: row.authorPrincipalId,
+    status: row.status,
+    decidedBy: row.decidedBy ?? null,
+    decidedAt: normalizeTimestamp(row.decidedAt ?? null),
+    decisionNote: row.decisionNote ?? null,
+    createdAt: normalizeTimestamp(row.createdAt)!
+  }
+}
 
 export function createSqliteStore(handle: SqliteHandle): NodeStore {
   const { db } = handle
@@ -177,17 +206,37 @@ export function createSqliteStore(handle: SqliteHandle): NodeStore {
     },
 
     async list(query) {
+      if (query.allowedModuleIds !== undefined && query.allowedModuleIds.length === 0) return []
       const conditions = [eq(nodes.workspaceId, query.workspaceId)]
       if (query.type) conditions.push(eq(nodes.type, query.type))
       if (query.moduleId) conditions.push(eq(nodes.moduleId, query.moduleId))
+      else if (query.allowedModuleIds) conditions.push(inArray(nodes.moduleId, query.allowedModuleIds))
+      if (query.status) conditions.push(eq(nodes.status, query.status))
+      if (query.excludeStatus) conditions.push(ne(nodes.status, query.excludeStatus))
+      if (query.metaEquals) {
+        for (const [key, value] of Object.entries(query.metaEquals)) {
+          if (!META_KEY_RE.test(key)) throw new Error(`invalid meta filter key: ${key}`)
+          const path = `$.${key}`
+          const expected = typeof value === 'boolean' ? (value ? 1 : 0) : value
+          conditions.push(sql`json_extract(${nodes.metaJson}, ${path}) = ${expected}`)
+        }
+      }
       if (!query.includeDeleted) conditions.push(isNull(nodes.deletedAt))
+
+      const order =
+        query.orderBy === 'created_asc'
+          ? [asc(nodes.createdAt), asc(nodes.id)]
+          : query.orderBy === 'created_desc'
+            ? [desc(nodes.createdAt), desc(nodes.id)]
+            : [desc(nodes.updatedAt), desc(nodes.id)]
 
       return db
         .select()
         .from(nodes)
         .where(and(...conditions))
-        .orderBy(desc(nodes.updatedAt), desc(nodes.id))
+        .orderBy(...order)
         .limit(query.limit ?? 50)
+        .offset(query.offset ?? 0)
         .all()
         .map(toEnvelope)
     },
@@ -198,6 +247,7 @@ export function createSqliteStore(handle: SqliteHandle): NodeStore {
       return db.transaction((tx) => {
         const current = tx.select().from(nodes).where(eq(nodes.id, command.id)).all()[0]
         if (!current) throw new NodeNotFoundError(command.id)
+        if (current.deletedAt !== null) throw new NodeDeletedError(command.id)
         if (current.version !== command.expectedVersion) {
           throw new VersionConflictError(command.id, command.expectedVersion, current.version)
         }
@@ -208,6 +258,7 @@ export function createSqliteStore(handle: SqliteHandle): NodeStore {
           updatedAt: now
         }
         const patch = command.patch
+        if (patch.key !== undefined) changes.key = patch.key
         if (patch.title !== undefined) changes.title = patch.title
         if (patch.body !== undefined) changes.body = patch.body
         if (patch.status !== undefined) changes.status = patch.status
@@ -215,10 +266,17 @@ export function createSqliteStore(handle: SqliteHandle): NodeStore {
         if (patch.meta !== undefined) changes.metaJson = JSON.stringify(patch.meta)
         if (patch.dkgRef !== undefined) changes.dkgRef = patch.dkgRef
 
-        tx.update(nodes)
-          .set(changes)
-          .where(and(eq(nodes.id, command.id), eq(nodes.version, command.expectedVersion)))
-          .run()
+        try {
+          tx.update(nodes)
+            .set(changes)
+            .where(and(eq(nodes.id, command.id), eq(nodes.version, command.expectedVersion)))
+            .run()
+        } catch (error) {
+          if (isSqliteUnique(error)) {
+            throw new DuplicateNodeKeyError(patch.key ?? current.key)
+          }
+          throw error
+        }
 
         const updated = tx.select().from(nodes).where(eq(nodes.id, command.id)).all()[0]!
         const envelope = toEnvelope(updated)
@@ -258,6 +316,7 @@ export function createSqliteStore(handle: SqliteHandle): NodeStore {
       return db.transaction((tx) => {
         const current = tx.select().from(nodes).where(eq(nodes.id, command.id)).all()[0]
         if (!current) throw new NodeNotFoundError(command.id)
+        if (current.deletedAt !== null) throw new NodeDeletedError(command.id)
         if (current.version !== command.expectedVersion) {
           throw new VersionConflictError(command.id, command.expectedVersion, current.version)
         }
@@ -308,17 +367,24 @@ export function createSqliteStore(handle: SqliteHandle): NodeStore {
       const id = uuidv7()
 
       return db.transaction((tx) => {
-        tx.insert(nodeLinks)
-          .values({
-            id,
-            fromNodeId: input.fromNodeId,
-            toNodeId: input.toNodeId,
-            relation: input.relation,
-            createdBy: input.createdBy,
-            createdAt: now,
-            metaJson: JSON.stringify(input.meta ?? {})
-          })
-          .run()
+        try {
+          tx.insert(nodeLinks)
+            .values({
+              id,
+              fromNodeId: input.fromNodeId,
+              toNodeId: input.toNodeId,
+              relation: input.relation,
+              createdBy: input.createdBy,
+              createdAt: now,
+              metaJson: JSON.stringify(input.meta ?? {})
+            })
+            .run()
+        } catch (error) {
+          if (isSqliteUnique(error)) {
+            throw new DuplicateLinkError(input.fromNodeId, input.toNodeId, input.relation)
+          }
+          throw error
+        }
 
         const from = tx.select({ workspaceId: nodes.workspaceId }).from(nodes).where(eq(nodes.id, input.fromNodeId)).all()[0]
 
@@ -341,6 +407,13 @@ export function createSqliteStore(handle: SqliteHandle): NodeStore {
           meta: input.meta ?? {}
         }
       })
+    },
+
+    async unlink(fromNodeId, toNodeId, relation) {
+      const info = handle.raw
+        .prepare('DELETE FROM node_links WHERE from_node_id = ? AND to_node_id = ? AND relation = ?')
+        .run(fromNodeId, toNodeId, relation)
+      return info.changes > 0
     },
 
     async links(nodeId) {
@@ -379,6 +452,75 @@ export function createSqliteStore(handle: SqliteHandle): NodeStore {
             createdAt: normalizeTimestamp(row.createdAt)!
           })
         )
+    },
+
+    async acceptProposal(input) {
+      const now = new Date().toISOString()
+      return db.transaction((tx) => {
+        const proposal = tx.select().from(proposals).where(eq(proposals.id, input.proposalId)).all()[0]
+        if (!proposal) throw new ProposalNotFoundError(input.proposalId)
+        if (proposal.status !== 'open') throw new ProposalClosedError(input.proposalId)
+
+        const current = tx.select().from(nodes).where(eq(nodes.id, proposal.nodeId)).all()[0]
+        if (!current) throw new NodeNotFoundError(proposal.nodeId)
+        if (current.deletedAt !== null) throw new NodeDeletedError(proposal.nodeId)
+        if (current.version !== proposal.baseVersion) throw new StaleProposalError(input.proposalId)
+
+        const claimed = tx
+          .update(proposals)
+          .set({
+            status: 'accepted',
+            decidedBy: input.decidedBy,
+            decidedAt: now,
+            decisionNote: input.note ?? null
+          })
+          .where(and(eq(proposals.id, input.proposalId), eq(proposals.status, 'open')))
+          .run()
+        if (claimed.changes !== 1) throw new ProposalClosedError(input.proposalId)
+
+        const nodeUpd = tx
+          .update(nodes)
+          .set({
+            body: proposal.body,
+            version: current.version + 1,
+            updatedBy: input.decidedBy,
+            updatedAt: now
+          })
+          .where(and(eq(nodes.id, current.id), eq(nodes.version, proposal.baseVersion)))
+          .run()
+        if (nodeUpd.changes !== 1) throw new StaleProposalError(input.proposalId)
+
+        const updatedNodeRow = tx.select().from(nodes).where(eq(nodes.id, current.id)).all()[0]!
+        const updatedPropRow = tx.select().from(proposals).where(eq(proposals.id, input.proposalId)).all()[0]!
+        const envelope = toEnvelope(updatedNodeRow)
+        const diff = computeDiff(toEnvelope(current), envelope)
+
+        tx.insert(nodeRevisions)
+          .values({
+            id: uuidv7(),
+            nodeId: current.id,
+            version: envelope.version,
+            snapshotJson: JSON.stringify(envelope),
+            diffJson: JSON.stringify(diff),
+            authorPrincipalId: input.decidedBy,
+            causeNodeId: null,
+            createdAt: now
+          })
+          .run()
+
+        record(tx, {
+          workspaceId: envelope.workspaceId,
+          type: 'node.updated',
+          principalId: input.decidedBy,
+          nodeId: envelope.id,
+          payload: { nodeId: envelope.id, version: envelope.version, changed: Object.keys(diff) },
+          createdAt: now
+        })
+
+        indexSearch(envelope)
+
+        return { node: envelope, proposal: mapProposalRow(updatedPropRow) }
+      })
     },
 
     async events(workspaceId, limit = 50) {

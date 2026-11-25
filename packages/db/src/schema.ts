@@ -192,3 +192,207 @@ export const outbox = sqliteTable(
   },
   (table) => [uniqueIndex('outbox_event_consumer').on(table.eventId, table.consumer)]
 )
+
+/** Search projection (0002). */
+
+export const nodeSearch = sqliteTable('node_search', {
+  nodeId: text('node_id').notNull(),
+  text: text('text').notNull()
+})
+
+/** Dual-layer DKG memory & provenance (0003). */
+
+export const peers = sqliteTable(
+  'peers',
+  {
+    id: text('id').primaryKey(),
+    workspaceId: text('workspace_id')
+      .notNull()
+      .references(() => workspaces.id),
+    displayName: text('display_name').notNull().default(''),
+    publicKey: text('public_key').notNull(),
+    status: text('status', { enum: ['active', 'revoked'] })
+      .notNull()
+      .default('active'),
+    createdAt: text('created_at').notNull(),
+    rotatedAt: text('rotated_at')
+  },
+  (table) => [index('peers_workspace').on(table.workspaceId)]
+)
+
+export const memoryReceipts = sqliteTable(
+  'memory_receipts',
+  {
+    revisionId: text('revision_id').primaryKey(),
+    nodeId: text('node_id').notNull(),
+    workspaceId: text('workspace_id')
+      .notNull()
+      .references(() => workspaces.id),
+    tier: text('tier', { enum: ['wm', 'swm', 'archive'] }).notNull(),
+    subgraph: text('subgraph').notNull(),
+    contentHash: text('content_hash').notNull(),
+    dkgRef: text('dkg_ref'),
+    localState: text('local_state', { enum: ['written', 'failed'] }).notNull(),
+    deliveryState: text('delivery_state', {
+      enum: ['LOCAL_ONLY', 'QUEUED_FOR_PEER', 'DELIVERED_ACKED', 'FAILED_RETRY']
+    }).notNull(),
+    peerSetJson: text('peer_set_json').notNull().default('[]'),
+    attempts: integer('attempts').notNull().default(0),
+    nextAttemptAt: text('next_attempt_at'),
+    lastError: text('last_error'),
+    createdAt: text('created_at').notNull(),
+    updatedAt: text('updated_at').notNull()
+  },
+  (table) => [index('memory_receipts_workspace').on(table.workspaceId, table.createdAt)]
+)
+
+export const peerAcks = sqliteTable(
+  'peer_acks',
+  {
+    id: text('id').primaryKey(),
+    revisionId: text('revision_id').notNull(),
+    peerId: text('peer_id').notNull(),
+    contentHash: text('content_hash').notNull(),
+    signature: text('signature').notNull(),
+    receivedAt: text('received_at').notNull(),
+    verified: integer('verified').notNull().default(0)
+  },
+  (table) => [uniqueIndex('peer_acks_revision_id_peer_id_unique').on(table.revisionId, table.peerId)]
+)
+
+export const archiveManifests = sqliteTable('archive_manifests', {
+  revisionId: text('revision_id').primaryKey(),
+  nodeId: text('node_id').notNull(),
+  workspaceId: text('workspace_id')
+    .notNull()
+    .references(() => workspaces.id),
+  contentHash: text('content_hash').notNull(),
+  state: text('state', { enum: ['PENDING', 'CONFIRMED', 'FAILED'] }).notNull(),
+  dkgRef: text('dkg_ref'),
+  createdAt: text('created_at').notNull(),
+  confirmedAt: text('confirmed_at')
+})
+
+/** Principal credentials (0004). */
+
+export const principalTokens = sqliteTable(
+  'principal_tokens',
+  {
+    id: text('id').primaryKey(),
+    principalId: text('principal_id')
+      .notNull()
+      .references(() => principals.id),
+    tokenHash: text('token_hash').notNull().unique(),
+    label: text('label').notNull().default(''),
+    createdAt: text('created_at').notNull(),
+    expiresAt: text('expires_at'),
+    revokedAt: text('revoked_at')
+  },
+  (table) => [index('principal_tokens_principal').on(table.principalId)]
+)
+
+/** Invitations and module radar summaries (0005). */
+
+export const invitations = sqliteTable(
+  'invitations',
+  {
+    id: text('id').primaryKey(),
+    workspaceId: text('workspace_id')
+      .notNull()
+      .references(() => workspaces.id),
+    role: text('role', { enum: ['viewer', 'member', 'maintainer', 'admin'] }).notNull(),
+    moduleId: text('module_id').references(() => modules.id),
+    tokenHash: text('token_hash').notNull().unique(),
+    label: text('label').notNull().default(''),
+    createdBy: text('created_by')
+      .notNull()
+      .references(() => principals.id),
+    createdAt: text('created_at').notNull(),
+    expiresAt: text('expires_at').notNull(),
+    acceptedAt: text('accepted_at'),
+    acceptedBy: text('accepted_by').references(() => principals.id),
+    revokedAt: text('revoked_at')
+  },
+  (table) => [index('invitations_workspace').on(table.workspaceId)]
+)
+
+export const moduleSummaries = sqliteTable('module_summaries', {
+  moduleId: text('module_id')
+    .primaryKey()
+    .references(() => modules.id),
+  workspaceId: text('workspace_id')
+    .notNull()
+    .references(() => workspaces.id),
+  summary: text('summary').notNull(),
+  updatedBy: text('updated_by')
+    .notNull()
+    .references(() => principals.id),
+  updatedAt: text('updated_at').notNull()
+})
+
+/** Agent proposals (0006). */
+
+export const proposals = sqliteTable(
+  'proposals',
+  {
+    id: text('id').primaryKey(),
+    nodeId: text('node_id')
+      .notNull()
+      .references(() => nodes.id),
+    workspaceId: text('workspace_id')
+      .notNull()
+      .references(() => workspaces.id),
+    baseVersion: integer('base_version').notNull(),
+    body: text('body').notNull(),
+    summary: text('summary').notNull().default(''),
+    authorPrincipalId: text('author_principal_id')
+      .notNull()
+      .references(() => principals.id),
+    status: text('status', { enum: ['open', 'accepted', 'rejected', 'superseded'] }).notNull(),
+    decidedBy: text('decided_by').references(() => principals.id),
+    decidedAt: text('decided_at'),
+    decisionNote: text('decision_note'),
+    createdAt: text('created_at').notNull()
+  },
+  (table) => [index('proposals_node').on(table.nodeId, table.status)]
+)
+
+/** GitHub repositories, objects and webhook deliveries (0008). */
+
+export const githubRepositories = sqliteTable('github_repositories', {
+  id: text('id').primaryKey(),
+  workspaceId: text('workspace_id')
+    .notNull()
+    .references(() => workspaces.id),
+  moduleId: text('module_id').references(() => modules.id),
+  fullName: text('full_name').notNull().unique(),
+  defaultBranch: text('default_branch').notNull().default('main'),
+  createdAt: text('created_at').notNull(),
+  lastSyncedAt: text('last_synced_at')
+})
+
+export const githubObjects = sqliteTable(
+  'github_objects',
+  {
+    id: text('id').primaryKey(),
+    repoId: text('repo_id')
+      .notNull()
+      .references(() => githubRepositories.id),
+    kind: text('kind', { enum: ['issue', 'pull_request'] }).notNull(),
+    number: integer('number').notNull(),
+    state: text('state').notNull(),
+    title: text('title').notNull().default(''),
+    authorLogin: text('author_login').notNull().default(''),
+    checks: text('checks').notNull().default('unknown'),
+    reviewState: text('review_state').notNull().default('none'),
+    bodyDigest: text('body_digest').notNull().default(''),
+    updatedAt: text('updated_at').notNull(),
+    createdAt: text('created_at').notNull()
+  },
+  (table) => [uniqueIndex('github_objects_repo_id_kind_number_unique').on(table.repoId, table.kind, table.number)]
+)
+
+export const githubDeliveries = sqliteTable('github_deliveries', {
+  deliveryId: text('delivery_id').primaryKey(),
+  receivedAt: text('received_at').notNull()
+})

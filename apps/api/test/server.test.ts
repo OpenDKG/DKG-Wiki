@@ -1572,3 +1572,221 @@ describe('provenance inspector endpoint (#46)', () => {
     expect(body.latestRevision.hash).toMatch(/^sha256:[0-9a-f]{64}$/)
   })
 })
+
+describe('persistence, atomicity, and module-scoped listing (#75)', () => {
+  it('records body in revision diffs, blocks soft-deleted mutations/proposals, and maps duplicate links to 409', async () => {
+    const a = (await (
+      await fetch(`${ctx.base}/api/v1/nodes`, {
+        method: 'POST',
+        headers: auth(ctx.tokens.member),
+        body: nodeBody({ key: 'node-a', title: 'Node A', body: 'initial body' })
+      })
+    ).json()) as NodeEnvelope
+    const b = (await (
+      await fetch(`${ctx.base}/api/v1/nodes`, {
+        method: 'POST',
+        headers: auth(ctx.tokens.member),
+        body: nodeBody({ key: 'node-b', title: 'Node B', body: 'other' })
+      })
+    ).json()) as NodeEnvelope
+
+    const patched = await fetch(`${ctx.base}/api/v1/nodes/${a.id}`, {
+      method: 'PATCH',
+      headers: { ...auth(ctx.tokens.member), 'if-match': '"1"' },
+      body: JSON.stringify({ body: 'edited body' })
+    })
+    expect(patched.status).toBe(200)
+
+    const revs = (await (
+      await fetch(`${ctx.base}/api/v1/nodes/${a.id}/revisions`, { headers: auth(ctx.tokens.member) })
+    ).json()) as { items: { diff: Record<string, { from: unknown; to: unknown }> | null }[] }
+    expect(revs.items[0]!.diff).toEqual({ body: { from: 'initial body', to: 'edited body' } })
+
+    const firstLink = await fetch(`${ctx.base}/api/v1/nodes/${a.id}/links`, {
+      method: 'POST',
+      headers: auth(ctx.tokens.member),
+      body: JSON.stringify({ toNodeId: b.id, relation: 'references' })
+    })
+    expect(firstLink.status).toBe(201)
+
+    const dupLink = await fetch(`${ctx.base}/api/v1/nodes/${a.id}/links`, {
+      method: 'POST',
+      headers: auth(ctx.tokens.member),
+      body: JSON.stringify({ toNodeId: b.id, relation: 'references' })
+    })
+    expect(dupLink.status).toBe(409)
+    expect((await dupLink.json()) as { code: string }).toMatchObject({ code: 'duplicate_link' })
+
+    const del = await fetch(`${ctx.base}/api/v1/nodes/${b.id}`, {
+      method: 'DELETE',
+      headers: { ...auth(ctx.tokens.member), 'if-match': '"1"' }
+    })
+    expect(del.status).toBe(200)
+
+    const patchDeleted = await fetch(`${ctx.base}/api/v1/nodes/${b.id}`, {
+      method: 'PATCH',
+      headers: { ...auth(ctx.tokens.member), 'if-match': '"2"' },
+      body: JSON.stringify({ body: 'nope' })
+    })
+    expect(patchDeleted.status).toBe(409)
+    expect((await patchDeleted.json()) as { code: string }).toMatchObject({ code: 'node_deleted' })
+
+    const delAgain = await fetch(`${ctx.base}/api/v1/nodes/${b.id}`, {
+      method: 'DELETE',
+      headers: { ...auth(ctx.tokens.member), 'if-match': '"2"' }
+    })
+    expect(delAgain.status).toBe(409)
+
+    const propDeleted = await fetch(`${ctx.base}/api/v1/nodes/${b.id}/proposals`, {
+      method: 'POST',
+      headers: auth(ctx.tokens.member),
+      body: JSON.stringify({ body: 'prop on deleted' })
+    })
+    expect(propDeleted.status).toBe(409)
+  })
+
+  it('does not truncate chat, tasks, or inbox beyond 200 items and allows module-scoped reads', async () => {
+    const modB = await ctx.identity.createModule({ projectId: ctx.ids.projectId, slug: 'mod-b', name: 'Mod B' })
+    const modMember = await ctx.identity.createPrincipal({ kind: 'human', displayName: 'ModMember' })
+    await ctx.identity.createMembership({
+      workspaceId: ctx.ids.workspaceId,
+      principalId: modMember.id,
+      role: 'member',
+      moduleId: ctx.ids.moduleId
+    })
+    const modToken = generateToken()
+    await ctx.identity.createToken({ principalId: modMember.id, tokenHash: hashToken(modToken), label: 'mod' })
+
+    const thread = await ctx.store.create({
+      type: 'page',
+      workspaceId: ctx.ids.workspaceId,
+      projectId: ctx.ids.projectId,
+      moduleId: ctx.ids.moduleId,
+      key: 'thread-root',
+      title: 'Thread Root',
+      status: 'draft',
+      createdBy: ctx.ids.memberId
+    })
+
+    // Seed 205 unrelated messages first, then 1 message on thread (or vice versa): older notes/tasks/messages must still be found
+    await ctx.store.create({
+      type: 'task',
+      workspaceId: ctx.ids.workspaceId,
+      projectId: ctx.ids.projectId,
+      moduleId: ctx.ids.moduleId,
+      key: 'task/target-old',
+      title: 'Old target task',
+      status: 'backlog',
+      createdBy: ctx.ids.memberId,
+      meta: { assignee: modMember.id, acceptanceCriteria: [] }
+    })
+    for (let i = 0; i < 205; i += 1) {
+      await ctx.store.create({
+        type: 'task',
+        workspaceId: ctx.ids.workspaceId,
+        projectId: ctx.ids.projectId,
+        moduleId: modB.id,
+        key: `task/filler-${i}`,
+        title: `Filler ${i}`,
+        status: 'done',
+        createdBy: ctx.ids.memberId
+      })
+      await ctx.store.create({
+        type: 'message',
+        workspaceId: ctx.ids.workspaceId,
+        projectId: ctx.ids.projectId,
+        moduleId: modB.id,
+        key: `chat/other/${i}`,
+        title: '',
+        body: `noise ${i}`,
+        status: 'sent',
+        createdBy: ctx.ids.memberId,
+        meta: { threadNodeId: 'some-other-node' }
+      })
+    }
+    await ctx.store.create({
+      type: 'message',
+      workspaceId: ctx.ids.workspaceId,
+      projectId: ctx.ids.projectId,
+      moduleId: ctx.ids.moduleId,
+      key: 'chat/target/1',
+      title: '',
+      body: 'real thread message',
+      status: 'sent',
+      createdBy: ctx.ids.memberId,
+      meta: { threadNodeId: thread.id }
+    })
+    await ctx.store.create({
+      type: 'note',
+      workspaceId: ctx.ids.workspaceId,
+      projectId: ctx.ids.projectId,
+      moduleId: ctx.ids.moduleId,
+      key: 'note/mod-a',
+      title: 'Mod A note',
+      status: 'active',
+      createdBy: ctx.ids.memberId
+    })
+    await ctx.store.create({
+      type: 'note',
+      workspaceId: ctx.ids.workspaceId,
+      projectId: ctx.ids.projectId,
+      moduleId: modB.id,
+      key: 'note/mod-b',
+      title: 'Mod B note',
+      status: 'active',
+      createdBy: ctx.ids.memberId
+    })
+    await ctx.store.create({
+      type: 'handoff',
+      workspaceId: ctx.ids.workspaceId,
+      projectId: ctx.ids.projectId,
+      moduleId: ctx.ids.moduleId,
+      key: 'handoff/mod-a',
+      title: 'Please check',
+      status: 'sent',
+      createdBy: ctx.ids.memberId,
+      meta: { toPrincipalId: modMember.id, nextSteps: ['review'] }
+    })
+
+    const chatRes = await fetch(`${ctx.base}/api/v1/nodes/${thread.id}/chat`, { headers: auth(modToken) })
+    expect(chatRes.status).toBe(200)
+    const chatBody = (await chatRes.json()) as { items: NodeEnvelope[] }
+    expect(chatBody.items.map((m) => m.body)).toEqual(['real thread message'])
+
+    const tasksRes = await fetch(
+      `${ctx.base}/api/v1/tasks?workspaceId=${ctx.ids.workspaceId}&status=backlog&assignee=${modMember.id}`,
+      { headers: auth(modToken) }
+    )
+    expect(tasksRes.status).toBe(200)
+    const tasksBody = (await tasksRes.json()) as { items: NodeEnvelope[] }
+    expect(tasksBody.items.map((t) => t.title)).toEqual(['Old target task'])
+
+    const notesRes = await fetch(`${ctx.base}/api/v1/notes?workspaceId=${ctx.ids.workspaceId}`, {
+      headers: auth(modToken)
+    })
+    expect(notesRes.status).toBe(200)
+    const notesBody = (await notesRes.json()) as { items: NodeEnvelope[] }
+    expect(notesBody.items.map((n) => n.title)).toEqual(['Mod A note'])
+
+    const inboxRes = await fetch(`${ctx.base}/api/v1/inbox?workspaceId=${ctx.ids.workspaceId}`, {
+      headers: auth(modToken)
+    })
+    expect(inboxRes.status).toBe(200)
+    const inboxBody = (await inboxRes.json()) as { items: NodeEnvelope[] }
+    expect(inboxBody.items.map((h) => h.title)).toEqual(['Please check'])
+
+    const treeRes = await fetch(`${ctx.base}/api/v1/workspaces/${ctx.ids.workspaceId}/tree`, {
+      headers: auth(modToken)
+    })
+    expect(treeRes.status).toBe(200)
+    const treeBody = (await treeRes.json()) as { items: { node: NodeEnvelope }[] }
+    expect(treeBody.items.map((entry) => entry.node.key)).toEqual(['thread-root'])
+
+    const radarRes = await fetch(`${ctx.base}/api/v1/workspaces/${ctx.ids.workspaceId}/radar`, {
+      headers: auth(modToken)
+    })
+    expect(radarRes.status).toBe(200)
+    const radarBody = (await radarRes.json()) as { items: { module: { id: string } }[] }
+    expect(radarBody.items.map((entry) => entry.module.id)).toEqual([ctx.ids.moduleId])
+  })
+})

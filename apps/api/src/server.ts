@@ -3,9 +3,14 @@ import { createServer, type IncomingMessage, type Server, type ServerResponse } 
 import { canonicalJson, sha256Hex } from '@opendkg/core'
 import type { LinkRelation } from '@opendkg/shared'
 import {
+  DuplicateLinkError,
   DuplicateMembershipError,
   DuplicateNodeKeyError,
+  NodeDeletedError,
   NodeNotFoundError,
+  ProposalClosedError,
+  ProposalNotFoundError,
+  StaleProposalError,
   VersionConflictError,
   type IdentityStore,
   type NodeStore,
@@ -121,6 +126,20 @@ function optionalString(body: Record<string, unknown>, key: string): string | un
   return typeof value === 'string' ? value : undefined
 }
 
+function parsePositiveLimit(raw: string | null, fallback = 50, max = 500): number {
+  if (raw === null || raw === '') return fallback
+  const n = Number(raw)
+  if (!Number.isInteger(n) || n < 1) return fallback
+  return Math.min(n, max)
+}
+
+function parseOffset(raw: string | null): number {
+  if (raw === null || raw === '') return 0
+  const n = Number(raw)
+  if (!Number.isInteger(n) || n < 0) return 0
+  return n
+}
+
 async function authenticate(
   request: IncomingMessage,
   identity: IdentityStore
@@ -228,6 +247,37 @@ export function createApiServer(options: ApiOptions): Server {
           }
         }
         return true
+      }
+
+      type ReadScope = { ok: true; moduleId?: string; allowedModuleIds?: string[] } | { ok: false }
+      const resolveReadableScope = async (
+        workspaceId: string,
+        requestedModuleId?: string | null
+      ): Promise<ReadScope> => {
+        if (requestedModuleId) {
+          if (await denied('read', workspaceId, requestedModuleId)) return { ok: false }
+          if (!(await verifyHierarchy(workspaceId, undefined, requestedModuleId))) return { ok: false }
+          return { ok: true, moduleId: requestedModuleId }
+        }
+        if (!principal) {
+          sendProblem(response, 401, 'unauthenticated', 'A bearer token is required')
+          return { ok: false }
+        }
+        if (await authorize(identity, principal.id, 'read', { workspaceId, moduleId: null })) {
+          return { ok: true }
+        }
+        const mods = await teams.listModulesForWorkspace(workspaceId)
+        const allowed: string[] = []
+        for (const mod of mods) {
+          if (await authorize(identity, principal.id, 'read', { workspaceId, moduleId: mod.id })) {
+            allowed.push(mod.id)
+          }
+        }
+        if (allowed.length === 0) {
+          sendProblem(response, 403, 'forbidden', 'Requires read in this workspace')
+          return { ok: false }
+        }
+        return { ok: true, allowedModuleIds: allowed }
       }
 
       if (request.method === 'GET' && url.pathname === '/healthz') {
@@ -439,12 +489,18 @@ export function createApiServer(options: ApiOptions): Server {
       if (isV1 && segments[2] === 'workspaces' && segments[3] && segments[4] === 'radar') {
         const workspaceId = segments[3]!
         if (request.method === 'GET') {
-          if (await denied('read', workspaceId)) return
-          const modules = await teams.listModulesForWorkspace(workspaceId)
+          const scope = await resolveReadableScope(workspaceId, url.searchParams.get('moduleId'))
+          if (!scope.ok) return
+          const allModules = await teams.listModulesForWorkspace(workspaceId)
+          const visibleModules = scope.moduleId
+            ? allModules.filter((mod) => mod.id === scope.moduleId)
+            : scope.allowedModuleIds
+              ? allModules.filter((mod) => scope.allowedModuleIds!.includes(mod.id))
+              : allModules
           const summaries = await teams.listSummaries(workspaceId)
           const byModule = new Map(summaries.map((summary) => [summary.moduleId, summary]))
           sendJson(response, 200, {
-            items: modules.map((module) => ({
+            items: visibleModules.map((module) => ({
               module,
               summary: byModule.get(module.id) ?? null
             }))
@@ -498,14 +554,17 @@ export function createApiServer(options: ApiOptions): Server {
       if (isNodes && segments.length === 3 && request.method === 'GET') {
         const workspaceId = url.searchParams.get('workspaceId')
         if (!workspaceId) return sendProblem(response, 400, 'missing_workspace', 'workspaceId is required')
-        if (await denied('read', workspaceId, url.searchParams.get('moduleId'))) return
+        const scope = await resolveReadableScope(workspaceId, url.searchParams.get('moduleId'))
+        if (!scope.ok) return
         sendJson(response, 200, {
           items: await store.list({
             workspaceId,
             type: (url.searchParams.get('type') as never) ?? undefined,
-            moduleId: url.searchParams.get('moduleId') ?? undefined,
+            moduleId: scope.moduleId,
+            allowedModuleIds: scope.allowedModuleIds,
             includeDeleted: url.searchParams.get('includeDeleted') === 'true',
-            limit: Number(url.searchParams.get('limit') ?? 50)
+            limit: parsePositiveLimit(url.searchParams.get('limit'), 50),
+            offset: parseOffset(url.searchParams.get('offset'))
           }),
           nextCursor: null
         })
@@ -718,6 +777,9 @@ export function createApiServer(options: ApiOptions): Server {
 
         if (child === 'proposals' && request.method === 'POST') {
           if (await denied('write', node.workspaceId, node.moduleId)) return
+          if (node.deletedAt) {
+            return sendProblem(response, 409, 'node_deleted', 'Cannot submit a proposal for a deleted node')
+          }
           const body = asRecord(await readJsonBody(request))
           const proposal = await proposals.create({
             nodeId: id,
@@ -733,9 +795,14 @@ export function createApiServer(options: ApiOptions): Server {
 
         if (child === 'chat' && request.method === 'GET') {
           if (await denied('read', node.workspaceId, node.moduleId)) return
-          const messages = (await store.list({ workspaceId: node.workspaceId, type: 'message', limit: 200 }))
-            .filter((message) => message.meta.threadNodeId === id)
-            .sort((left, right) => left.createdAt.localeCompare(right.createdAt))
+          const messages = await store.list({
+            workspaceId: node.workspaceId,
+            type: 'message',
+            metaEquals: { threadNodeId: id },
+            orderBy: 'created_asc',
+            limit: parsePositiveLimit(url.searchParams.get('limit'), 100),
+            offset: parseOffset(url.searchParams.get('offset'))
+          })
           sendJson(response, 200, { items: messages })
           return
         }
@@ -788,28 +855,13 @@ export function createApiServer(options: ApiOptions): Server {
         }
 
         if (segments[4] === 'accept') {
-          if (node.version !== proposal.baseVersion) {
-            return sendProblem(
-              response,
-              409,
-              'stale_proposal',
-              'The page changed after this proposal was written'
-            )
-          }
-          const updated = await store.update({
-            id: node.id,
-            expectedVersion: node.version,
-            authorPrincipalId: principal.id,
-            patch: { body: proposal.body }
+          const result = await store.acceptProposal({
+            proposalId: proposal.id,
+            decidedBy: principal.id,
+            note: optionalString(body, 'note') ?? null
           })
-          const decided = await proposals.decide(
-            proposal.id,
-            'accepted',
-            principal.id,
-            optionalString(body, 'note') ?? null
-          )
-          await publishLatest(options.bus, store, updated.workspaceId)
-          sendJson(response, 200, { node: updated, proposal: decided })
+          await publishLatest(options.bus, store, result.node.workspaceId)
+          sendJson(response, 200, result)
           return
         }
       }
@@ -817,8 +869,15 @@ export function createApiServer(options: ApiOptions): Server {
       if (isV1 && segments[2] === 'workspaces' && segments[3] && segments[4] === 'tree') {
         const workspaceId = segments[3]!
         if (request.method === 'GET') {
-          if (await denied('read', workspaceId)) return
-          const items = await store.list({ workspaceId, type: 'page', limit: 500 })
+          const scope = await resolveReadableScope(workspaceId, url.searchParams.get('moduleId'))
+          if (!scope.ok) return
+          const items = await store.list({
+            workspaceId,
+            type: 'page',
+            moduleId: scope.moduleId,
+            allowedModuleIds: scope.allowedModuleIds,
+            limit: 500
+          })
           sendJson(response, 200, { items: buildTree(items) })
           return
         }
@@ -827,18 +886,31 @@ export function createApiServer(options: ApiOptions): Server {
       if (request.method === 'GET' && url.pathname === '/api/v1/notes') {
         const workspaceId = url.searchParams.get('workspaceId')
         if (!workspaceId) return sendProblem(response, 400, 'missing_workspace', 'workspaceId is required')
-        if (await denied('read', workspaceId)) return
+        const scope = await resolveReadableScope(workspaceId, url.searchParams.get('moduleId'))
+        if (!scope.ok) return
 
-        const notes = await store.list({ workspaceId, type: 'note', limit: 200 })
         const tag = url.searchParams.get('tag')
         const pinnedOnly = url.searchParams.get('pinned') === 'true'
-        const filtered = notes.filter((note) => {
-          const pinned = note.meta.pinned === true
-          const tags = Array.isArray(note.meta.tags) ? (note.meta.tags as string[]) : []
-          if (pinnedOnly && !pinned) return false
-          if (tag && !tags.includes(tag)) return false
-          return true
+        const limit = parsePositiveLimit(url.searchParams.get('limit'), 100)
+        const offset = parseOffset(url.searchParams.get('offset'))
+
+        const notes = await store.list({
+          workspaceId,
+          type: 'note',
+          moduleId: scope.moduleId,
+          allowedModuleIds: scope.allowedModuleIds,
+          metaEquals: pinnedOnly ? { pinned: true } : undefined,
+          limit: tag ? 500 : limit,
+          offset: tag ? 0 : offset
         })
+        const filtered = tag
+          ? notes
+              .filter((note) => {
+                const tags = Array.isArray(note.meta.tags) ? (note.meta.tags as string[]) : []
+                return tags.includes(tag)
+              })
+              .slice(offset, offset + limit)
+          : notes
 
         const order = (note: (typeof notes)[number]) =>
           typeof note.meta.pinOrder === 'number' ? (note.meta.pinOrder as number) : Number.MAX_SAFE_INTEGER
@@ -1002,13 +1074,19 @@ export function createApiServer(options: ApiOptions): Server {
       if (isV1 && segments[2] === 'tasks' && segments.length === 3 && request.method === 'GET') {
         const workspaceId = url.searchParams.get('workspaceId')
         if (!workspaceId) return sendProblem(response, 400, 'missing_workspace', 'workspaceId is required')
-        if (await denied('read', workspaceId)) return
-        const status = url.searchParams.get('status')
+        const scope = await resolveReadableScope(workspaceId, url.searchParams.get('moduleId'))
+        if (!scope.ok) return
+        const status = url.searchParams.get('status') ?? undefined
         const assignee = url.searchParams.get('assignee')
-        const items = (await store.list({ workspaceId, type: 'task', limit: 200 })).filter((task) => {
-          if (status && task.status !== status) return false
-          if (assignee && task.meta.assignee !== assignee) return false
-          return true
+        const items = await store.list({
+          workspaceId,
+          type: 'task',
+          moduleId: scope.moduleId,
+          allowedModuleIds: scope.allowedModuleIds,
+          status,
+          metaEquals: assignee ? { assignee } : undefined,
+          limit: parsePositiveLimit(url.searchParams.get('limit'), 100),
+          offset: parseOffset(url.searchParams.get('offset'))
         })
         sendJson(response, 200, { items })
         return
@@ -1139,10 +1217,18 @@ export function createApiServer(options: ApiOptions): Server {
         }
         const workspaceId = url.searchParams.get('workspaceId')
         if (!workspaceId) return sendProblem(response, 400, 'missing_workspace', 'workspaceId is required')
-        if (await denied('read', workspaceId)) return
-        const items = (await store.list({ workspaceId, type: 'handoff', limit: 200 })).filter(
-          (handoff) => handoff.meta.toPrincipalId === principal.id && handoff.status !== 'closed'
-        )
+        const scope = await resolveReadableScope(workspaceId, url.searchParams.get('moduleId'))
+        if (!scope.ok) return
+        const items = await store.list({
+          workspaceId,
+          type: 'handoff',
+          moduleId: scope.moduleId,
+          allowedModuleIds: scope.allowedModuleIds,
+          excludeStatus: 'closed',
+          metaEquals: { toPrincipalId: principal.id },
+          limit: parsePositiveLimit(url.searchParams.get('limit'), 100),
+          offset: parseOffset(url.searchParams.get('offset'))
+        })
         sendJson(response, 200, { items })
         return
       }
@@ -1415,6 +1501,26 @@ export function createApiServer(options: ApiOptions): Server {
       }
       if (error instanceof DuplicateMembershipError) {
         sendProblem(response, 409, 'duplicate_membership', 'Membership already exists', error.message)
+        return
+      }
+      if (error instanceof NodeDeletedError) {
+        sendProblem(response, 409, 'node_deleted', 'Node has been deleted', error.message)
+        return
+      }
+      if (error instanceof DuplicateLinkError) {
+        sendProblem(response, 409, 'duplicate_link', 'Link already exists', error.message)
+        return
+      }
+      if (error instanceof ProposalClosedError) {
+        sendProblem(response, 409, 'proposal_closed', 'Proposal is no longer open', error.message)
+        return
+      }
+      if (error instanceof StaleProposalError) {
+        sendProblem(response, 409, 'stale_proposal', 'The page changed after this proposal was written', error.message)
+        return
+      }
+      if (error instanceof ProposalNotFoundError) {
+        sendProblem(response, 404, 'not_found', 'Proposal not found', error.message)
         return
       }
       if (error instanceof NodeNotFoundError) {

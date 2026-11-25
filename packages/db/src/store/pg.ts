@@ -1,11 +1,16 @@
-import { and, asc, desc, eq, gt, isNull, sql } from 'drizzle-orm'
+import { and, asc, desc, eq, gt, inArray, isNull, ne, sql } from 'drizzle-orm'
 import { uuidv7 } from '@opendkg/core'
 import type { NodeEnvelope, NodeLink, NodeRevision } from '@opendkg/shared'
 import type { PgHandle } from '../client.js'
-import { events, nodeLinks, nodeRevisions, nodes, outbox } from '../schema.pg.js'
+import { events, nodeLinks, nodeRevisions, nodes, outbox, proposals } from '../schema.pg.js'
 import {
+  DuplicateLinkError,
   DuplicateNodeKeyError,
+  NodeDeletedError,
   NodeNotFoundError,
+  ProposalClosedError,
+  ProposalNotFoundError,
+  StaleProposalError,
   VersionConflictError,
   computeDiff,
   nextEvent,
@@ -18,8 +23,28 @@ import {
   type NodeStore,
   type OutboxItem
 } from './contract.js'
+import type { ProposalRow } from './proposals.js'
 
 type Tx = Parameters<Parameters<PgHandle['db']['transaction']>[0]>[0]
+
+const META_KEY_RE = /^[a-zA-Z0-9_]+$/
+
+function mapProposalRow(row: typeof proposals.$inferSelect): ProposalRow {
+  return {
+    id: row.id,
+    nodeId: row.nodeId,
+    workspaceId: row.workspaceId,
+    baseVersion: row.baseVersion,
+    body: row.body,
+    summary: row.summary,
+    authorPrincipalId: row.authorPrincipalId,
+    status: row.status,
+    decidedBy: row.decidedBy ?? null,
+    decidedAt: normalizeTimestamp(row.decidedAt ?? null),
+    decisionNote: row.decisionNote ?? null,
+    createdAt: normalizeTimestamp(row.createdAt)!
+  }
+}
 
 function isUniqueViolation(error: unknown): boolean {
   let current: unknown = error
@@ -191,17 +216,37 @@ export function createPgStore(handle: PgHandle): NodeStore {
     },
 
     async list(query) {
+      if (query.allowedModuleIds !== undefined && query.allowedModuleIds.length === 0) return []
       const conditions = [eq(nodes.workspaceId, query.workspaceId)]
       if (query.type) conditions.push(eq(nodes.type, query.type))
       if (query.moduleId) conditions.push(eq(nodes.moduleId, query.moduleId))
+      else if (query.allowedModuleIds) conditions.push(inArray(nodes.moduleId, query.allowedModuleIds))
+      if (query.status) conditions.push(eq(nodes.status, query.status))
+      if (query.excludeStatus) conditions.push(ne(nodes.status, query.excludeStatus))
+      if (query.metaEquals) {
+        for (const [key, value] of Object.entries(query.metaEquals)) {
+          if (!META_KEY_RE.test(key)) throw new Error(`invalid meta filter key: ${key}`)
+          const pathExpr = sql.raw(`'${key}'`)
+          const expected = typeof value === 'boolean' ? String(value) : value
+          conditions.push(sql`(${nodes.metaJson} ->> ${pathExpr}) = ${expected}`)
+        }
+      }
       if (!query.includeDeleted) conditions.push(isNull(nodes.deletedAt))
+
+      const order =
+        query.orderBy === 'created_asc'
+          ? [asc(nodes.createdAt), asc(nodes.id)]
+          : query.orderBy === 'created_desc'
+            ? [desc(nodes.createdAt), desc(nodes.id)]
+            : [desc(nodes.updatedAt), desc(nodes.id)]
 
       const rows = await db
         .select()
         .from(nodes)
         .where(and(...conditions))
-        .orderBy(desc(nodes.updatedAt), desc(nodes.id))
+        .orderBy(...order)
         .limit(query.limit ?? 50)
+        .offset(query.offset ?? 0)
 
       return rows.map(toEnvelope)
     },
@@ -209,61 +254,70 @@ export function createPgStore(handle: PgHandle): NodeStore {
     async update(command) {
       const now = new Date().toISOString()
 
-      return db.transaction(async (tx) => {
-        const [current] = await tx.select().from(nodes).where(eq(nodes.id, command.id)).limit(1)
-        if (!current) throw new NodeNotFoundError(command.id)
-        if (current.version !== command.expectedVersion) {
-          throw new VersionConflictError(command.id, command.expectedVersion, current.version)
-        }
+      try {
+        return await db.transaction(async (tx) => {
+          const [current] = await tx.select().from(nodes).where(eq(nodes.id, command.id)).limit(1)
+          if (!current) throw new NodeNotFoundError(command.id)
+          if (current.deletedAt !== null) throw new NodeDeletedError(command.id)
+          if (current.version !== command.expectedVersion) {
+            throw new VersionConflictError(command.id, command.expectedVersion, current.version)
+          }
 
-        const patch = command.patch
-        const changes: Record<string, unknown> = {
-          version: current.version + 1,
-          updatedBy: command.authorPrincipalId,
-          updatedAt: now
-        }
-        if (patch.title !== undefined) changes.title = patch.title
-        if (patch.body !== undefined) changes.body = patch.body
-        if (patch.status !== undefined) changes.status = patch.status
-        if (patch.moduleId !== undefined) changes.moduleId = patch.moduleId
-        if (patch.meta !== undefined) changes.metaJson = patch.meta
-        if (patch.dkgRef !== undefined) changes.dkgRef = patch.dkgRef
+          const patch = command.patch
+          const changes: Record<string, unknown> = {
+            version: current.version + 1,
+            updatedBy: command.authorPrincipalId,
+            updatedAt: now
+          }
+          if (patch.key !== undefined) changes.key = patch.key
+          if (patch.title !== undefined) changes.title = patch.title
+          if (patch.body !== undefined) changes.body = patch.body
+          if (patch.status !== undefined) changes.status = patch.status
+          if (patch.moduleId !== undefined) changes.moduleId = patch.moduleId
+          if (patch.meta !== undefined) changes.metaJson = patch.meta
+          if (patch.dkgRef !== undefined) changes.dkgRef = patch.dkgRef
 
-        const [updated] = await tx
-          .update(nodes)
-          .set(changes)
-          .where(and(eq(nodes.id, command.id), eq(nodes.version, command.expectedVersion)))
-          .returning()
+          const [updated] = await tx
+            .update(nodes)
+            .set(changes)
+            .where(and(eq(nodes.id, command.id), eq(nodes.version, command.expectedVersion)))
+            .returning()
 
-        if (!updated) throw new VersionConflictError(command.id, command.expectedVersion, current.version)
+          if (!updated) throw new VersionConflictError(command.id, command.expectedVersion, current.version)
 
-        const envelope = toEnvelope(updated)
-        const diff = computeDiff(toEnvelope(current), envelope)
+          const envelope = toEnvelope(updated)
+          const diff = computeDiff(toEnvelope(current), envelope)
 
-        await tx.insert(nodeRevisions).values({
-          id: uuidv7(),
-          nodeId: command.id,
-          version: envelope.version,
-          snapshotJson: { ...envelope },
-          diffJson: diff,
-          authorPrincipalId: command.authorPrincipalId,
-          causeNodeId: command.causeNodeId ?? null,
-          createdAt: now
+          await tx.insert(nodeRevisions).values({
+            id: uuidv7(),
+            nodeId: command.id,
+            version: envelope.version,
+            snapshotJson: { ...envelope },
+            diffJson: diff,
+            authorPrincipalId: command.authorPrincipalId,
+            causeNodeId: command.causeNodeId ?? null,
+            createdAt: now
+          })
+
+          await record(tx, {
+            workspaceId: envelope.workspaceId,
+            type: command.eventType ?? 'node.updated',
+            principalId: command.authorPrincipalId,
+            nodeId: envelope.id,
+            payload: { nodeId: envelope.id, version: envelope.version, changed: Object.keys(diff) },
+            createdAt: now
+          })
+
+          await indexSearch(tx, envelope)
+
+          return envelope
         })
-
-        await record(tx, {
-          workspaceId: envelope.workspaceId,
-          type: command.eventType ?? 'node.updated',
-          principalId: command.authorPrincipalId,
-          nodeId: envelope.id,
-          payload: { nodeId: envelope.id, version: envelope.version, changed: Object.keys(diff) },
-          createdAt: now
-        })
-
-        await indexSearch(tx, envelope)
-
-        return envelope
-      })
+      } catch (error) {
+        if (isUniqueViolation(error)) {
+          throw new DuplicateNodeKeyError(command.patch.key ?? '')
+        }
+        throw error
+      }
     },
 
     async remove(command) {
@@ -272,6 +326,7 @@ export function createPgStore(handle: PgHandle): NodeStore {
       return db.transaction(async (tx) => {
         const [current] = await tx.select().from(nodes).where(eq(nodes.id, command.id)).limit(1)
         if (!current) throw new NodeNotFoundError(command.id)
+        if (current.deletedAt !== null) throw new NodeDeletedError(command.id)
         if (current.version !== command.expectedVersion) {
           throw new VersionConflictError(command.id, command.expectedVersion, current.version)
         }
@@ -320,42 +375,57 @@ export function createPgStore(handle: PgHandle): NodeStore {
       const now = new Date().toISOString()
       const id = uuidv7()
 
-      return db.transaction(async (tx) => {
-        await tx.insert(nodeLinks).values({
-          id,
-          fromNodeId: input.fromNodeId,
-          toNodeId: input.toNodeId,
-          relation: input.relation,
-          createdBy: input.createdBy,
-          createdAt: now,
-          metaJson: input.meta ?? {}
+      try {
+        return await db.transaction(async (tx) => {
+          await tx.insert(nodeLinks).values({
+            id,
+            fromNodeId: input.fromNodeId,
+            toNodeId: input.toNodeId,
+            relation: input.relation,
+            createdBy: input.createdBy,
+            createdAt: now,
+            metaJson: input.meta ?? {}
+          })
+
+          const [from] = await tx
+            .select({ workspaceId: nodes.workspaceId })
+            .from(nodes)
+            .where(eq(nodes.id, input.fromNodeId))
+            .limit(1)
+
+          await record(tx, {
+            workspaceId: from?.workspaceId ?? '',
+            type: 'node.linked',
+            principalId: input.createdBy,
+            nodeId: input.fromNodeId,
+            payload: { from: input.fromNodeId, to: input.toNodeId, relation: input.relation },
+            createdAt: now
+          })
+
+          return {
+            id,
+            fromNodeId: input.fromNodeId,
+            toNodeId: input.toNodeId,
+            relation: input.relation,
+            createdBy: input.createdBy,
+            createdAt: now,
+            meta: input.meta ?? {}
+          }
         })
-
-        const [from] = await tx
-          .select({ workspaceId: nodes.workspaceId })
-          .from(nodes)
-          .where(eq(nodes.id, input.fromNodeId))
-          .limit(1)
-
-        await record(tx, {
-          workspaceId: from?.workspaceId ?? '',
-          type: 'node.linked',
-          principalId: input.createdBy,
-          nodeId: input.fromNodeId,
-          payload: { from: input.fromNodeId, to: input.toNodeId, relation: input.relation },
-          createdAt: now
-        })
-
-        return {
-          id,
-          fromNodeId: input.fromNodeId,
-          toNodeId: input.toNodeId,
-          relation: input.relation,
-          createdBy: input.createdBy,
-          createdAt: now,
-          meta: input.meta ?? {}
+      } catch (error) {
+        if (isUniqueViolation(error)) {
+          throw new DuplicateLinkError(input.fromNodeId, input.toNodeId, input.relation)
         }
-      })
+        throw error
+      }
+    },
+
+    async unlink(fromNodeId, toNodeId, relation) {
+      const { rowCount } = await pool.query(
+        'DELETE FROM node_links WHERE from_node_id = $1 AND to_node_id = $2 AND relation = $3',
+        [fromNodeId, toNodeId, relation]
+      )
+      return (rowCount ?? 0) > 0
     },
 
     async links(nodeId) {
@@ -396,6 +466,71 @@ export function createPgStore(handle: PgHandle): NodeStore {
           createdAt: normalizeTimestamp(row.createdAt)!
         })
       )
+    },
+
+    async acceptProposal(input) {
+      const now = new Date().toISOString()
+      return db.transaction(async (tx) => {
+        const [proposal] = await tx.select().from(proposals).where(eq(proposals.id, input.proposalId)).limit(1)
+        if (!proposal) throw new ProposalNotFoundError(input.proposalId)
+        if (proposal.status !== 'open') throw new ProposalClosedError(input.proposalId)
+
+        const [current] = await tx.select().from(nodes).where(eq(nodes.id, proposal.nodeId)).limit(1)
+        if (!current) throw new NodeNotFoundError(proposal.nodeId)
+        if (current.deletedAt !== null) throw new NodeDeletedError(proposal.nodeId)
+        if (current.version !== proposal.baseVersion) throw new StaleProposalError(input.proposalId)
+
+        const [claimed] = await tx
+          .update(proposals)
+          .set({
+            status: 'accepted',
+            decidedBy: input.decidedBy,
+            decidedAt: now,
+            decisionNote: input.note ?? null
+          })
+          .where(and(eq(proposals.id, input.proposalId), eq(proposals.status, 'open')))
+          .returning()
+        if (!claimed) throw new ProposalClosedError(input.proposalId)
+
+        const [updated] = await tx
+          .update(nodes)
+          .set({
+            body: proposal.body,
+            version: current.version + 1,
+            updatedBy: input.decidedBy,
+            updatedAt: now
+          })
+          .where(and(eq(nodes.id, current.id), eq(nodes.version, proposal.baseVersion)))
+          .returning()
+        if (!updated) throw new StaleProposalError(input.proposalId)
+
+        const envelope = toEnvelope(updated)
+        const diff = computeDiff(toEnvelope(current), envelope)
+
+        await tx.insert(nodeRevisions).values({
+          id: uuidv7(),
+          nodeId: current.id,
+          version: envelope.version,
+          snapshotJson: { ...envelope },
+          diffJson: diff,
+          authorPrincipalId: input.decidedBy,
+          causeNodeId: null,
+          createdAt: now
+        })
+
+        await record(tx, {
+          workspaceId: envelope.workspaceId,
+          type: 'node.updated',
+          principalId: input.decidedBy,
+          nodeId: envelope.id,
+          payload: { nodeId: envelope.id, version: envelope.version, changed: Object.keys(diff) },
+          createdAt: now
+        })
+
+        await indexSearch(tx, envelope)
+
+        return { node: envelope, proposal: mapProposalRow(claimed) }
+      })
     },
 
     async events(workspaceId, limit = 50) {
