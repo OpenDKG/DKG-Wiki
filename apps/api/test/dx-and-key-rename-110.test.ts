@@ -281,6 +281,7 @@ describe('Page key rename & [[entity]] link rewrite (#110)', () => {
       body: JSON.stringify({ key: 'docs/v3-spec' })
     })
     expect(humanRename.status).toBe(200)
+    const renamedV3 = (await humanRename.json()) as { version: number; key: string }
     expect((await store.get(publishedRefPage.id))?.body).toBe('Canonical: [[docs/v3-spec]]')
     expect((await store.get(modBPage.id))?.body).toBe('Cross-module [[docs/old-spec]].')
 
@@ -292,5 +293,32 @@ describe('Page key rename & [[entity]] link rewrite (#110)', () => {
     const prov = (await provRes.json()) as { latestRevision: { id?: string; version: number } | null }
     expect(typeof prov.latestRevision?.id).toBe('string')
     expect(prov.latestRevision?.id?.length).toBeGreaterThan(0)
+
+    // 4. PATCH node key trims whitespace and rejects wikilink metacharacters / blank keys
+    for (const badKey of ['   ', 'docs/bad#frag', 'docs/bad|pipe', 'docs/[[bad', 'docs/bad]]']) {
+      const badRes = await fetch(`${base}/api/v1/nodes/${target.id}`, {
+        method: 'PATCH',
+        headers: {
+          authorization: `Bearer ${adminTok}`,
+          'content-type': 'application/json',
+          'if-match': `"${renamedV3.version}"`
+        },
+        body: JSON.stringify({ key: badKey })
+      })
+      expect(badRes.status).toBe(400)
+    }
+
+    const trimmedRes = await fetch(`${base}/api/v1/nodes/${target.id}`, {
+      method: 'PATCH',
+      headers: {
+        authorization: `Bearer ${adminTok}`,
+        'content-type': 'application/json',
+        'if-match': `"${renamedV3.version}"`
+      },
+      body: JSON.stringify({ key: '  docs/trimmed-spec  ' })
+    })
+    expect(trimmedRes.status).toBe(200)
+    const renamedTrimmed = (await trimmedRes.json()) as { version: number; key: string }
+    expect(renamedTrimmed.key).toBe('docs/trimmed-spec')
   })
 })
