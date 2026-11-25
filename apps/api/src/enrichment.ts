@@ -1,5 +1,10 @@
-import type { NodeStore, NoteStore, StructuredNoteMeta } from '@opendkg/db'
+import { extractSemanticVector, type NodeStore, type NoteStore, type StructuredNoteMeta } from '@opendkg/db'
 import type { NodeEnvelope } from '@opendkg/shared'
+
+export type NoteEnricher = (
+  note: Pick<NodeEnvelope, 'id' | 'title' | 'body' | 'meta'>,
+  peers: Pick<NodeEnvelope, 'id' | 'title' | 'body' | 'meta'>[]
+) => Promise<Partial<StructuredNoteMeta> | null>
 
 const STOP_WORDS = new Set([
   'about', 'after', 'again', 'also', 'always', 'among', 'another', 'because', 'before',
@@ -130,7 +135,8 @@ export function extractNoteStructure(
     key_facts: keyFacts,
     action_items: actionItems,
     auto_tags: autoTags,
-    related_note_ids: scored.slice(0, 3).map((item) => item.id)
+    related_note_ids: scored.slice(0, 3).map((item) => item.id),
+    semantic_terms: extractSemanticVector(`${note.title} ${note.body}`, 16)
   }
 }
 
@@ -140,9 +146,39 @@ export interface NoteEnrichmentWorker {
   flush(): Promise<void>
 }
 
+async function fetchExternalEnrichment(
+  note: Pick<NodeEnvelope, 'id' | 'title' | 'body' | 'meta'>,
+  peers: Pick<NodeEnvelope, 'id' | 'title' | 'body' | 'meta'>[]
+): Promise<Partial<StructuredNoteMeta> | null> {
+  const endpoint = process.env.OPENDKG_ENRICH_URL?.trim()
+  if (!endpoint) return null
+
+  const headers: Record<string, string> = { 'content-type': 'application/json', accept: 'application/json' }
+  const apiKey = process.env.OPENDKG_ENRICH_API_KEY?.trim()
+  if (apiKey) headers.authorization = `Bearer ${apiKey}`
+
+  try {
+    const res = await fetch(endpoint, {
+      method: 'POST',
+      headers,
+      body: JSON.stringify({
+        note: { id: note.id, title: note.title, body: note.body, meta: note.meta },
+        peers: peers.slice(0, 20).map((p) => ({ id: p.id, title: p.title }))
+      }),
+      signal: AbortSignal.timeout(5_000)
+    })
+    if (!res.ok) return null
+    const parsed = (await res.json()) as Partial<StructuredNoteMeta> | null
+    return parsed && typeof parsed === 'object' ? parsed : null
+  } catch {
+    return null
+  }
+}
+
 export function createNoteEnrichmentWorker(input: {
   store: NodeStore
   notes: NoteStore
+  enricher?: NoteEnricher
 }): NoteEnrichmentWorker {
   const pending = new Set<Promise<void>>()
 
@@ -157,7 +193,27 @@ export function createNoteEnrichmentWorker(input: {
       limit: 100
     })
 
-    const structuredMeta = extractNoteStructure(note, peers)
+    const baseline = extractNoteStructure(note, peers)
+    let override: Partial<StructuredNoteMeta> | null = null
+    try {
+      if (input.enricher) {
+        override = await input.enricher(note, peers)
+      } else if (process.env.OPENDKG_ENRICH_URL) {
+        override = await fetchExternalEnrichment(note, peers)
+      }
+    } catch {
+      override = null
+    }
+
+    const structuredMeta: StructuredNoteMeta = {
+      ...baseline,
+      ...(override?.tldr ? { tldr: override.tldr } : {}),
+      ...(Array.isArray(override?.key_facts) ? { key_facts: override.key_facts } : {}),
+      ...(Array.isArray(override?.action_items) ? { action_items: override.action_items } : {}),
+      ...(Array.isArray(override?.auto_tags) ? { auto_tags: override.auto_tags } : {}),
+      ...(Array.isArray(override?.related_note_ids) ? { related_note_ids: override.related_note_ids } : {}),
+      ...(override?.semantic_terms ? { semantic_terms: override.semantic_terms } : {})
+    }
     const nextVerification =
       existingProfile?.verificationStatus === 'dkg_verified' ? 'dkg_verified' : 'indexed'
 

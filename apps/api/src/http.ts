@@ -21,6 +21,7 @@ import type { FederationSyncEngine, MemoryService } from '@opendkg/dkg-memory'
 import type { GithubAction, GithubObjectDetails, GithubReconciler, ProjectedObject } from '@opendkg/github'
 import type { Action } from '@opendkg/identity'
 import type { PresenceTracker } from './presence.js'
+import type { NoteEnricher } from './enrichment.js'
 import type { ObjectStorage } from './storage.js'
 import type { WhiteboardHub } from './whiteboard-hub.js'
 
@@ -43,6 +44,7 @@ export interface ApiOptions {
   readonly github: GithubStore
   readonly ledger: LedgerStore
   readonly notes?: NoteStore
+  readonly noteEnricher?: NoteEnricher
   readonly memory?: MemoryService
   readonly memoryStore?: MemoryStore
   readonly federation?: FederationStore

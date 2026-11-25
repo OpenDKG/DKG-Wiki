@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useState, type FormEvent } from 'react'
 import { formatErrorSentence, type ApiClient } from '../api/client'
-import type { EnrichedNoteItem, NodeEnvelope, NoteSortMode } from '../api/types'
+import type { EnrichedNoteItem, NodeEnvelope, NoteSortMode, VerificationStatus } from '../api/types'
 import { PinIcon } from '../components/Icons'
 
 interface NotesGridViewProps {
@@ -27,18 +27,26 @@ export function NotesGridView(props: NotesGridViewProps) {
   const [tagsInput, setTagsInput] = useState('')
   const [colorToken, setColorToken] = useState('')
   const [sortMode, setSortMode] = useState<NoteSortMode>('pinned')
-  const [activeTag, setActiveTag] = useState<string>('')
-  const [activeColor, setActiveColor] = useState<string>('')
+  const [searchQuery, setSearchQuery] = useState('')
+  const [activeTag, setActiveTag] = useState('')
+  const [activeColor, setActiveColor] = useState('')
+  const [activeSourceType, setActiveSourceType] = useState('')
+  const [activeVerification, setActiveVerification] = useState('')
   const [pinnedOnly, setPinnedOnly] = useState(false)
+  const [draggedPinnedId, setDraggedPinnedId] = useState<string | null>(null)
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState<string | null>(null)
 
   const loadNotes = async () => {
     try {
       const res = await props.api.listNotes(props.workspaceId, {
+        moduleId: props.moduleId,
         sort: sortMode,
+        q: searchQuery.trim() || undefined,
         tag: activeTag || undefined,
         colorToken: activeColor || undefined,
+        sourceType: activeSourceType || undefined,
+        verificationStatus: (activeVerification || undefined) as VerificationStatus | undefined,
         pinned: pinnedOnly || undefined
       })
       setNotes(res.items)
@@ -49,7 +57,17 @@ export function NotesGridView(props: NotesGridViewProps) {
 
   useEffect(() => {
     void loadNotes()
-  }, [props.workspaceId, sortMode, activeTag, activeColor, pinnedOnly])
+  }, [
+    props.workspaceId,
+    props.moduleId,
+    sortMode,
+    searchQuery,
+    activeTag,
+    activeColor,
+    activeSourceType,
+    activeVerification,
+    pinnedOnly
+  ])
 
   const allTags = useMemo(() => {
     const set = new Set<string>()
@@ -60,6 +78,9 @@ export function NotesGridView(props: NotesGridViewProps) {
     }
     return [...set].sort()
   }, [notes])
+
+  const pinnedNotes = useMemo(() => notes.filter((n) => n.meta.pinned === true), [notes])
+  const otherNotes = useMemo(() => notes.filter((n) => n.meta.pinned !== true), [notes])
 
   const captureNote = async (event: FormEvent) => {
     event.preventDefault()
@@ -100,7 +121,7 @@ export function NotesGridView(props: NotesGridViewProps) {
     setError(null)
     try {
       const nextPinned = note.meta.pinned !== true
-      await props.api.pinNote(note.id, nextPinned, nextPinned ? Date.now() : undefined)
+      await props.api.pinNote(note.id, nextPinned)
       await loadNotes()
     } catch (err) {
       setError(formatErrorSentence(err))
@@ -109,17 +130,196 @@ export function NotesGridView(props: NotesGridViewProps) {
     }
   }
 
+  const reorderPinned = async (sourceId: string, targetId: string) => {
+    if (sourceId === targetId) return
+    const sourceIdx = pinnedNotes.findIndex((n) => n.id === sourceId)
+    const targetIdx = pinnedNotes.findIndex((n) => n.id === targetId)
+    if (sourceIdx < 0 || targetIdx < 0) return
+
+    const movingEarlier = sourceIdx > targetIdx
+    const beforeOrder = movingEarlier
+      ? (pinnedNotes[targetIdx - 1]?.pinKey ?? null)
+      : (pinnedNotes[targetIdx]?.pinKey ?? null)
+    const afterOrder = movingEarlier
+      ? (pinnedNotes[targetIdx]?.pinKey ?? null)
+      : (pinnedNotes[targetIdx + 1]?.pinKey ?? null)
+
+    setBusy(true)
+    setError(null)
+    try {
+      await props.api.pinNote(sourceId, true, { beforeOrder, afterOrder })
+      await loadNotes()
+    } catch (err) {
+      setError(formatErrorSentence(err))
+    } finally {
+      setBusy(false)
+    }
+  }
+
+  const renderCard = (note: EnrichedNoteItem, pinnedIdx?: number) => {
+    const pinned = note.meta.pinned === true
+    const manualTags = Array.isArray(note.meta.tags) ? (note.meta.tags as string[]) : []
+    const autoTags = note.structuredMeta?.auto_tags ?? []
+    const mergedTags = [...new Set([...manualTags, ...autoTags])]
+    const noteColor = note.colorToken ?? (typeof note.meta.colorToken === 'string' ? note.meta.colorToken : '')
+    const keyFacts = note.structuredMeta?.key_facts?.slice(0, 2) ?? []
+    const actionItems = note.structuredMeta?.action_items?.slice(0, 3) ?? []
+
+    return (
+      <article
+        key={note.id}
+        data-note-id={note.id}
+        draggable
+        onDragStart={(e) => {
+          setDraggedPinnedId(pinned ? note.id : null)
+          e.dataTransfer.setData('text/opendkg-node-id', note.id)
+        }}
+        onDragEnd={() => setDraggedPinnedId(null)}
+        onDragOver={(e) => {
+          if (pinned && draggedPinnedId && draggedPinnedId !== note.id) {
+            e.preventDefault()
+          }
+        }}
+        onDrop={(e) => {
+          if (!pinned) return
+          e.preventDefault()
+          const sourceId = draggedPinnedId || e.dataTransfer.getData('text/opendkg-node-id')
+          setDraggedPinnedId(null)
+          if (sourceId && sourceId !== note.id) {
+            void reorderPinned(sourceId, note.id)
+          }
+        }}
+        className="rounded-[10px] border p-4 space-y-2.5 flex flex-col justify-between"
+        style={{
+          backgroundColor: 'var(--surface-1)',
+          borderColor: pinned ? 'var(--accent)' : COLOR_SWATCH[noteColor] ?? 'var(--border)'
+        }}
+      >
+        <div className="space-y-1.5">
+          <div className="flex items-start justify-between gap-2">
+            <div className="space-y-1 min-w-0">
+              <h3 className="text-sm font-semibold">{note.title || note.key}</h3>
+              <div className="flex flex-wrap gap-1.5 text-[10px]" style={{ color: 'var(--text-disabled)' }}>
+                <span>{note.verificationStatus ?? 'local_draft'}</span>
+                {note.sourceType && note.sourceType !== 'manual' && <span>· {note.sourceType}</span>}
+              </div>
+            </div>
+            <div className="flex items-center gap-1 shrink-0">
+              {pinned && pinnedIdx !== undefined && pinnedNotes.length > 1 && (
+                <>
+                  <button
+                    type="button"
+                    disabled={busy || pinnedIdx === 0}
+                    onClick={() => void reorderPinned(note.id, pinnedNotes[pinnedIdx - 1]!.id)}
+                    aria-label={`Move ${note.title || note.key} earlier`}
+                    className="px-1.5 py-0.5 rounded border text-[11px] cursor-pointer disabled:opacity-40"
+                    style={{ borderColor: 'var(--border)', color: 'var(--text-secondary)' }}
+                  >
+                    ←
+                  </button>
+                  <button
+                    type="button"
+                    disabled={busy || pinnedIdx === pinnedNotes.length - 1}
+                    onClick={() => void reorderPinned(note.id, pinnedNotes[pinnedIdx + 1]!.id)}
+                    aria-label={`Move ${note.title || note.key} later`}
+                    className="px-1.5 py-0.5 rounded border text-[11px] cursor-pointer disabled:opacity-40"
+                    style={{ borderColor: 'var(--border)', color: 'var(--text-secondary)' }}
+                  >
+                    →
+                  </button>
+                </>
+              )}
+              <button
+                type="button"
+                onClick={() => void togglePin(note)}
+                aria-label={pinned ? 'Unpin note' : 'Pin note'}
+                className="p-1 rounded-[6px] border cursor-pointer"
+                style={{
+                  borderColor: 'var(--border)',
+                  color: pinned ? 'var(--accent)' : 'var(--text-secondary)'
+                }}
+              >
+                <PinIcon size={13} />
+              </button>
+            </div>
+          </div>
+          {note.structuredMeta?.tldr && (
+            <p className="text-[11px] italic" style={{ color: 'var(--text-disabled)' }}>
+              {note.structuredMeta.tldr}
+            </p>
+          )}
+          {note.body && (
+            <p className="text-xs whitespace-pre-wrap" style={{ color: 'var(--text-secondary)' }}>
+              {note.body}
+            </p>
+          )}
+          {keyFacts.length > 0 && (
+            <ul className="space-y-0.5 pl-4 list-disc text-[11px]" style={{ color: 'var(--text-secondary)' }}>
+              {keyFacts.map((fact, idx) => (
+                <li key={idx}>{fact}</li>
+              ))}
+            </ul>
+          )}
+          {actionItems.length > 0 && (
+            <ul className="space-y-0.5 text-[11px]" style={{ color: 'var(--text-secondary)' }}>
+              {actionItems.map((item, idx) => (
+                <li key={idx} className="font-mono">
+                  [{item.done ? 'x' : ' '}] {item.text}
+                </li>
+              ))}
+            </ul>
+          )}
+        </div>
+
+        <div className="flex items-center justify-between gap-2 pt-2 border-t text-[11px]" style={{ borderColor: 'var(--border)' }}>
+          <div className="flex flex-wrap gap-1">
+            {mergedTags.map((tag) => (
+              <span
+                key={tag}
+                className="px-1.5 py-0.5 rounded border"
+                style={{ borderColor: 'var(--border)', color: 'var(--text-secondary)' }}
+              >
+                #{tag}
+              </span>
+            ))}
+          </div>
+          <button
+            type="button"
+            onClick={() => props.onOpenDrawer(note, 'provenance')}
+            className="cursor-pointer"
+            style={{ color: 'var(--text-disabled)' }}
+          >
+            Inspect
+          </button>
+        </div>
+      </article>
+    )
+  }
+
   return (
     <section className="max-w-[1100px] mx-auto p-6 space-y-5">
       <div className="flex flex-wrap items-center justify-between gap-3">
         <div>
           <h1 className="text-xl font-semibold">Smart Notes</h1>
           <p className="text-xs" style={{ color: 'var(--text-secondary)' }}>
-            Quick thoughts, pinned cards, auto-summaries, and tagged references. Drag any card onto a page to link it.
+            Quick thoughts, pinned cards, auto-summaries, and tagged references. Drag pinned cards to reorder or drop onto a page to link.
           </p>
         </div>
 
         <div className="flex flex-wrap items-center gap-2">
+          <input
+            type="search"
+            aria-label="Search notes"
+            value={searchQuery}
+            onChange={(e) => {
+              const next = e.target.value
+              setSearchQuery(next)
+              if (next.trim() && sortMode === 'pinned') setSortMode('relevance')
+            }}
+            placeholder="Search notes…"
+            className="rounded-[6px] border px-2.5 py-1 text-xs"
+            style={{ backgroundColor: 'var(--surface-2)', borderColor: 'var(--border)', color: 'var(--text-primary)' }}
+          />
           <select
             aria-label="Sort notes"
             value={sortMode}
@@ -128,10 +328,10 @@ export function NotesGridView(props: NotesGridViewProps) {
             style={{ backgroundColor: 'var(--surface-2)', borderColor: 'var(--border)', color: 'var(--text-primary)' }}
           >
             <option value="pinned">Pinned & manual order</option>
+            <option value="relevance">Relevance</option>
             <option value="updated">Recently updated</option>
             <option value="created">Recently created</option>
             <option value="cited">Recently cited</option>
-            <option value="relevance">Relevance</option>
           </select>
           <select
             aria-label="Filter by color"
@@ -145,6 +345,31 @@ export function NotesGridView(props: NotesGridViewProps) {
             <option value="blue">Blue</option>
             <option value="emerald">Green</option>
             <option value="rose">Rose</option>
+          </select>
+          <select
+            aria-label="Filter by source"
+            value={activeSourceType}
+            onChange={(e) => setActiveSourceType(e.target.value)}
+            className="rounded-[6px] border px-2 py-1 text-xs"
+            style={{ backgroundColor: 'var(--surface-2)', borderColor: 'var(--border)', color: 'var(--text-primary)' }}
+          >
+            <option value="">All sources</option>
+            <option value="manual">Manual</option>
+            <option value="notebook">Notebook</option>
+            <option value="extracted">Extracted</option>
+            <option value="github">GitHub</option>
+          </select>
+          <select
+            aria-label="Filter by verification"
+            value={activeVerification}
+            onChange={(e) => setActiveVerification(e.target.value)}
+            className="rounded-[6px] border px-2 py-1 text-xs"
+            style={{ backgroundColor: 'var(--surface-2)', borderColor: 'var(--border)', color: 'var(--text-primary)' }}
+          >
+            <option value="">All statuses</option>
+            <option value="local_draft">Local draft</option>
+            <option value="indexed">Indexed</option>
+            <option value="dkg_verified">DKG verified</option>
           </select>
           <button
             type="button"
@@ -176,7 +401,6 @@ export function NotesGridView(props: NotesGridViewProps) {
         </div>
       </div>
 
-      {/* Quick capture bar */}
       <form
         onSubmit={(e) => void captureNote(e)}
         className="rounded-[10px] border p-4 space-y-2.5"
@@ -246,76 +470,29 @@ export function NotesGridView(props: NotesGridViewProps) {
           No notes match this filter. Capture a note above to get started.
         </p>
       ) : (
-        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-4">
-          {notes.map((note) => {
-            const pinned = note.meta.pinned === true
-            const manualTags = Array.isArray(note.meta.tags) ? (note.meta.tags as string[]) : []
-            const autoTags = note.structuredMeta?.auto_tags ?? []
-            const mergedTags = [...new Set([...manualTags, ...autoTags])]
-            const noteColor = note.colorToken ?? (typeof note.meta.colorToken === 'string' ? note.meta.colorToken : '')
-            return (
-              <article
-                key={note.id}
-                draggable
-                onDragStart={(e) => e.dataTransfer.setData('text/opendkg-node-id', note.id)}
-                className="rounded-[10px] border p-4 space-y-2.5 flex flex-col justify-between"
-                style={{
-                  backgroundColor: 'var(--surface-1)',
-                  borderColor: pinned ? 'var(--accent)' : COLOR_SWATCH[noteColor] ?? 'var(--border)'
-                }}
-              >
-                <div className="space-y-1.5">
-                  <div className="flex items-start justify-between gap-2">
-                    <h3 className="text-sm font-semibold">{note.title || note.key}</h3>
-                    <button
-                      type="button"
-                      onClick={() => void togglePin(note)}
-                      aria-label={pinned ? 'Unpin note' : 'Pin note'}
-                      className="p-1 rounded-[6px] border cursor-pointer"
-                      style={{
-                        borderColor: 'var(--border)',
-                        color: pinned ? 'var(--accent)' : 'var(--text-secondary)'
-                      }}
-                    >
-                      <PinIcon size={13} />
-                    </button>
-                  </div>
-                  {note.structuredMeta?.tldr && (
-                    <p className="text-[11px] italic" style={{ color: 'var(--text-disabled)' }}>
-                      {note.structuredMeta.tldr}
-                    </p>
-                  )}
-                  {note.body && (
-                    <p className="text-xs whitespace-pre-wrap" style={{ color: 'var(--text-secondary)' }}>
-                      {note.body}
-                    </p>
-                  )}
-                </div>
-
-                <div className="flex items-center justify-between gap-2 pt-2 border-t text-[11px]" style={{ borderColor: 'var(--border)' }}>
-                  <div className="flex flex-wrap gap-1">
-                    {mergedTags.map((tag) => (
-                      <span
-                        key={tag}
-                        className="px-1.5 py-0.5 rounded border"
-                        style={{ borderColor: 'var(--border)', color: 'var(--text-secondary)' }}
-                      >
-                        #{tag}
-                      </span>
-                    ))}
-                  </div>
-                  <button
-                    type="button"
-                    onClick={() => props.onOpenDrawer(note, 'provenance')}
-                    className="cursor-pointer"
-                    style={{ color: 'var(--text-disabled)' }}
-                  >
-                    Inspect
-                  </button>
-                </div>
-              </article>
-            )
-          })}
+        <div className="space-y-6">
+          {pinnedNotes.length > 0 && (
+            <section aria-label="Pinned notes" className="space-y-2.5">
+              <h2 className="text-xs uppercase tracking-wider font-semibold" style={{ color: 'var(--text-secondary)' }}>
+                Pinned ({pinnedNotes.length})
+              </h2>
+              <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-4">
+                {pinnedNotes.map((note, idx) => renderCard(note, idx))}
+              </div>
+            </section>
+          )}
+          {otherNotes.length > 0 && (
+            <section aria-label="Other notes" className="space-y-2.5">
+              {pinnedNotes.length > 0 && (
+                <h2 className="text-xs uppercase tracking-wider font-semibold" style={{ color: 'var(--text-secondary)' }}>
+                  Others ({otherNotes.length})
+                </h2>
+              )}
+              <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-4">
+                {otherNotes.map((note) => renderCard(note))}
+              </div>
+            </section>
+          )}
         </div>
       )}
     </section>

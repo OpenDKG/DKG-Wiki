@@ -91,6 +91,7 @@ export interface StructuredNoteMeta {
   action_items?: { text: string; done: boolean; assignee: string | null }[]
   auto_tags?: string[]
   related_note_ids?: string[]
+  semantic_terms?: Record<string, number>
 }
 
 export interface EnrichedNoteItem extends NodeEnvelope {
