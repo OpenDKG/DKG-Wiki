@@ -1,6 +1,7 @@
 import {
   boolean,
   customType,
+  doublePrecision,
   index,
   integer,
   jsonb,
@@ -592,4 +593,100 @@ export const notebookMessages = pgTable(
     createdAt: at('created_at').notNull()
   },
   (table) => [index('notebook_messages_nb').on(table.notebookId, table.createdAt)]
+)
+
+/** Collaborative Infinite Whiteboard (0011). */
+
+export const whiteboards = pgTable(
+  'whiteboards',
+  {
+    id: text('id').primaryKey(),
+    nodeId: text('node_id')
+      .notNull()
+      .unique()
+      .references(() => nodes.id, { onDelete: 'cascade' }),
+    workspaceId: text('workspace_id')
+      .notNull()
+      .references(() => workspaces.id),
+    projectId: text('project_id')
+      .notNull()
+      .references(() => projects.id),
+    moduleId: text('module_id').references(() => modules.id),
+    title: text('title').notNull(),
+    sceneId: text('scene_id').notNull().unique(),
+    snapshotRevision: integer('snapshot_revision').notNull().default(0),
+    pendingUpdatesCount: integer('pending_updates_count').notNull().default(0),
+    createdBy: text('created_by')
+      .notNull()
+      .references(() => principals.id),
+    createdAt: at('created_at').notNull(),
+    updatedAt: at('updated_at').notNull()
+  },
+  (table) => [index('whiteboards_ws').on(table.workspaceId, table.moduleId, table.updatedAt)]
+)
+
+export const whiteboardSnapshots = pgTable(
+  'whiteboard_snapshots',
+  {
+    id: text('id').primaryKey(),
+    whiteboardId: text('whiteboard_id')
+      .notNull()
+      .references(() => whiteboards.id, { onDelete: 'cascade' }),
+    revision: integer('revision').notNull(),
+    stateBase64: text('state_base64').notNull(),
+    elementCount: integer('element_count').notNull().default(0),
+    restoredFromRevision: integer('restored_from_revision'),
+    reason: text('reason').notNull().default('manual'),
+    authorPrincipalId: text('author_principal_id')
+      .notNull()
+      .references(() => principals.id),
+    createdAt: at('created_at').notNull()
+  },
+  (table) => [uniqueIndex('whiteboard_snapshots_rev').on(table.whiteboardId, table.revision)]
+)
+
+export const whiteboardUpdates = pgTable(
+  'whiteboard_updates',
+  {
+    id: text('id').primaryKey(),
+    whiteboardId: text('whiteboard_id')
+      .notNull()
+      .references(() => whiteboards.id, { onDelete: 'cascade' }),
+    seq: integer('seq').notNull(),
+    updateBase64: text('update_base64').notNull(),
+    authorPrincipalId: text('author_principal_id')
+      .notNull()
+      .references(() => principals.id),
+    createdAt: at('created_at').notNull()
+  },
+  (table) => [uniqueIndex('whiteboard_updates_seq').on(table.whiteboardId, table.seq)]
+)
+
+export const whiteboardCards = pgTable(
+  'whiteboard_cards',
+  {
+    id: text('id').primaryKey(),
+    whiteboardId: text('whiteboard_id')
+      .notNull()
+      .references(() => whiteboards.id, { onDelete: 'cascade' }),
+    cardNodeId: text('card_node_id')
+      .notNull()
+      .references(() => nodes.id),
+    elementId: text('element_id').notNull(),
+    refNodeId: text('ref_node_id').references(() => nodes.id),
+    label: text('label').notNull(),
+    x: doublePrecision('x').notNull().default(0),
+    y: doublePrecision('y').notNull().default(0),
+    w: doublePrecision('w').notNull().default(240),
+    h: doublePrecision('h').notNull().default(120),
+    createdBy: text('created_by')
+      .notNull()
+      .references(() => principals.id),
+    createdAt: at('created_at').notNull(),
+    updatedAt: at('updated_at').notNull()
+  },
+  (table) => [
+    uniqueIndex('whiteboard_cards_elem').on(table.whiteboardId, table.elementId),
+    index('whiteboard_cards_ref').on(table.refNodeId)
+  ]
 )

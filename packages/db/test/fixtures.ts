@@ -24,6 +24,10 @@ export interface Fixture {
 }
 
 const TABLES = [
+  'whiteboard_cards',
+  'whiteboard_updates',
+  'whiteboard_snapshots',
+  'whiteboards',
   'notebook_messages',
   'notebook_notes',
   'source_chunks',

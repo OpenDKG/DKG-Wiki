@@ -11,12 +11,14 @@ import type {
   PrincipalRow,
   ProposalStore,
   TaskStore,
-  TeamStore
+  TeamStore,
+  WhiteboardStore
 } from '@opendkg/db'
 import type { MemoryService } from '@opendkg/dkg-memory'
 import type { GithubAction, ProjectedObject } from '@opendkg/github'
 import type { Action } from '@opendkg/identity'
 import type { PresenceTracker } from './presence.js'
+import type { WhiteboardHub } from './whiteboard-hub.js'
 
 export interface GithubActionExecutionInput {
   workspaceId: string
@@ -40,6 +42,8 @@ export interface ApiOptions {
   readonly memory?: MemoryService
   readonly memoryStore?: MemoryStore
   readonly notebooks?: NotebookStore
+  readonly whiteboards?: WhiteboardStore
+  readonly whiteboardHub?: WhiteboardHub
   readonly presence?: PresenceTracker
   /** Optional provider for syncing a linked GitHub repository's issues & PRs. */
   readonly githubSyncProvider?: (repo: GithubRepositoryRow) => Promise<ProjectedObject[]>

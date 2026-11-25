@@ -24,6 +24,7 @@
     "@opendkg/github": "workspace:*",
     "@opendkg/identity": "workspace:*",
     "@opendkg/shared": "workspace:*",
-    "ws": "^8.23.0"
+    "ws": "^8.23.0",
+    "yjs": "^13.6.33"
   }
 }

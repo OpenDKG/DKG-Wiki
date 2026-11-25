@@ -149,3 +149,14 @@ export function CloseIcon(props: IconProps) {
     </Icon>
   )
 }
+
+export function WhiteboardIcon(props: IconProps) {
+  return (
+    <Icon {...props}>
+      <rect x="2" y="2.5" width="12" height="9.5" rx="1.5" />
+      <path d="M5 14h6M8 12v2" />
+      <rect x="4" y="5" width="3.5" height="3" rx="0.5" />
+      <circle cx="10.8" cy="8.2" r="1.5" />
+    </Icon>
+  )
+}

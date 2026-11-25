@@ -1,7 +1,9 @@
+import { randomUUID } from 'node:crypto'
 import type { IncomingMessage, Server } from 'node:http'
 import { WebSocketServer } from 'ws'
-import type { AuditEvent, IdentityStore, NodeStore } from '@opendkg/db'
+import type { AuditEvent, IdentityStore, NodeStore, WhiteboardStore } from '@opendkg/db'
 import { authorize, hashToken, principalForToken } from '@opendkg/identity'
+import { getOrCreateWhiteboardHub, type WhiteboardAwarenessPayload, type WhiteboardHub } from './whiteboard-hub.js'
 
 export interface EventBus {
   publish(event: AuditEvent): void
@@ -45,23 +47,23 @@ function extractToken(request: IncomingMessage): string | null {
 }
 
 /**
- * One endpoint, `/api/v1/ws?workspaceId=&since=`.
+ * One endpoint, `/api/v1/ws?workspaceId=&since=` (with optional `&nodeId=` or
+ * `&topic=whiteboard:<id>` / `&topic=node:<id>`).
  *
  * Callers must authenticate with a bearer token (Authorization header or
  * `['opendkg-v1', 'bearer.<token>']` WebSocket subprotocol) and hold `read`
- * permission on the target workspace.
- *
- * A client that reconnects with the last `seq` it saw receives the missed
- * events from the durable log before live ones resume. If missed events exceed
- * the replay window or are absent from the log, an explicit `gap` frame is sent.
+ * permission on the target workspace/module/whiteboard.
  */
 export function attachWebSocket(input: {
   server: Server
   store: NodeStore
   identity: IdentityStore
   bus: EventBus
+  whiteboards?: WhiteboardStore
+  hub?: WhiteboardHub
   path?: string
 }): { close: () => Promise<void> } {
+  const hub = input.hub ?? getOrCreateWhiteboardHub(input.server)
   const wss = new WebSocketServer({
     server: input.server,
     path: input.path ?? '/api/v1/ws',
@@ -95,12 +97,22 @@ export function attachWebSocket(input: {
         return
       }
 
-      const rawNodeId = url.searchParams.get('nodeId')
+      const topic = url.searchParams.get('topic')
+      const rawNodeId =
+        url.searchParams.get('nodeId') ??
+        (topic && topic.startsWith('node:') ? topic.slice('node:'.length) : null)
       if (rawNodeId === '') {
         socket.close(1008, 'nodeId must not be empty')
         return
       }
       const nodeId = rawNodeId
+
+      const whiteboardId =
+        topic && topic.startsWith('whiteboard:') ? topic.slice('whiteboard:'.length) : null
+      if (whiteboardId === '') {
+        socket.close(1008, 'whiteboardId must not be empty')
+        return
+      }
 
       const sinceRaw = url.searchParams.get('since')
       const since = sinceRaw === null ? 0 : Number(sinceRaw)
@@ -109,7 +121,28 @@ export function attachWebSocket(input: {
         return
       }
 
-      if (nodeId) {
+      let whiteboardModuleId: string | null = null
+      if (whiteboardId) {
+        if (!input.whiteboards) {
+          socket.close(1008, 'whiteboards_unavailable')
+          return
+        }
+        const wb = await input.whiteboards.getWhiteboard(whiteboardId)
+        if (!wb || wb.workspaceId !== workspaceId) {
+          const wsAllowed = await authorize(input.identity, principal.id, 'read', { workspaceId })
+          socket.close(1008, wsAllowed && !wb ? 'whiteboard_not_found' : 'forbidden')
+          return
+        }
+        const wbAllowed = await authorize(input.identity, principal.id, 'read', {
+          workspaceId,
+          moduleId: wb.moduleId
+        })
+        if (!wbAllowed) {
+          socket.close(1008, 'forbidden')
+          return
+        }
+        whiteboardModuleId = wb.moduleId
+      } else if (nodeId) {
         const node = await input.store.get(nodeId)
         if (!node || node.workspaceId !== workspaceId) {
           const wsAllowed = await authorize(input.identity, principal.id, 'read', { workspaceId })
@@ -132,14 +165,20 @@ export function attachWebSocket(input: {
         }
       }
 
+      const subscribedNodeIds = new Set<string>(nodeId ? [nodeId] : [])
+      const hasTopicNodeFilter = Boolean(nodeId)
+
       const matchesFilter = (event: AuditEvent): boolean => {
         if (event.workspaceId !== workspaceId) return false
-        if (!nodeId) return true
-        return event.nodeId === nodeId || event.payload?.threadNodeId === nodeId
+        if (subscribedNodeIds.size === 0) return !whiteboardId && !hasTopicNodeFilter
+        return (
+          (event.nodeId !== null && subscribedNodeIds.has(event.nodeId)) ||
+          (typeof event.payload?.threadNodeId === 'string' && subscribedNodeIds.has(event.payload.threadNodeId))
+        )
       }
 
       let closed = false
-      let replaying = true
+      let replaying = !whiteboardId
       let lastSeq = since
       const buffered: AuditEvent[] = []
       const send = (payload: unknown) => {
@@ -159,12 +198,134 @@ export function attachWebSocket(input: {
         send({ type: 'event', seq: event.seq, event })
       })
 
+      const clientId = randomUUID()
+      let leaveWhiteboard: (() => void) | null = null
+
       const cleanup = () => {
         closed = true
         unsubscribe()
+        leaveWhiteboard?.()
+        leaveWhiteboard = null
       }
       socket.on('close', cleanup)
       socket.on('error', cleanup)
+
+      socket.on('message', (raw) => {
+        void (async () => {
+          let msg: Record<string, unknown>
+          try {
+            msg = JSON.parse(String(raw)) as Record<string, unknown>
+          } catch {
+            return
+          }
+
+          if (msg.type === 'subscribe' && Array.isArray(msg.topics)) {
+            const added: string[] = []
+            for (const entry of msg.topics) {
+              if (typeof entry !== 'string' || !entry.startsWith('node:')) continue
+              const targetNodeId = entry.slice('node:'.length)
+              if (!targetNodeId) continue
+              const target = await input.store.get(targetNodeId)
+              if (!target || target.workspaceId !== workspaceId) continue
+              const canRead = await authorize(input.identity, principal.id, 'read', {
+                workspaceId,
+                moduleId: target.moduleId
+              })
+              if (canRead) {
+                subscribedNodeIds.add(targetNodeId)
+                added.push(entry)
+              }
+            }
+            send({ type: 'subscribed', topics: added })
+            return
+          }
+
+          if (msg.type === 'unsubscribe' && Array.isArray(msg.topics)) {
+            for (const entry of msg.topics) {
+              if (typeof entry === 'string' && entry.startsWith('node:')) {
+                subscribedNodeIds.delete(entry.slice('node:'.length))
+              }
+            }
+            return
+          }
+
+          if (!whiteboardId || !input.whiteboards) return
+
+          if (msg.type === 'yjs.update' && typeof msg.updateBase64 === 'string') {
+            const canWrite = await authorize(input.identity, principal.id, 'write', {
+              workspaceId,
+              moduleId: whiteboardModuleId
+            })
+            if (!canWrite) {
+              send({ type: 'error', code: 'forbidden', message: 'Requires write permission' })
+              return
+            }
+            try {
+              const result = await input.whiteboards.appendUpdate({
+                whiteboardId,
+                updateBase64: msg.updateBase64,
+                authorPrincipalId: principal.id
+              })
+              hub.broadcastUpdate(
+                whiteboardId,
+                {
+                  updateBase64: msg.updateBase64,
+                  authorPrincipalId: principal.id,
+                  seq: result.update.seq
+                },
+                clientId
+              )
+              if (result.snapshotCreated) {
+                hub.broadcastSnapshot(whiteboardId, result.snapshotCreated.revision)
+              }
+              send({
+                type: 'yjs.ack',
+                whiteboardId,
+                seq: result.update.seq,
+                snapshotRevision: result.whiteboard.snapshotRevision
+              })
+            } catch (error) {
+              send({
+                type: 'error',
+                code: 'invalid_yjs_update',
+                message: error instanceof Error ? error.message : 'Invalid Yjs update'
+              })
+            }
+            return
+          }
+
+          if (msg.type === 'yjs.awareness' && typeof msg.state === 'object' && msg.state !== null) {
+            hub.updateAwareness(whiteboardId, clientId, msg.state as WhiteboardAwarenessPayload)
+          }
+        })()
+      })
+
+      if (whiteboardId && input.whiteboards) {
+        const state = await input.whiteboards.getState(whiteboardId)
+        if (closed || !state) return
+        const canWrite = await authorize(input.identity, principal.id, 'write', {
+          workspaceId,
+          moduleId: whiteboardModuleId
+        })
+        leaveWhiteboard = hub.join(whiteboardId, {
+          clientId,
+          principalId: principal.id,
+          displayName: principal.displayName,
+          send,
+          awareness: null
+        })
+        send({
+          type: 'yjs.sync',
+          whiteboardId,
+          clientId,
+          stateBase64: state.stateBase64,
+          snapshotRevision: state.whiteboard.snapshotRevision,
+          canWrite,
+          awareness: hub.listAwareness(whiteboardId, clientId)
+        })
+        send({ type: 'ready', seq: lastSeq })
+        return
+      }
 
       let cursor = since
       let firstSeq: number | null = null

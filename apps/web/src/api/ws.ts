@@ -94,3 +94,161 @@ export function connectWorkspaceStream(input: {
     socket?.close()
   }
 }
+
+export interface WhiteboardAwarenessFrame {
+  clientId: string
+  principalId: string
+  displayName: string
+  state: {
+    name?: string
+    color?: string
+    cursor?: { x: number; y: number } | null
+    selection?: string[]
+  }
+}
+
+export interface WhiteboardStreamHandle {
+  sendUpdate(updateBase64: string): boolean
+  sendAwareness(state: {
+    name?: string
+    color?: string
+    cursor?: { x: number; y: number } | null
+    selection?: string[]
+  }): void
+  subscribeNodes(nodeIds: string[]): void
+  close(): void
+}
+
+export function connectWhiteboardStream(input: {
+  workspaceId: string
+  whiteboardId: string
+  token: string
+  onSync: (payload: {
+    stateBase64: string
+    snapshotRevision: number
+    canWrite: boolean
+    clientId: string
+    awareness: WhiteboardAwarenessFrame[]
+  }) => void
+  onUpdate: (payload: { updateBase64: string; authorPrincipalId: string; seq: number }) => void
+  onAwareness: (frame: WhiteboardAwarenessFrame) => void
+  onAwarenessRemove: (clientId: string) => void
+  onSnapshot?: (revision: number) => void
+  onNodeEvent?: (frame: StreamEventFrame) => void
+  onStatus?: (status: StreamStatus) => void
+}): WhiteboardStreamHandle {
+  let closed = false
+  let socket: WebSocket | null = null
+  let timer: number | undefined
+  let subscribedNodes = new Set<string>()
+
+  const sendRaw = (payload: unknown): boolean => {
+    if (!socket || socket.readyState !== WebSocket.OPEN) return false
+    socket.send(JSON.stringify(payload))
+    return true
+  }
+
+  const syncSubscriptions = () => {
+    if (subscribedNodes.size > 0) {
+      sendRaw({
+        type: 'subscribe',
+        topics: Array.from(subscribedNodes).map((id) => `node:${id}`)
+      })
+    }
+  }
+
+  const connect = () => {
+    if (closed || typeof WebSocket === 'undefined') return
+    input.onStatus?.('connecting')
+    const proto = window.location.protocol === 'https:' ? 'wss:' : 'ws:'
+    const url = `${proto}//${window.location.host}/api/v1/ws?workspaceId=${encodeURIComponent(
+      input.workspaceId
+    )}&topic=${encodeURIComponent(`whiteboard:${input.whiteboardId}`)}`
+
+    try {
+      socket = new WebSocket(url, ['opendkg-v1', `bearer.${input.token}`])
+    } catch {
+      input.onStatus?.('disconnected')
+      return
+    }
+
+    socket.addEventListener('open', () => {
+      if (closed) return
+      input.onStatus?.('connected')
+      syncSubscriptions()
+    })
+
+    socket.addEventListener('message', (msg) => {
+      try {
+        const frame = JSON.parse(String(msg.data)) as Record<string, unknown>
+        if (frame.type === 'yjs.sync') {
+          input.onSync({
+            stateBase64: String(frame.stateBase64 ?? ''),
+            snapshotRevision: Number(frame.snapshotRevision ?? 0),
+            canWrite: Boolean(frame.canWrite),
+            clientId: String(frame.clientId ?? ''),
+            awareness: Array.isArray(frame.awareness) ? (frame.awareness as WhiteboardAwarenessFrame[]) : []
+          })
+        } else if (frame.type === 'yjs.update' && typeof frame.updateBase64 === 'string') {
+          input.onUpdate({
+            updateBase64: frame.updateBase64,
+            authorPrincipalId: String(frame.authorPrincipalId ?? ''),
+            seq: Number(frame.seq ?? 0)
+          })
+        } else if (frame.type === 'yjs.awareness') {
+          input.onAwareness(frame as unknown as WhiteboardAwarenessFrame)
+        } else if (frame.type === 'yjs.awareness.remove' && typeof frame.clientId === 'string') {
+          input.onAwarenessRemove(frame.clientId)
+        } else if (frame.type === 'yjs.snapshot' && typeof frame.revision === 'number') {
+          input.onSnapshot?.(frame.revision)
+        } else if (frame.type === 'event') {
+          input.onNodeEvent?.(frame as unknown as StreamEventFrame)
+        }
+      } catch {
+        // ignore malformed frame
+      }
+    })
+
+    socket.addEventListener('close', (evt) => {
+      if (closed) return
+      if (evt.code === 1008) {
+        input.onStatus?.('unauthorized')
+        return
+      }
+      input.onStatus?.('disconnected')
+      timer = window.setTimeout(connect, 2_500)
+    })
+
+    socket.addEventListener('error', () => {
+      if (!closed) input.onStatus?.('disconnected')
+    })
+  }
+
+  connect()
+
+  return {
+    sendUpdate(updateBase64) {
+      return sendRaw({ type: 'yjs.update', updateBase64 })
+    },
+    sendAwareness(state) {
+      sendRaw({ type: 'yjs.awareness', state })
+    },
+    subscribeNodes(nodeIds) {
+      const next = new Set(nodeIds.filter(Boolean))
+      const toAdd = Array.from(next).filter((id) => !subscribedNodes.has(id))
+      const toRemove = Array.from(subscribedNodes).filter((id) => !next.has(id))
+      subscribedNodes = next
+      if (toAdd.length > 0) {
+        sendRaw({ type: 'subscribe', topics: toAdd.map((id) => `node:${id}`) })
+      }
+      if (toRemove.length > 0) {
+        sendRaw({ type: 'unsubscribe', topics: toRemove.map((id) => `node:${id}`) })
+      }
+    },
+    close() {
+      closed = true
+      if (timer !== undefined) window.clearTimeout(timer)
+      socket?.close()
+    }
+  }
+}

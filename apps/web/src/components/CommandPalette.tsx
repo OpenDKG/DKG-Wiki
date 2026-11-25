@@ -99,6 +99,12 @@ export function CommandPalette(props: CommandPaletteProps) {
         onSelect: () => props.onNavigate({ view: 'notebook' })
       },
       {
+        id: 'cmd-whiteboard',
+        group: 'Commands',
+        title: 'Open Whiteboard',
+        onSelect: () => props.onNavigate({ view: 'whiteboard' })
+      },
+      {
         id: 'cmd-board',
         group: 'Commands',
         title: 'Open Task board',

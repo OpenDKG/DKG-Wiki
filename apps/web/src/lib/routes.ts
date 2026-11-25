@@ -3,6 +3,7 @@ export type AppRoute =
   | { view: 'module'; workspaceId: string; moduleId: string }
   | { view: 'page'; nodeKey?: string }
   | { view: 'notebook'; notebookId?: string }
+  | { view: 'whiteboard'; whiteboardId?: string }
   | { view: 'notes' }
   | { view: 'board' }
   | { view: 'inbox' }
@@ -30,6 +31,12 @@ export function parseRoute(pathname: string): AppRoute {
   if (parts[0] === 'n' || parts[0] === 'notebook') {
     return { view: 'notebook' }
   }
+  if ((parts[0] === 'wb' || parts[0] === 'whiteboard') && parts[1]) {
+    return { view: 'whiteboard', whiteboardId: parts[1] }
+  }
+  if (parts[0] === 'wb' || parts[0] === 'whiteboard') {
+    return { view: 'whiteboard' }
+  }
   if (parts[0] === 'notes') return { view: 'notes' }
   if (parts[0] === 'board') return { view: 'board' }
   if (parts[0] === 'inbox') return { view: 'inbox' }
@@ -51,6 +58,8 @@ export function routeToPath(route: AppRoute): string {
         : '/p'
     case 'notebook':
       return route.notebookId ? `/n/${encodeURIComponent(route.notebookId)}` : '/n'
+    case 'whiteboard':
+      return route.whiteboardId ? `/wb/${encodeURIComponent(route.whiteboardId)}` : '/wb'
     case 'notes':
       return '/notes'
     case 'board':
