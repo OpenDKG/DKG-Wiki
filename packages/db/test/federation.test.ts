@@ -288,6 +288,42 @@ function federationSuite(name: string, make: () => Promise<Fixture>): void {
         )
       ).rejects.toBeInstanceOf(FederationScopeError)
 
+      // Cross-workspace projectId / moduleId injection via insert_new and remote_wins must reject
+      await expect(
+        fed.applyReplicatedNode({
+          action: 'insert_new',
+          node: { ...victimNode, id: 'cross-proj-node', workspaceId: wsB, projectId: scopeA.projectId, moduleId: null, key: 'b/cross-proj' },
+          revisions: []
+        })
+      ).rejects.toBeInstanceOf(FederationScopeError)
+
+      await expect(
+        fed.applyReplicatedNode({
+          action: 'insert_new',
+          node: { ...victimNode, id: 'cross-mod-node', workspaceId: wsB, projectId: prjB, moduleId: scopeA.moduleId, key: 'b/cross-mod' },
+          revisions: []
+        })
+      ).rejects.toBeInstanceOf(FederationScopeError)
+
+      await expect(
+        fed.applyReplicatedNode({
+          action: 'remote_wins',
+          node: { ...wsBNode, moduleId: scopeA.moduleId, title: 'Hijacked Module' },
+          winningRevision: {
+            id: 'rev-cross-mod-update',
+            nodeId: wsBNode.id,
+            version: 2,
+            snapshot: { title: 'Hijacked Module' },
+            diff: null,
+            authorPrincipalId: scopeA.principalId,
+            causeNodeId: null,
+            createdAt: now
+          },
+          newVersion: 2,
+          updatedMeta: {}
+        })
+      ).rejects.toBeInstanceOf(FederationScopeError)
+
       // Cross-workspace manifest rejected
       await expect(
         fed.applyArchiveManifest({

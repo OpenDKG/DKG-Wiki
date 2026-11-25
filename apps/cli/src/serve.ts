@@ -53,6 +53,7 @@ export interface ServeOptions {
   federationIdentity?: FederationNodeIdentity
   federationKeySecret?: string
   federationRelayToken?: string
+  federationRelayAllowedHosts?: string[]
   allowInsecureFederationDev?: boolean
 }
 
@@ -198,6 +199,12 @@ export async function serve(options: ServeOptions = {}): Promise<ServeHandle> {
     federation,
     federationEngine,
     federationRelayToken: options.federationRelayToken ?? process.env.FEDERATION_RELAY_TOKEN,
+    federationRelayAllowedHosts:
+      options.federationRelayAllowedHosts ??
+      (process.env.FEDERATION_RELAY_ALLOWED_HOSTS ?? '')
+        .split(',')
+        .map((s) => s.trim())
+        .filter(Boolean),
     allowInsecureFederationDev:
       options.allowInsecureFederationDev ?? process.env.FEDERATION_ALLOW_INSECURE_DEV === 'true',
     notebooks,

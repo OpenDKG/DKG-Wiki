@@ -793,6 +793,14 @@ export class FederationSyncEngine {
       }
     }
 
+    await this.federation.validateBundleScope({
+      workspaceId: bundle.workspaceId,
+      projects: bundle.projects,
+      modules: bundle.modules,
+      nodes: bundle.nodes,
+      archiveManifests: bundle.archiveManifests
+    })
+
     await this.nextLamportClock(bundle.workspaceId, bundle.lamportClock)
     await this.federation.ensureDependencies({
       workspaceId: bundle.workspaceId,
@@ -1339,7 +1347,15 @@ export function isPrivateOrReservedIp(ip: string): boolean {
   if ((g0 & 0xffc0) === 0xfe80) return true // fe80::/10 Link-local
   if ((g0 & 0xffc0) === 0xfec0) return true // fec0::/10 Deprecated site-local
   if ((g0 & 0xff00) === 0xff00) return true // ff00::/8 Multicast
+  if (g0 === 0x2002) return true // 2002::/16 6to4 IPv4-embedded tunnel
+  if (g0 === 0x0100 && groups[1] === 0 && groups[2] === 0 && groups[3] === 0) return true // 100::/64 Discard-Only
+  if (g0 === 0x0064 && groups[1] === 0xff9b && groups[2] === 0x0001) return true // 64:ff9b:1::/48 Local-use NAT64
   return false
+}
+
+function isLoopbackHost(hostname: string): boolean {
+  const host = normalizeIpLiteral(hostname.replace(/\.$/, ''))
+  return host === 'localhost' || host.endsWith('.localhost') || host === '127.0.0.1' || host === '::1'
 }
 
 /** Validate a federation peer `relayUrl` against HTTPS-only and SSRF hostname/IP policies. */
@@ -1358,6 +1374,9 @@ export function validateRelayUrl(rawUrl: string, options: ValidateRelayUrlOption
   if (options.allowInsecureDev) {
     if (parsed.protocol !== 'https:' && parsed.protocol !== 'http:') {
       throw new Error('invalid_relay_url: unsupported protocol')
+    }
+    if (parsed.search || parsed.hash || (parsed.pathname !== '/' && parsed.pathname !== '')) {
+      throw new Error('invalid_relay_url: query, hash, and non-root paths are disallowed')
     }
     return parsed
   }
@@ -1381,6 +1400,10 @@ export function validateRelayUrl(rawUrl: string, options: ValidateRelayUrlOption
 
   if (isIP(host) !== 0 && isPrivateOrReservedIp(host)) {
     throw new Error(`ssrf_blocked_relay_target: private or reserved IP ${parsed.hostname}`)
+  }
+
+  if (parsed.search || parsed.hash || (parsed.pathname !== '/' && parsed.pathname !== '')) {
+    throw new Error('invalid_relay_url: query, hash, and non-root paths are disallowed')
   }
 
   return parsed
@@ -1427,29 +1450,43 @@ export async function assertSafeRelayTarget(
 export function createHttpRelayTransport(
   options: {
     relayToken?: string
+    /** Allowlisted origins, host:ports, or hostnames authorized to receive `relayToken`. */
+    allowedTokenHosts?: string[]
     /** @deprecated Prefer relayToken; caller session bearer tokens must never be forwarded. */
     bearerToken?: string
     fetchImpl?: typeof fetch
     allowInsecureDev?: boolean
     lookup?: RelayDnsLookup
+    timeoutMs?: number
   } = {}
 ): RelayTransport {
   const fetchFn = options.fetchImpl ?? fetch
   const token = options.relayToken ?? options.bearerToken
+  const allowedHosts = (options.allowedTokenHosts ?? []).map((entry) => entry.trim().toLowerCase()).filter(Boolean)
+  const timeoutMs = options.timeoutMs ?? 15_000
   return async (peer, envelope) => {
     if (!peer.relayUrl) throw new Error(`peer ${peer.peerId} has no relayUrl`)
     const safeUrl = await assertSafeRelayTarget(peer.relayUrl, {
       allowInsecureDev: options.allowInsecureDev,
       lookup: options.lookup
     })
-    const url = `${safeUrl.toString().replace(/\/+$/, '')}/api/v1/federation/relay`
+    const url = new URL('/api/v1/federation/relay', safeUrl.origin).toString()
     const headers: Record<string, string> = { 'content-type': 'application/json' }
-    if (token) headers.authorization = `Bearer ${token}`
+    const shouldAttachToken = Boolean(
+      token &&
+        (allowedHosts.length > 0
+          ? allowedHosts.includes(safeUrl.origin.toLowerCase()) ||
+            allowedHosts.includes(safeUrl.host.toLowerCase()) ||
+            allowedHosts.includes(safeUrl.hostname.toLowerCase())
+          : options.allowInsecureDev === true && isLoopbackHost(safeUrl.hostname))
+    )
+    if (shouldAttachToken) headers.authorization = `Bearer ${token}`
 
     const res = await fetchFn(url, {
       method: 'POST',
       headers,
       redirect: 'error',
+      signal: AbortSignal.timeout(timeoutMs),
       body: JSON.stringify({ envelope })
     })
     if (!res.ok) {

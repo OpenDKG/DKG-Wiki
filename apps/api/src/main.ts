@@ -96,6 +96,10 @@ const server = createApiServer({
   federation,
   federationEngine,
   federationRelayToken: process.env.FEDERATION_RELAY_TOKEN,
+  federationRelayAllowedHosts: (process.env.FEDERATION_RELAY_ALLOWED_HOSTS ?? '')
+    .split(',')
+    .map((s) => s.trim())
+    .filter(Boolean),
   allowInsecureFederationDev: process.env.FEDERATION_ALLOW_INSECURE_DEV === 'true',
   notebooks,
   whiteboards,

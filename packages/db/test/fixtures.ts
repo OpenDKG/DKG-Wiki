@@ -151,6 +151,7 @@ async function seed(handle: DbHandle): Promise<Scope> {
 
 async function makeFixture(handle: DbHandle): Promise<Fixture> {
   await migrate(handle)
+  await wipe(handle)
   let scope = await seed(handle)
   const store = createNodeStore(handle)
 

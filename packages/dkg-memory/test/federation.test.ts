@@ -12,6 +12,7 @@ import {
   FederationSyncEngine,
   MemoryService,
   assertSafeRelayTarget,
+  computeBundleDigest,
   createFederationNodeIdentity,
   createHttpRelayTransport,
   isPrivateOrReservedIp,
@@ -19,6 +20,8 @@ import {
   nodeContentDigest,
   openRelayEnvelope,
   sealRelayEnvelope,
+  signDeltaBundle,
+  signFederationAck,
   verifyDeltaBundleSignature,
   verifyFederationAck,
   validateRelayUrl,
@@ -507,6 +510,9 @@ describe('multi-node hybrid federation, E2EE relay, conflicts & archive recovery
     expect(isPrivateOrReservedIp('::ffff:127.0.0.1')).toBe(true)
     expect(isPrivateOrReservedIp('fc00::1')).toBe(true)
     expect(isPrivateOrReservedIp('fe80::1')).toBe(true)
+    expect(isPrivateOrReservedIp('2002::1')).toBe(true)
+    expect(isPrivateOrReservedIp('100::1')).toBe(true)
+    expect(isPrivateOrReservedIp('64:ff9b:1::1')).toBe(true)
     expect(isPrivateOrReservedIp('8.8.8.8')).toBe(false)
 
     expect(() => validateRelayUrl('http://relay.example.com')).toThrow(/insecure_relay_url/)
@@ -514,7 +520,231 @@ describe('multi-node hybrid federation, E2EE relay, conflicts & archive recovery
     expect(() => validateRelayUrl('https://localhost:8443')).toThrow(/ssrf_blocked_relay_target/)
     expect(() => validateRelayUrl('https://169.254.169.254/latest')).toThrow(/ssrf_blocked_relay_target/)
     expect(() => validateRelayUrl('https://[::ffff:127.0.0.1]:3929')).toThrow(/ssrf_blocked_relay_target/)
+    expect(() => validateRelayUrl('https://relay.example.com/custom-path')).toThrow(/invalid_relay_url/)
+    expect(() => validateRelayUrl('https://relay.example.com?token=leak')).toThrow(/invalid_relay_url/)
+    expect(() => validateRelayUrl('https://relay.example.com#frag')).toThrow(/invalid_relay_url/)
     expect(validateRelayUrl('https://relay.example.com:8443').toString()).toContain('https://relay.example.com:8443')
+
+    // Signed cross-workspace projectId/moduleId injection & manifest collision reject BEFORE DB mutations
+    const scopeB = { ...scope, workspaceId: 'ws-sec-b', projectId: 'prj-sec-b', moduleId: 'mod-sec-b' }
+    const nodeWsB = await createClusterPeer('sec-node-c', scopeB)
+    await nodeWsB.federation.savePeer({
+      workspaceId: scopeB.workspaceId,
+      peerId: nodeA.identity.nodeId,
+      displayName: 'Node A',
+      publicKey: nodeA.identity.signingPublicKeyPem,
+      encryptionPublicKey: nodeA.identity.encryptionPublicKeyPem,
+      relayUrl: `memory://${nodeA.identity.nodeId}`,
+      mode: 'hybrid'
+    })
+
+    // Seed workspace A's project/module on the same DB so cross-workspace projectId/moduleId refs fail by workspace ownership, not missing FK
+    const nowIso = new Date().toISOString()
+    nodeWsB.handle.raw
+      .prepare('INSERT INTO workspaces (id, slug, name, created_at) VALUES (?,?,?,?)')
+      .run(scopeA.workspaceId, 'ws-sec-a', 'Sec A', nowIso)
+    nodeWsB.handle.raw
+      .prepare('INSERT INTO projects (id, workspace_id, slug, name, created_at) VALUES (?,?,?,?,?)')
+      .run(scopeA.projectId, scopeA.workspaceId, 'prj-sec-a', 'Proj Sec A', nowIso)
+    nodeWsB.handle.raw
+      .prepare('INSERT INTO modules (id, project_id, slug, name, description, created_at) VALUES (?,?,?,?,?,?)')
+      .run(scopeA.moduleId, scopeA.projectId, 'mod-sec-a', 'Mod Sec A', '', nowIso)
+
+    const victimRevA = (await nodeA.nodeStore.revisions(pageA.id))[0]!
+    await nodeWsB.memoryStore.saveManifest({
+      revisionId: victimRevA.id,
+      nodeId: pageA.id,
+      workspaceId: scopeA.workspaceId,
+      contentHash: 'sha256:x',
+      state: 'CONFIRMED',
+      dkgRef: 'ual://orig',
+      createdAt: nowIso,
+      confirmedAt: nowIso
+    })
+
+    const crossProjPayload = {
+      bundleVersion: 1 as const,
+      bundleId: 'bnd-cross-proj',
+      workspaceId: scopeB.workspaceId,
+      sourcePeerId: nodeA.identity.nodeId,
+      lamportClock: 9,
+      sinceCursor: 0,
+      toCursor: 9,
+      createdAt: new Date().toISOString(),
+      archiveResync: false,
+      principals: [],
+      projects: [],
+      modules: [],
+      nodes: [
+        {
+          node: {
+            ...pageA,
+            id: 'injected-cross-proj-node',
+            workspaceId: scopeB.workspaceId,
+            projectId: scopeA.projectId,
+            moduleId: scopeA.moduleId,
+            key: 'injected/cross'
+          },
+          revisions: [],
+          lamportClock: 9,
+          contentDigest: 'sha256:0'
+        }
+      ],
+      links: [],
+      archiveManifests: [],
+      bundleDigest: ''
+    }
+    const { bundleDigest: _cd, ...crossProjNoDigest } = crossProjPayload
+    const crossProjBase = { ...crossProjNoDigest, bundleDigest: computeBundleDigest(crossProjNoDigest) }
+    const crossProjSigned = {
+      ...crossProjBase,
+      bundleSignature: signDeltaBundle(crossProjBase, nodeA.identity.signingPrivateKeyPem)
+    }
+    await expect(nodeWsB.engine.applyDeltaBundle({ bundle: crossProjSigned })).rejects.toThrow(
+      /cross_workspace_node_collision/
+    )
+    expect(await nodeWsB.nodeStore.get('injected-cross-proj-node')).toBeNull()
+
+    // Colliding archive_manifests.revision_id pre-check prevents partial apply of valid nodes in the same bundle
+    const validForBPayload = {
+      bundleVersion: 1 as const,
+      bundleId: 'bnd-partial-manifest',
+      workspaceId: scopeB.workspaceId,
+      sourcePeerId: nodeA.identity.nodeId,
+      lamportClock: 10,
+      sinceCursor: 0,
+      toCursor: 10,
+      createdAt: new Date().toISOString(),
+      archiveResync: false,
+      principals: [],
+      projects: [],
+      modules: [],
+      nodes: [
+        {
+          node: {
+            ...pageA,
+            id: 'partial-apply-victim-node',
+            workspaceId: scopeB.workspaceId,
+            projectId: scopeB.projectId,
+            moduleId: scopeB.moduleId,
+            key: 'partial/victim'
+          },
+          revisions: [],
+          lamportClock: 10,
+          contentDigest: 'sha256:0'
+        }
+      ],
+      links: [],
+      archiveManifests: [
+        {
+          revisionId: victimRevA.id,
+          nodeId: pageA.id,
+          workspaceId: scopeB.workspaceId,
+          contentHash: 'sha256:x',
+          state: 'CONFIRMED' as const,
+          dkgRef: 'ual://forged',
+          createdAt: new Date().toISOString(),
+          confirmedAt: new Date().toISOString()
+        }
+      ],
+      bundleDigest: ''
+    }
+    const { bundleDigest: _md, ...partialNoDigest } = validForBPayload
+    const partialBase = { ...partialNoDigest, bundleDigest: computeBundleDigest(partialNoDigest) }
+    const partialSigned = {
+      ...partialBase,
+      bundleSignature: signDeltaBundle(partialBase, nodeA.identity.signingPrivateKeyPem)
+    }
+    await expect(nodeWsB.engine.applyDeltaBundle({ bundle: partialSigned })).rejects.toThrow(
+      /cross_workspace_manifest_rejected/
+    )
+    expect(await nodeWsB.nodeStore.get('partial-apply-victim-node')).toBeNull()
+    nodeWsB.handle.raw.close()
+
+    // Relay token host allowlist + AbortSignal checks
+    const capturedAuthHeaders: Array<{ url: string; auth?: string; hasSignal: boolean }> = []
+    const tokenFetch: typeof fetch = (async (input, init) => {
+      const headers = (init?.headers ?? {}) as Record<string, string>
+      capturedAuthHeaders.push({
+        url: String(input),
+        auth: headers.authorization,
+        hasSignal: Boolean(init?.signal)
+      })
+      return new Response(
+        JSON.stringify({
+          ack: signFederationAck(nodeB.identity, {
+            ackVersion: 1,
+            bundleId: signedBundle.bundleId,
+            bundleDigest: signedBundle.bundleDigest,
+            workspaceId: scopeA.workspaceId,
+            peerId: nodeB.identity.nodeId,
+            peerPublicKey: nodeB.identity.signingPublicKeyPem,
+            appliedCount: 1,
+            conflictCount: 0,
+            lamportClock: 1,
+            receivedAt: new Date().toISOString()
+          })
+        }),
+        { status: 200, headers: { 'content-type': 'application/json' } }
+      )
+    }) as typeof fetch
+
+    const dummyEnv = sealRelayEnvelope({
+      bundle: signedBundle,
+      sender: nodeA.identity,
+      recipient: { peerId: nodeB.identity.nodeId, encryptionPublicKeyPem: nodeB.identity.encryptionPublicKeyPem }
+    })
+    const basePeer = {
+      id: 'p-token',
+      workspaceId: scopeA.workspaceId,
+      peerId: nodeB.identity.nodeId,
+      displayName: 'B',
+      publicKey: nodeB.identity.signingPublicKeyPem,
+      encryptionPublicKey: nodeB.identity.encryptionPublicKeyPem,
+      mode: 'hybrid' as const,
+      status: 'active' as const,
+      syncCursor: 0,
+      lastBundleDigest: null,
+      lastSyncedAt: null,
+      createdAt: '',
+      updatedAt: '',
+      rotatedAt: null
+    }
+    const baseQueue = {
+      id: 'q-token',
+      workspaceId: scopeA.workspaceId,
+      peerId: nodeB.identity.nodeId,
+      bundleId: signedBundle.bundleId,
+      bundleDigest: signedBundle.bundleDigest,
+      kind: 'delta_bundle' as const,
+      envelope: {},
+      lamportClock: 1,
+      state: 'queued' as const,
+      attempts: 0,
+      nextAttemptAt: null,
+      lastError: null,
+      ack: null,
+      ackedAt: null,
+      createdAt: '',
+      updatedAt: ''
+    }
+
+    const scopedTransport = createHttpRelayTransport({
+      relayToken: 'global-secret-token',
+      allowedTokenHosts: ['trusted-peer.example.com'],
+      fetchImpl: tokenFetch,
+      lookup: async () => [{ address: '93.184.216.34', family: 4 }]
+    })
+    await scopedTransport({ ...basePeer, relayUrl: 'https://attacker.example.com' }, dummyEnv, baseQueue)
+    await scopedTransport({ ...basePeer, relayUrl: 'https://trusted-peer.example.com' }, dummyEnv, baseQueue)
+    expect(capturedAuthHeaders).toEqual([
+      { url: 'https://attacker.example.com/api/v1/federation/relay', auth: undefined, hasSignal: true },
+      {
+        url: 'https://trusted-peer.example.com/api/v1/federation/relay',
+        auth: 'Bearer global-secret-token',
+        hasSignal: true
+      }
+    ])
 
     await expect(
       assertSafeRelayTarget('https://rebind.example.com', {

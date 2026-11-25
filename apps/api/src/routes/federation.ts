@@ -347,6 +347,7 @@ export async function handleFederationRoutes(ctx: RouteContext): Promise<boolean
         peerId,
         transport: createHttpRelayTransport({
           relayToken: options.federationRelayToken,
+          allowedTokenHosts: options.federationRelayAllowedHosts,
           allowInsecureDev: Boolean(options.allowInsecureFederationDev)
         })
       })
