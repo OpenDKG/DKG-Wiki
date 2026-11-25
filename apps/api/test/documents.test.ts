@@ -147,12 +147,35 @@ describe('ObjectStorage (local + S3 SigV4) (#50)', () => {
       await expect(storage.delete(bad)).rejects.toBeInstanceOf(StoragePathError)
     }
 
-    // Symlink escape guard
-    const outsideFile = join(tmpdir(), 'outside-secret.txt')
+    // Symlink escape guard (falls back to NTFS directory junction on Windows when file symlinks require EPERM)
+    const outsideFile = join(tmpdir(), `outside-secret-${Date.now()}.txt`)
     writeFileSync(outsideFile, 'top-secret')
-    symlinkSync(outsideFile, join(tmpDir, 'escape-link'))
-    await expect(storage.get('escape-link')).rejects.toBeInstanceOf(StoragePathError)
-    rmSync(outsideFile, { force: true })
+    try {
+      let fileSymlinkCreated = false
+      try {
+        symlinkSync(outsideFile, join(tmpDir, 'escape-link'))
+        fileSymlinkCreated = true
+      } catch (error) {
+        if (process.platform !== 'win32' || (error as NodeJS.ErrnoException).code !== 'EPERM') {
+          throw error
+        }
+      }
+
+      if (fileSymlinkCreated) {
+        await expect(storage.get('escape-link')).rejects.toBeInstanceOf(StoragePathError)
+      } else {
+        const outsideDir = mkdtempSync(join(tmpdir(), 'opendkg-outside-'))
+        try {
+          writeFileSync(join(outsideDir, 'outside-secret.txt'), 'top-secret')
+          symlinkSync(outsideDir, join(tmpDir, 'escape-dir'), 'junction')
+          await expect(storage.get('escape-dir/outside-secret.txt')).rejects.toBeInstanceOf(StoragePathError)
+        } finally {
+          rmSync(outsideDir, { recursive: true, force: true })
+        }
+      }
+    } finally {
+      rmSync(outsideFile, { force: true })
+    }
 
     expect(await storage.delete(key)).toBe(true)
     expect(await storage.get(key)).toBeNull()

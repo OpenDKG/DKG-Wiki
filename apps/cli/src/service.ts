@@ -1,5 +1,5 @@
 import { mkdirSync, writeFileSync } from 'node:fs'
-import { dirname, resolve } from 'node:path'
+import { dirname, posix, resolve } from 'node:path'
 
 export type ServiceTarget = 'systemd' | 'windows'
 
@@ -34,11 +34,15 @@ function escapePowerShellSingleQuoted(value: string): string {
  * - `windows`: PowerShell Scheduled Task installer (`install-opendkg-service.ps1`)
  */
 export function generateServiceConfig(options: ServiceConfigOptions): ServiceConfigOutput {
-  const workDir = resolve(options.workDir ?? '/opt/opendkg')
-  const databaseUrl = options.databaseUrl ?? `${workDir}/data/opendkg.db`
+  const resolveTargetPath = options.target === 'systemd' ? posix.resolve : resolve
+  const workDir = resolveTargetPath(options.workDir ?? '/opt/opendkg')
+  const databaseUrl =
+    options.databaseUrl ?? (options.target === 'systemd' ? posix.join(workDir, 'data/opendkg.db') : `${workDir}/data/opendkg.db`)
   const host = options.host ?? '127.0.0.1'
   const port = options.port ?? 3929
-  const webDir = resolve(options.webDir ?? `${workDir}/apps/web/dist`)
+  const webDir = resolveTargetPath(
+    options.webDir ?? (options.target === 'systemd' ? posix.join(workDir, 'apps/web/dist') : `${workDir}/apps/web/dist`)
+  )
   const nodeBin = options.nodeBin ?? 'npx'
 
   if (options.target === 'systemd') {

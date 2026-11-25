@@ -1,5 +1,5 @@
 import { existsSync, readdirSync, readFileSync, statSync } from 'node:fs'
-import { dirname, join, relative, resolve } from 'node:path'
+import { dirname, isAbsolute, join, relative, resolve, sep } from 'node:path'
 import { fileURLToPath } from 'node:url'
 
 const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '..')
@@ -178,7 +178,8 @@ for (const wsDir of workspaces) {
         }
       } else if (specifier.startsWith('.')) {
         const resolved = resolve(dirname(file), specifier)
-        if (resolved !== wsDir && !resolved.startsWith(`${wsDir}/`)) {
+        const rel = relative(wsDir, resolved)
+        if (rel !== '' && (rel === '..' || rel.startsWith(`..${sep}`) || isAbsolute(rel))) {
           violations.push(`${relFile}: relative import "${specifier}" escapes workspace boundary`)
         }
       }
