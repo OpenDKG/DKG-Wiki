@@ -818,3 +818,146 @@ export const federationBundles = pgTable(
     index('federation_bundles_ws').on(table.workspaceId, table.direction, table.createdAt)
   ]
 )
+
+/** Documents & File Management Pipeline (0013). */
+
+export const documents = pgTable(
+  'documents',
+  {
+    id: text('id').primaryKey(),
+    workspaceId: text('workspace_id')
+      .notNull()
+      .references(() => workspaces.id),
+    projectId: text('project_id')
+      .notNull()
+      .references(() => projects.id),
+    moduleId: text('module_id').references(() => modules.id),
+    fileNodeId: text('file_node_id').references(() => nodes.id),
+    folderPath: text('folder_path').notNull().default('/'),
+    filename: text('filename').notNull(),
+    title: text('title').notNull(),
+    mimeType: text('mime_type').notNull(),
+    currentVersion: integer('current_version').notNull().default(1),
+    currentSha256: text('current_sha256').notNull(),
+    currentByteSize: integer('current_byte_size').notNull().default(0),
+    extractionStatus: text('extraction_status', { enum: ['pending', 'indexed', 'failed'] })
+      .notNull()
+      .default('pending'),
+    extractionError: text('extraction_error'),
+    metadataJson: jsonb('metadata_json').$type<Record<string, unknown>>().notNull().default({}),
+    createdBy: text('created_by')
+      .notNull()
+      .references(() => principals.id),
+    updatedBy: text('updated_by')
+      .notNull()
+      .references(() => principals.id),
+    createdAt: at('created_at').notNull(),
+    updatedAt: at('updated_at').notNull(),
+    deletedAt: at('deleted_at')
+  },
+  (table) => [
+    index('documents_ws_folder').on(table.workspaceId, table.moduleId, table.folderPath, table.deletedAt, table.updatedAt)
+  ]
+)
+
+export const documentVersions = pgTable(
+  'document_versions',
+  {
+    id: text('id').primaryKey(),
+    documentId: text('document_id')
+      .notNull()
+      .references(() => documents.id, { onDelete: 'cascade' }),
+    workspaceId: text('workspace_id')
+      .notNull()
+      .references(() => workspaces.id),
+    versionNumber: integer('version_number').notNull(),
+    objectKey: text('object_key').notNull(),
+    sha256: text('sha256').notNull(),
+    byteSize: integer('byte_size').notNull(),
+    mimeType: text('mime_type').notNull(),
+    extractedText: text('extracted_text').notNull().default(''),
+    previewJson: jsonb('preview_json').$type<Record<string, unknown>>().notNull().default({}),
+    createdBy: text('created_by')
+      .notNull()
+      .references(() => principals.id),
+    createdAt: at('created_at').notNull()
+  },
+  (table) => [
+    uniqueIndex('document_versions_doc_ver').on(table.documentId, table.versionNumber),
+    index('document_versions_key').on(table.objectKey)
+  ]
+)
+
+export const documentChunks = pgTable(
+  'document_chunks',
+  {
+    id: text('id').primaryKey(),
+    documentId: text('document_id')
+      .notNull()
+      .references(() => documents.id, { onDelete: 'cascade' }),
+    versionNumber: integer('version_number').notNull(),
+    workspaceId: text('workspace_id')
+      .notNull()
+      .references(() => workspaces.id),
+    moduleId: text('module_id').references(() => modules.id),
+    chunkIndex: integer('chunk_index').notNull(),
+    headingPath: text('heading_path').notNull().default(''),
+    content: text('content').notNull(),
+    contentHash: text('content_hash').notNull(),
+    embeddingJson: jsonb('embedding_json').$type<number[]>().notNull().default([]),
+    createdAt: at('created_at').notNull()
+  },
+  (table) => [
+    index('document_chunks_doc').on(table.documentId, table.versionNumber, table.chunkIndex),
+    index('document_chunks_scope').on(table.workspaceId, table.moduleId)
+  ]
+)
+
+export const documentChunkSearch = pgTable(
+  'document_chunk_search',
+  {
+    chunkId: text('chunk_id')
+      .primaryKey()
+      .references(() => documentChunks.id, { onDelete: 'cascade' }),
+    content: text('content').notNull(),
+    searchVector: tsvector('search_vector').notNull()
+  },
+  (table) => [index('document_chunk_search_vector').using('gin', table.searchVector)]
+)
+
+export const documentExtractions = pgTable(
+  'document_extractions',
+  {
+    id: text('id').primaryKey(),
+    documentId: text('document_id')
+      .notNull()
+      .references(() => documents.id, { onDelete: 'cascade' }),
+    versionNumber: integer('version_number').notNull(),
+    workspaceId: text('workspace_id')
+      .notNull()
+      .references(() => workspaces.id),
+    moduleId: text('module_id').references(() => modules.id),
+    proposalId: text('proposal_id').references(() => proposals.id),
+    targetNodeId: text('target_node_id').references(() => nodes.id),
+    targetType: text('target_type').notNull().default('page'),
+    proposedTitle: text('proposed_title').notNull(),
+    proposedBody: text('proposed_body').notNull(),
+    framedContent: text('framed_content').notNull(),
+    trust: text('trust').notNull().default('untrusted'),
+    status: text('status', { enum: ['pending', 'approved', 'rejected'] })
+      .notNull()
+      .default('pending'),
+    promotedNodeId: text('promoted_node_id').references(() => nodes.id),
+    createdBy: text('created_by')
+      .notNull()
+      .references(() => principals.id),
+    decidedBy: text('decided_by').references(() => principals.id),
+    decidedAt: at('decided_at'),
+    decisionNote: text('decision_note'),
+    createdAt: at('created_at').notNull()
+  },
+  (table) => [
+    index('document_extractions_doc').on(table.documentId, table.status, table.createdAt),
+    index('document_extractions_ws').on(table.workspaceId, table.status)
+  ]
+)

@@ -24,6 +24,10 @@ export interface Fixture {
 }
 
 const TABLES = [
+  'document_extractions',
+  'document_chunks',
+  'document_versions',
+  'documents',
   'federation_bundles',
   'federation_conflicts',
   'federation_queue',
@@ -66,9 +70,10 @@ async function wipe(handle: DbHandle): Promise<void> {
   if (handle.dialect === 'sqlite') {
     for (const table of TABLES) handle.raw.exec(`DELETE FROM ${table}`)
     handle.raw.exec('DELETE FROM node_search')
+    handle.raw.exec('DELETE FROM document_chunk_search')
     return
   }
-  await handle.pool.query(`TRUNCATE ${TABLES.join(', ')}, node_search CASCADE`)
+  await handle.pool.query(`TRUNCATE ${TABLES.join(', ')}, node_search, document_chunk_search CASCADE`)
 }
 
 async function seed(handle: DbHandle): Promise<Scope> {

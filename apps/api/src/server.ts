@@ -34,7 +34,10 @@ import {
 } from './http.js'
 import { reconcileMentions } from './mentions.js'
 import { PresenceTracker } from './presence.js'
+import { ExtractionSecurityError } from './extractors.js'
+import { FileTooLargeError, StorageBackendError, StoragePathError } from './storage.js'
 import { handleAgentsExtra } from './routes/agents-extra.js'
+import { handleDocumentRoutes } from './routes/documents.js'
 import { handleFederationRoutes } from './routes/federation.js'
 import { handleGithubExtra } from './routes/github-extra.js'
 import { handleLedgerVerify } from './routes/ledger-verify.js'
@@ -1216,6 +1219,30 @@ export function createApiServer(options: ApiOptions): Server {
         if (handled) return
       }
 
+      if (isV1 && segments[2] === 'documents') {
+        const handled = await handleDocumentRoutes({
+          request,
+          response,
+          url,
+          segments,
+          principal,
+          store,
+          proposals,
+          documents: options.documents,
+          storage: options.storage,
+          memory: options.memory,
+          bus: options.bus,
+          denied,
+          verifyHierarchy,
+          resolveReadableScope,
+          sendJson,
+          sendProblem,
+          readJsonBody,
+          publishLatest
+        })
+        if (handled) return
+      }
+
       if (isV1 && segments[2] === 'agents') {
         if (await handleAgentsExtra(routeCtx)) return
 
@@ -1802,6 +1829,22 @@ export function createApiServer(options: ApiOptions): Server {
       }
       if (error instanceof NodeNotFoundError) {
         sendProblem(response, 404, 'not_found', 'Node not found', error.message)
+        return
+      }
+      if (error instanceof FileTooLargeError) {
+        sendProblem(response, 413, 'file_too_large', 'Uploaded file exceeds maximum allowed size', error.message)
+        return
+      }
+      if (error instanceof StoragePathError) {
+        sendProblem(response, 400, 'invalid_storage_key', 'Invalid storage key', error.message)
+        return
+      }
+      if (error instanceof StorageBackendError) {
+        sendProblem(response, 502, 'storage_error', 'Object storage backend error', error.message)
+        return
+      }
+      if (error instanceof ExtractionSecurityError) {
+        sendProblem(response, 422, error.code, 'Unsafe or invalid document payload', error.message)
         return
       }
       if (error instanceof ValidationError) {

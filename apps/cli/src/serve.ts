@@ -3,8 +3,16 @@ import type { IncomingMessage, ServerResponse } from 'node:http'
 import type { AddressInfo } from 'node:net'
 import { dirname, extname, join, resolve, sep } from 'node:path'
 import { fileURLToPath } from 'node:url'
-import { attachWebSocket, createApiServer, createEventBus, createMemoryOutboxHandlers, startOutboxWorker } from '@opendkg/api'
 import {
+  attachWebSocket,
+  createApiServer,
+  createEventBus,
+  createMemoryOutboxHandlers,
+  createObjectStorageFromEnv,
+  startOutboxWorker
+} from '@opendkg/api'
+import {
+  createDocumentStore,
   createFederationStore,
   createGithubStore,
   createIdentityStore,
@@ -139,6 +147,8 @@ export async function serve(options: ServeOptions = {}): Promise<ServeHandle> {
   const federation = createFederationStore(handle)
   const notebooks = createNotebookStore(handle)
   const whiteboards = createWhiteboardStore(handle)
+  const documents = createDocumentStore(handle)
+  const storage = createObjectStorageFromEnv()
   const dkgUrl = options.dkgUrl ?? process.env.DKG_URL
   const adapter =
     options.dkgAdapter ??
@@ -177,6 +187,8 @@ export async function serve(options: ServeOptions = {}): Promise<ServeHandle> {
     federationEngine,
     notebooks,
     whiteboards,
+    documents,
+    storage,
     githubSecret: options.githubSecret ?? process.env.GITHUB_WEBHOOK_SECRET,
     corsOrigin: options.corsOrigin ?? process.env.CORS_ORIGIN,
     isReady: async () => true,

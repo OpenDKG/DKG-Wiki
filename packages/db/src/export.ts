@@ -37,7 +37,11 @@ export const EXPORT_TABLES = [
   'federation_peers',
   'federation_queue',
   'federation_conflicts',
-  'federation_bundles'
+  'federation_bundles',
+  'documents',
+  'document_versions',
+  'document_chunks',
+  'document_extractions'
 ] as const
 
 export interface Dump {
@@ -184,6 +188,10 @@ export async function restoreDatabase(handle: DbHandle, dump: Dump): Promise<{ r
       handle.raw.exec(
         `INSERT INTO node_search (node_id, text) SELECT id, trim(title || ' ' || key || ' ' || body) FROM nodes`
       )
+      handle.raw.exec('DELETE FROM document_chunk_search')
+      handle.raw.exec(
+        `INSERT INTO document_chunk_search (chunk_id, content) SELECT id, content FROM document_chunks`
+      )
     })()
     return { rows }
   }
@@ -211,6 +219,12 @@ export async function restoreDatabase(handle: DbHandle, dump: Dump): Promise<{ r
       `INSERT INTO node_search (node_id, text, search_vector)
        SELECT id, text, to_tsvector('simple', text)
          FROM (SELECT id, trim(title || ' ' || key || ' ' || body) AS text FROM nodes) t`
+    )
+    await client.query('DELETE FROM document_chunk_search')
+    await client.query(
+      `INSERT INTO document_chunk_search (chunk_id, content, search_vector)
+       SELECT id, content, to_tsvector('simple', content)
+         FROM document_chunks`
     )
     await client.query('COMMIT')
   } catch (error) {

@@ -38,7 +38,8 @@ const MIGRATIONS = [
   '0009_radar_and_notes.sql',
   '0010_notebooks.sql',
   '0011_whiteboards.sql',
-  '0012_federation.sql'
+  '0012_federation.sql',
+  '0013_documents.sql'
 ]
 
 /** Local mode: one file, WAL, foreign keys enforced. */

@@ -91,6 +91,8 @@ export function createMemoryOutboxHandlers(input: {
 
       const node = await store.get(event.nodeId)
       if (!node || node.deletedAt) return
+      // Uploaded file nodes remain local until human approval promotes extracted knowledge.
+      if (node.type === 'file') return
 
       const revisions = await store.revisions(node.id)
       const latest = revisions[0]
