@@ -143,12 +143,24 @@ export interface BacklinkItem {
   node: NodeEnvelope
 }
 
+export interface ProvenanceAckInfo {
+  id: string
+  revisionId: string
+  peerId: string
+  contentHash: string
+  signature: string
+  receivedAt: string
+  verified: boolean
+}
+
 export interface ProvenanceInfo {
   nodeId: string
   version: number
   dkgRef: string | null
   deliveryState: 'LOCAL_ONLY' | 'QUEUED_FOR_PEER' | 'DELIVERED_ACKED' | 'FAILED_RETRY' | 'CONFIRMED'
   fidelity: 'local_only' | 'confirmed' | 'restored' | 'partial' | 'missing'
+  manifestDigest?: string | null
+  acks?: ProvenanceAckInfo[]
   latestRevision: {
     version: number
     authorPrincipalId: string

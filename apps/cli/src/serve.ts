@@ -132,7 +132,7 @@ export async function serve(options: ServeOptions = {}): Promise<ServeHandle> {
     (dkgUrl
       ? new HttpDkgV10Adapter({
           baseUrl: dkgUrl,
-          apiKey: options.dkgApiKey ?? process.env.DKG_API_KEY
+          apiKey: options.dkgApiKey ?? process.env.DKG_API_KEY ?? process.env.DKG_TOKEN
         })
       : new FakeDkgAdapter())
   const memory = new MemoryService(memoryStore, adapter)
@@ -211,6 +211,7 @@ export async function serve(options: ServeOptions = {}): Promise<ServeHandle> {
     port: address.port,
     async close() {
       worker.stop()
+      await worker.whenIdle()
       await ws.close()
       await new Promise<void>((resolveClose) => server.close(() => resolveClose()))
       await store.close()

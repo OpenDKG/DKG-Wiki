@@ -43,7 +43,7 @@ const notebooks = createNotebookStore(handle)
 const adapter = process.env.DKG_URL
   ? new HttpDkgV10Adapter({
       baseUrl: process.env.DKG_URL,
-      apiKey: process.env.DKG_API_KEY
+      apiKey: process.env.DKG_API_KEY ?? process.env.DKG_TOKEN
     })
   : new FakeDkgAdapter()
 const memory = new MemoryService(memoryStore, adapter)
@@ -87,6 +87,7 @@ server.listen(port, host, () => {
 
 async function shutdown(): Promise<void> {
   worker.stop()
+  await worker.whenIdle()
   await ws.close()
   await new Promise<void>((resolve) => server.close(() => resolve()))
   await store.close()
