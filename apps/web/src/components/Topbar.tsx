@@ -1,0 +1,156 @@
+import type { StreamStatus } from '../api/ws'
+import { SearchIcon, SidebarToggleIcon, SunMoonIcon } from './Icons'
+
+interface TopbarProps {
+  workspaceName: string
+  projectName: string
+  moduleName: string | null
+  principalName: string
+  principalKind: string
+  theme: 'dark' | 'light'
+  streamStatus: StreamStatus
+  streamGapNotice: string | null
+  onToggleSidebar: () => void
+  onOpenPalette: () => void
+  onToggleTheme: () => void
+  onToggleShortcuts: () => void
+  onSignOut: () => void
+}
+
+const STREAM_LABEL: Record<StreamStatus, { label: string; color: string }> = {
+  connected: { label: 'Live', color: 'var(--success)' },
+  connecting: { label: 'Syncing', color: 'var(--warning)' },
+  disconnected: { label: 'Offline', color: 'var(--warning)' },
+  unauthorized: { label: 'Auth needed', color: 'var(--danger)' }
+}
+
+export function Topbar(props: TopbarProps) {
+  const statusInfo = STREAM_LABEL[props.streamStatus]
+
+  return (
+    <header
+      className="h-12 border-b px-3 flex items-center justify-between gap-3 shrink-0"
+      style={{ backgroundColor: 'var(--surface-1)', borderColor: 'var(--border)' }}
+    >
+      <div className="flex items-center gap-2 min-w-0">
+        <button
+          type="button"
+          onClick={props.onToggleSidebar}
+          aria-label="Toggle navigation sidebar"
+          className="p-1.5 rounded-[6px] border cursor-pointer hover:opacity-80"
+          style={{ borderColor: 'var(--border)', color: 'var(--text-secondary)' }}
+        >
+          <SidebarToggleIcon size={15} />
+        </button>
+
+        <nav aria-label="Breadcrumb" className="flex items-center gap-1.5 text-sm truncate">
+          <span className="font-medium truncate">{props.workspaceName}</span>
+          {props.projectName && (
+            <>
+              <span style={{ color: 'var(--text-disabled)' }}>▸</span>
+              <span className="truncate" style={{ color: 'var(--text-secondary)' }}>
+                {props.projectName}
+              </span>
+            </>
+          )}
+          {props.moduleName && (
+            <>
+              <span style={{ color: 'var(--text-disabled)' }}>▸</span>
+              <span className="truncate font-medium" style={{ color: 'var(--accent)' }}>
+                {props.moduleName}
+              </span>
+            </>
+          )}
+        </nav>
+      </div>
+
+      <div className="flex items-center gap-2 shrink-0">
+        {props.streamGapNotice && (
+          <span
+            className="text-xs px-2 py-1 rounded-[6px] border"
+            style={{ borderColor: 'var(--warning)', color: 'var(--warning)', backgroundColor: 'var(--surface-2)' }}
+          >
+            {props.streamGapNotice}
+          </span>
+        )}
+
+        <button
+          type="button"
+          onClick={props.onOpenPalette}
+          aria-label="Open command palette"
+          className="flex items-center gap-2 px-2.5 py-1 rounded-[6px] border text-xs cursor-pointer"
+          style={{
+            backgroundColor: 'var(--surface-2)',
+            borderColor: 'var(--border)',
+            color: 'var(--text-secondary)'
+          }}
+        >
+          <SearchIcon size={13} />
+          <span className="hidden sm:inline">Search or jump…</span>
+          <kbd
+            className="px-1.5 py-0.5 rounded text-[11px] font-mono border"
+            style={{ borderColor: 'var(--border)', color: 'var(--text-primary)' }}
+          >
+            ⌘K
+          </kbd>
+        </button>
+
+        <div
+          className="hidden md:flex items-center gap-1.5 px-2 py-1 rounded-[6px] border text-xs"
+          style={{ borderColor: 'var(--border)', color: 'var(--text-secondary)' }}
+          title="Realtime workspace connection status"
+        >
+          <span
+            className="w-2 h-2 rounded-full inline-block"
+            style={{ backgroundColor: statusInfo.color }}
+            aria-hidden="true"
+          />
+          <span>{statusInfo.label}</span>
+        </div>
+
+        <button
+          type="button"
+          onClick={props.onToggleTheme}
+          aria-label={`Switch to ${props.theme === 'dark' ? 'light' : 'dark'} theme`}
+          className="p-1.5 rounded-[6px] border cursor-pointer"
+          style={{ borderColor: 'var(--border)', color: 'var(--text-secondary)' }}
+          title={`Theme: ${props.theme}`}
+        >
+          <SunMoonIcon size={15} />
+        </button>
+
+        <button
+          type="button"
+          onClick={props.onToggleShortcuts}
+          aria-label="Keyboard shortcuts"
+          className="px-2 py-1 rounded-[6px] border text-xs font-mono cursor-pointer"
+          style={{ borderColor: 'var(--border)', color: 'var(--text-secondary)' }}
+        >
+          ?
+        </button>
+
+        <div className="flex items-center gap-2 pl-1">
+          <span
+            className="px-2 py-1 rounded-[6px] text-xs font-medium border"
+            style={{
+              backgroundColor: 'var(--surface-2)',
+              borderColor: 'var(--border)',
+              color: 'var(--text-primary)'
+            }}
+          >
+            {props.principalName}
+            {props.principalKind === 'agent' ? ' · agent' : ''}
+          </span>
+          <button
+            type="button"
+            onClick={props.onSignOut}
+            className="text-xs px-2 py-1 rounded-[6px] border cursor-pointer hover:opacity-80"
+            style={{ borderColor: 'var(--border)', color: 'var(--text-secondary)' }}
+          >
+            Sign out
+          </button>
+        </div>
+      </div>
+    </header>
+  )
+}

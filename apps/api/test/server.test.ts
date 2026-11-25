@@ -1530,3 +1530,45 @@ describe('human approval gates, atomic invites, and policy hardening (#74)', () 
     ).toBe(401)
   })
 })
+
+describe('provenance inspector endpoint (#46)', () => {
+  it('returns honest LOCAL_ONLY provenance and deterministic revision hash', async () => {
+    const created = (await (
+      await fetch(`${ctx.base}/api/v1/nodes`, {
+        method: 'POST',
+        headers: auth(ctx.tokens.member),
+        body: nodeBody({ key: 'prov/page', title: 'Prov', body: 'hello provenance' })
+      })
+    ).json()) as NodeEnvelope
+
+    const unauth = await fetch(`${ctx.base}/api/v1/nodes/${created.id}/provenance`)
+    expect(unauth.status).toBe(401)
+
+    const forbidden = await fetch(`${ctx.base}/api/v1/nodes/${created.id}/provenance`, {
+      headers: auth(ctx.tokens.stranger)
+    })
+    expect(forbidden.status).toBe(403)
+
+    const res = await fetch(`${ctx.base}/api/v1/nodes/${created.id}/provenance`, {
+      headers: auth(ctx.tokens.viewer)
+    })
+    expect(res.status).toBe(200)
+    const body = (await res.json()) as {
+      nodeId: string
+      version: number
+      dkgRef: string | null
+      deliveryState: string
+      fidelity: string
+      revisionCount: number
+      latestRevision: { version: number; hash: string }
+    }
+    expect(body.nodeId).toBe(created.id)
+    expect(body.version).toBe(1)
+    expect(body.dkgRef).toBeNull()
+    expect(body.deliveryState).toBe('LOCAL_ONLY')
+    expect(body.fidelity).toBe('local_only')
+    expect(body.revisionCount).toBe(1)
+    expect(body.latestRevision.version).toBe(1)
+    expect(body.latestRevision.hash).toMatch(/^sha256:[0-9a-f]{64}$/)
+  })
+})

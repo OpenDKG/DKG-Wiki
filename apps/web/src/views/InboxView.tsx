@@ -1,0 +1,244 @@
+import { useState, type FormEvent } from 'react'
+import { formatErrorSentence, type ApiClient } from '../api/client'
+import type { MemberRow, NodeEnvelope } from '../api/types'
+
+interface InboxViewProps {
+  api: ApiClient
+  workspaceId: string
+  projectId: string
+  moduleId: string | null
+  members: MemberRow[]
+  handoffs: NodeEnvelope[]
+  onOpenDrawer: (node: NodeEnvelope, tab: 'chat' | 'history' | 'links' | 'provenance') => void
+  onChanged: () => Promise<void>
+}
+
+export function InboxView(props: InboxViewProps) {
+  const [toPrincipalId, setToPrincipalId] = useState('')
+  const [summary, setSummary] = useState('')
+  const [blocker, setBlocker] = useState('')
+  const [nextStep, setNextStep] = useState('')
+  const [busy, setBusy] = useState(false)
+  const [error, setError] = useState<string | null>(null)
+
+  const sendHandoff = async (event: FormEvent) => {
+    event.preventDefault()
+    setBusy(true)
+    setError(null)
+    try {
+      await props.api.createHandoff({
+        workspaceId: props.workspaceId,
+        projectId: props.projectId,
+        moduleId: props.moduleId,
+        toPrincipalId,
+        summary: summary.trim(),
+        blockers: blocker.trim() ? [blocker.trim()] : [],
+        nextSteps: nextStep.trim() ? [nextStep.trim()] : []
+      })
+      setSummary('')
+      setBlocker('')
+      setNextStep('')
+      await props.onChanged()
+    } catch (err) {
+      setError(formatErrorSentence(err))
+    } finally {
+      setBusy(false)
+    }
+  }
+
+  const ack = async (id: string) => {
+    setBusy(true)
+    setError(null)
+    try {
+      await props.api.ackHandoff(id)
+      await props.onChanged()
+    } catch (err) {
+      setError(formatErrorSentence(err))
+    } finally {
+      setBusy(false)
+    }
+  }
+
+  const close = async (id: string) => {
+    setBusy(true)
+    setError(null)
+    try {
+      await props.api.closeHandoff(id)
+      await props.onChanged()
+    } catch (err) {
+      setError(formatErrorSentence(err))
+    } finally {
+      setBusy(false)
+    }
+  }
+
+  return (
+    <section className="max-w-[1100px] mx-auto p-6 space-y-6">
+      <div>
+        <h1 className="text-xl font-semibold">Handoff Inbox</h1>
+        <p className="text-xs mt-0.5" style={{ color: 'var(--text-secondary)' }}>
+          Structured handoffs addressed to you. Unacknowledged items older than 24 hours are highlighted.
+        </p>
+      </div>
+
+      {error && (
+        <div
+          role="alert"
+          className="rounded-[6px] border px-3 py-2 text-xs"
+          style={{ borderColor: 'var(--danger)', color: 'var(--danger)', backgroundColor: 'var(--surface-2)' }}
+        >
+          {error}
+        </div>
+      )}
+
+      <div className="space-y-3">
+        {props.handoffs.length === 0 ? (
+          <div className="rounded-[10px] border p-5 text-sm" style={{ backgroundColor: 'var(--surface-1)', borderColor: 'var(--border)', color: 'var(--text-secondary)' }}>
+            Inbox clear. No pending handoffs require your response right now.
+          </div>
+        ) : (
+          props.handoffs.map((handoff) => {
+            const ageHours = (Date.now() - new Date(handoff.createdAt).getTime()) / 3_600_000
+            const overdue = handoff.status === 'sent' && ageHours >= 24
+            const blockers = Array.isArray(handoff.meta.blockers) ? (handoff.meta.blockers as string[]) : []
+            const nextSteps = Array.isArray(handoff.meta.nextSteps) ? (handoff.meta.nextSteps as string[]) : []
+
+            return (
+              <div
+                key={handoff.id}
+                className="rounded-[10px] border p-4 space-y-2.5"
+                style={{
+                  backgroundColor: 'var(--surface-1)',
+                  borderColor: overdue ? 'var(--warning)' : 'var(--border)'
+                }}
+              >
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div className="flex items-center gap-2">
+                    <span className="text-sm font-semibold">{handoff.title}</span>
+                    <span className="px-2 py-0.5 rounded border text-xs" style={{ borderColor: 'var(--border)' }}>
+                      {handoff.status}
+                    </span>
+                    {overdue && (
+                      <span
+                        className="px-2 py-0.5 rounded text-xs font-medium"
+                        style={{ backgroundColor: 'var(--surface-2)', color: 'var(--warning)' }}
+                      >
+                        Overdue (&gt;24h unacknowledged)
+                      </span>
+                    )}
+                  </div>
+                  <span className="text-xs" style={{ color: 'var(--text-disabled)' }}>
+                    {new Date(handoff.createdAt).toLocaleString()}
+                  </span>
+                </div>
+
+                {blockers.length > 0 && (
+                  <div className="text-xs">
+                    <strong style={{ color: 'var(--danger)' }}>Blockers:</strong> {blockers.join(', ')}
+                  </div>
+                )}
+                {nextSteps.length > 0 && (
+                  <div className="text-xs">
+                    <strong style={{ color: 'var(--accent)' }}>Next steps:</strong> {nextSteps.join(', ')}
+                  </div>
+                )}
+
+                <div className="flex flex-wrap gap-2 pt-1">
+                  {handoff.status === 'sent' && (
+                    <button
+                      type="button"
+                      disabled={busy}
+                      onClick={() => void ack(handoff.id)}
+                      className="px-2.5 py-1 rounded-[6px] text-xs font-medium text-white cursor-pointer"
+                      style={{ backgroundColor: 'var(--accent)' }}
+                    >
+                      Acknowledge
+                    </button>
+                  )}
+                  {handoff.status !== 'closed' && (
+                    <button
+                      type="button"
+                      disabled={busy}
+                      onClick={() => void close(handoff.id)}
+                      className="px-2.5 py-1 rounded-[6px] border text-xs cursor-pointer"
+                      style={{ borderColor: 'var(--border)', color: 'var(--text-primary)' }}
+                    >
+                      Close
+                    </button>
+                  )}
+                  <button
+                    type="button"
+                    onClick={() => props.onOpenDrawer(handoff, 'chat')}
+                    className="px-2.5 py-1 rounded-[6px] border text-xs cursor-pointer"
+                    style={{ borderColor: 'var(--border)', color: 'var(--text-secondary)' }}
+                  >
+                    Open thread
+                  </button>
+                </div>
+              </div>
+            )
+          })
+        )}
+      </div>
+
+      {/* Send handoff form */}
+      <form
+        onSubmit={(e) => void sendHandoff(e)}
+        className="rounded-[10px] border p-4 space-y-3"
+        style={{ backgroundColor: 'var(--surface-1)', borderColor: 'var(--border)' }}
+      >
+        <h2 className="text-sm font-semibold">Send a handoff</h2>
+        <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+          <select
+            value={toPrincipalId}
+            onChange={(e) => setToPrincipalId(e.target.value)}
+            required
+            aria-label="Recipient"
+            className="rounded-[6px] border px-2.5 py-1.5 text-xs"
+            style={{ backgroundColor: 'var(--surface-2)', borderColor: 'var(--border)', color: 'var(--text-primary)' }}
+          >
+            <option value="">Select teammate or agent…</option>
+            {props.members.map((m) => (
+              <option key={m.membershipId} value={m.principalId}>
+                {m.displayName} ({m.kind} · {m.role})
+              </option>
+            ))}
+          </select>
+          <input
+            type="text"
+            value={summary}
+            onChange={(e) => setSummary(e.target.value)}
+            required
+            placeholder="Summary of handoff…"
+            className="rounded-[6px] border px-2.5 py-1.5 text-xs"
+            style={{ backgroundColor: 'var(--surface-2)', borderColor: 'var(--border)', color: 'var(--text-primary)' }}
+          />
+          <input
+            type="text"
+            value={blocker}
+            onChange={(e) => setBlocker(e.target.value)}
+            placeholder="Blocker (optional if next step given)…"
+            className="rounded-[6px] border px-2.5 py-1.5 text-xs"
+            style={{ backgroundColor: 'var(--surface-2)', borderColor: 'var(--border)', color: 'var(--text-primary)' }}
+          />
+          <input
+            type="text"
+            value={nextStep}
+            onChange={(e) => setNextStep(e.target.value)}
+            placeholder="Next step…"
+            className="rounded-[6px] border px-2.5 py-1.5 text-xs"
+            style={{ backgroundColor: 'var(--surface-2)', borderColor: 'var(--border)', color: 'var(--text-primary)' }}
+          />
+        </div>
+        <button
+          type="submit"
+          disabled={busy || !toPrincipalId || !summary.trim()}
+          className="px-3 py-1.5 rounded-[6px] text-xs font-medium text-white cursor-pointer disabled:opacity-50"
+          style={{ backgroundColor: 'var(--accent)' }}
+        >
+          Send handoff
+        </button>
+      </form>
+    </section>
+  )
+}
