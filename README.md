@@ -20,7 +20,7 @@ Repository: `OpenDKG/DKG-Wiki` · Organization: OpenDKG · License: Apache-2.0
 | **Release 2 — Whiteboard, federation, rich docs** | Visual and hybrid layers | Planned ([#48](https://github.com/OpenDKG/DKG-Wiki/issues/48)–[#50](https://github.com/OpenDKG/DKG-Wiki/issues/50)) |
 | **Repository foundation** | `pnpm` workspace, entity model, core primitives, dual-dialect store, audit chain, outbox worker, keyword search, node API, CI with PostgreSQL | Merged ([#39](https://github.com/OpenDKG/DKG-Wiki/issues/39)) |
 | **Memory engine** | `packages/dkg-memory`: WM/SWM/archive, signed ACK, delivery states, rehydration | In progress ([#40](https://github.com/OpenDKG/DKG-Wiki/issues/40)) |
-| **Identity & authorization** | Bearer sessions, roles, module-scoped grants, `authorize()`, zero-escalation for agents | In progress ([#41](https://github.com/OpenDKG/DKG-Wiki/issues/41)) |
+| **Identity & authorization** | Bearer sessions, roles, module-scoped grants, `authorize()`, workspaces/projects/modules, members, invitations, module radar | Merged ([#41](https://github.com/OpenDKG/DKG-Wiki/issues/41)) |
 
 The gate is deliberate: schemas, memory contracts and permission boundaries are specified and reviewed before any production code is written.
 

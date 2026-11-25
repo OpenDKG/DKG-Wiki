@@ -6,14 +6,16 @@ import {
   VersionConflictError,
   type IdentityStore,
   type NodeStore,
-  type PrincipalRow
+  type PrincipalRow,
+  type TeamStore
 } from '@opendkg/db'
-import { authorize, hashToken, principalForToken, type Action } from '@opendkg/identity'
+import { authorize, generateToken, hashToken, principalForToken, type Action } from '@opendkg/identity'
 
 export interface ApiOptions {
   readonly version: string
   readonly store: NodeStore
   readonly identity: IdentityStore
+  readonly teams: TeamStore
   readonly isReady?: () => boolean | Promise<boolean>
   readonly bus?: { publish(event: unknown): void }
 }
@@ -103,7 +105,7 @@ async function publishLatest(
 }
 
 export function createApiServer(options: ApiOptions): Server {
-  const { store, identity } = options
+  const { store, identity, teams } = options
 
   return createServer((request, response) => {
     void (async () => {
@@ -163,6 +165,179 @@ export function createApiServer(options: ApiOptions): Server {
           memberships: enriched
         })
         return
+      }
+
+      const isV1 = segments[0] === 'api' && segments[1] === 'v1'
+
+      if (request.method === 'GET' && url.pathname === '/api/v1/workspaces') {
+        if (!principal) {
+          return sendProblem(response, 401, 'unauthenticated', 'A bearer token is required')
+        }
+        sendJson(response, 200, { items: await teams.listWorkspacesForPrincipal(principal.id) })
+        return
+      }
+
+      if (isV1 && segments[2] === 'workspaces' && segments[3] && segments[4] === 'projects') {
+        const workspaceId = segments[3]
+        if (request.method === 'GET') {
+          if (await denied('read', workspaceId)) return
+          sendJson(response, 200, { items: await teams.listProjects(workspaceId) })
+          return
+        }
+        if (request.method === 'POST') {
+          if (await denied('admin', workspaceId)) return
+          const body = asRecord(await readJsonBody(request))
+          const project = await identity.createProject({
+            workspaceId,
+            slug: requiredString(body, 'slug'),
+            name: requiredString(body, 'name')
+          })
+          sendJson(response, 201, project)
+          return
+        }
+      }
+
+      if (isV1 && segments[2] === 'projects' && segments[3] && segments[4] === 'modules') {
+        const project = await teams.getProject(segments[3]!)
+        if (!project) return sendProblem(response, 404, 'not_found', 'Project not found')
+
+        if (request.method === 'GET') {
+          if (await denied('read', project.workspaceId)) return
+          sendJson(response, 200, { items: await teams.listModules(project.id) })
+          return
+        }
+        if (request.method === 'POST') {
+          if (await denied('admin', project.workspaceId)) return
+          const body = asRecord(await readJsonBody(request))
+          const module = await identity.createModule({
+            projectId: project.id,
+            slug: requiredString(body, 'slug'),
+            name: requiredString(body, 'name')
+          })
+          sendJson(response, 201, module)
+          return
+        }
+      }
+
+      if (isV1 && segments[2] === 'workspaces' && segments[3] && segments[4] === 'members') {
+        const workspaceId = segments[3]
+        if (request.method === 'GET') {
+          if (await denied('read', workspaceId)) return
+          sendJson(response, 200, { items: await teams.listMembers(workspaceId) })
+          return
+        }
+        if (request.method === 'POST') {
+          if (await denied('admin', workspaceId)) return
+          const body = asRecord(await readJsonBody(request))
+          const membership = await identity.createMembership({
+            workspaceId,
+            principalId: requiredString(body, 'principalId'),
+            role: requiredString(body, 'role') as never,
+            moduleId: optionalString(body, 'moduleId') ?? null
+          })
+          sendJson(response, 201, membership)
+          return
+        }
+      }
+
+      if (isV1 && segments[2] === 'workspaces' && segments[3] && segments[4] === 'members' && segments[5]) {
+        const workspaceId = segments[3]!
+        if (request.method === 'DELETE') {
+          if (await denied('admin', workspaceId)) return
+          const removed = await teams.removeMembership(workspaceId, segments[5]!)
+          if (!removed) return sendProblem(response, 404, 'not_found', 'Membership not found')
+          sendJson(response, 200, { removed: true })
+          return
+        }
+      }
+
+      if (isV1 && segments[2] === 'workspaces' && segments[3] && segments[4] === 'invitations') {
+        const workspaceId = segments[3]!
+        if (request.method === 'POST') {
+          if (await denied('admin', workspaceId)) return
+          const body = asRecord(await readJsonBody(request))
+          const token = generateToken()
+          const expiresInHours = Number(body.expiresInHours ?? 168)
+          const expiresAt = new Date(Date.now() + expiresInHours * 3_600_000).toISOString()
+          const invitation = await teams.createInvitation({
+            workspaceId,
+            role: requiredString(body, 'role') as never,
+            moduleId: optionalString(body, 'moduleId') ?? null,
+            tokenHash: hashToken(token),
+            label: optionalString(body, 'label') ?? '',
+            createdBy: principal!.id,
+            expiresAt
+          })
+          sendJson(response, 201, {
+            id: invitation.id,
+            token,
+            role: invitation.role,
+            moduleId: invitation.moduleId,
+            expiresAt: invitation.expiresAt
+          })
+          return
+        }
+      }
+
+      if (request.method === 'POST' && url.pathname === '/api/v1/invitations/accept') {
+        if (!principal) {
+          return sendProblem(response, 401, 'unauthenticated', 'A bearer token is required')
+        }
+        const body = asRecord(await readJsonBody(request))
+        const invitation = await teams.findInvitation(hashToken(requiredString(body, 'token')))
+        if (!invitation || invitation.revokedAt || invitation.acceptedAt) {
+          return sendProblem(response, 404, 'invalid_invitation', 'Invitation is not usable')
+        }
+        if (new Date(invitation.expiresAt).getTime() <= Date.now()) {
+          return sendProblem(response, 410, 'invitation_expired', 'Invitation has expired')
+        }
+        await identity.createMembership({
+          workspaceId: invitation.workspaceId,
+          principalId: principal.id,
+          role: invitation.role,
+          moduleId: invitation.moduleId
+        })
+        await teams.acceptInvitation(invitation.id, principal.id)
+        const workspace = await identity.getWorkspace(invitation.workspaceId)
+        sendJson(response, 200, { workspace, role: invitation.role, moduleId: invitation.moduleId })
+        return
+      }
+
+      if (isV1 && segments[2] === 'workspaces' && segments[3] && segments[4] === 'radar') {
+        const workspaceId = segments[3]!
+        if (request.method === 'GET') {
+          if (await denied('read', workspaceId)) return
+          const modules = await teams.listModulesForWorkspace(workspaceId)
+          const summaries = await teams.listSummaries(workspaceId)
+          const byModule = new Map(summaries.map((summary) => [summary.moduleId, summary]))
+          sendJson(response, 200, {
+            items: modules.map((module) => ({
+              module,
+              summary: byModule.get(module.id) ?? null
+            }))
+          })
+          return
+        }
+      }
+
+      if (isV1 && segments[2] === 'modules' && segments[3] && segments[4] === 'summary') {
+        const module = await teams.getModule(segments[3]!)
+        if (!module) return sendProblem(response, 404, 'not_found', 'Module not found')
+        const project = await teams.getProject(module.projectId)
+        if (!project) return sendProblem(response, 404, 'not_found', 'Project not found')
+
+        if (request.method === 'PUT') {
+          if (await denied('admin', project.workspaceId, module.id)) return
+          const body = asRecord(await readJsonBody(request))
+          const summary = await teams.upsertSummary({
+            moduleId: module.id,
+            workspaceId: project.workspaceId,
+            summary: requiredString(body, 'summary'),
+            updatedBy: principal!.id
+          })
+          sendJson(response, 200, summary)
+          return
+        }
       }
 
       if (request.method === 'GET' && url.pathname === '/api/v1/search') {

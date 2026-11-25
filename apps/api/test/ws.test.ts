@@ -54,7 +54,7 @@ describe('websocket event bus', () => {
   it('replays missed events and then streams live ones', async () => {
     const bus = createEventBus()
     const store = stubStore([event(1), event(2)])
-    server = createApiServer({ version: '0.0.0', store, identity: {} as IdentityStore, bus })
+    server = createApiServer({ version: '0.0.0', store, identity: {} as IdentityStore, teams: {} as never, bus })
     closeWs = attachWebSocket({ server, store, bus }).close
 
     await new Promise<void>((resolve) => server!.listen(0, '127.0.0.1', resolve))
@@ -75,7 +75,7 @@ describe('websocket event bus', () => {
   it('closes a connection that does not name a workspace', async () => {
     const bus = createEventBus()
     const store = stubStore([])
-    server = createApiServer({ version: '0.0.0', store, identity: {} as IdentityStore, bus })
+    server = createApiServer({ version: '0.0.0', store, identity: {} as IdentityStore, teams: {} as never, bus })
     closeWs = attachWebSocket({ server, store, bus }).close
 
     await new Promise<void>((resolve) => server!.listen(0, '127.0.0.1', resolve))
