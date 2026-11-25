@@ -45,8 +45,10 @@ export interface GithubStore {
     fullName: string
     defaultBranch?: string
   }): Promise<GithubRepositoryRow>
+  getRepository(id: string): Promise<GithubRepositoryRow | null>
   listRepositories(workspaceId: string): Promise<GithubRepositoryRow[]>
   getRepositoryByFullName(fullName: string): Promise<GithubRepositoryRow | null>
+  touchRepositorySync(id: string, syncedAt?: string): Promise<GithubRepositoryRow | null>
   upsertObject(repoId: string, object: ProjectedInput): Promise<GithubObjectRow>
   listObjects(workspaceId: string, repoId?: string): Promise<GithubObjectRow[]>
   getObject(id: string): Promise<GithubObjectRow | null>
@@ -111,6 +113,11 @@ function createPgGithubStore(handle: Extract<DbHandle, { dialect: 'postgres' }>)
       return (await this.getRepositoryByFullName(row.fullName)) ?? row
     },
 
+    async getRepository(id) {
+      const { rows } = await pool.query('SELECT * FROM github_repositories WHERE id = $1', [id])
+      return rows[0] ? mapRepo(rows[0] as Record<string, unknown>) : null
+    },
+
     async listRepositories(workspaceId) {
       const { rows } = await pool.query(
         'SELECT * FROM github_repositories WHERE workspace_id = $1 ORDER BY full_name',
@@ -121,6 +128,14 @@ function createPgGithubStore(handle: Extract<DbHandle, { dialect: 'postgres' }>)
 
     async getRepositoryByFullName(fullName) {
       const { rows } = await pool.query('SELECT * FROM github_repositories WHERE full_name = $1', [fullName])
+      return rows[0] ? mapRepo(rows[0] as Record<string, unknown>) : null
+    },
+
+    async touchRepositorySync(id, syncedAt = now()) {
+      const { rows } = await pool.query(
+        'UPDATE github_repositories SET last_synced_at = $2 WHERE id = $1 RETURNING *',
+        [id, syncedAt]
+      )
       return rows[0] ? mapRepo(rows[0] as Record<string, unknown>) : null
     },
 
@@ -205,12 +220,23 @@ function createSqliteGithubStore(handle: Extract<DbHandle, { dialect: 'sqlite' }
       return mapRepo(row as Record<string, unknown>)
     },
 
+    async getRepository(id) {
+      const row = raw.prepare('SELECT * FROM github_repositories WHERE id = ?').get(id)
+      return row ? mapRepo(row as Record<string, unknown>) : null
+    },
+
     async listRepositories(workspaceId) {
       return all('SELECT * FROM github_repositories WHERE workspace_id = ? ORDER BY full_name', workspaceId).map(mapRepo)
     },
 
     async getRepositoryByFullName(fullName) {
       const row = raw.prepare('SELECT * FROM github_repositories WHERE full_name = ?').get(fullName)
+      return row ? mapRepo(row as Record<string, unknown>) : null
+    },
+
+    async touchRepositorySync(id, syncedAt = now()) {
+      raw.prepare('UPDATE github_repositories SET last_synced_at = ? WHERE id = ?').run(syncedAt, id)
+      const row = raw.prepare('SELECT * FROM github_repositories WHERE id = ?').get(id)
       return row ? mapRepo(row as Record<string, unknown>) : null
     },
 

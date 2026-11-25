@@ -876,6 +876,58 @@ function suite(name: string, make: () => Promise<Fixture>): void {
       expect(await nbStore.getSource(src2.id)).toBeNull()
       expect(await nbStore.listChunksForSelectedSources(nb1.id)).toEqual([])
     })
+
+    it('verifies ledger hash chain integrity and detects tampered payloads (#45)', async () => {
+      const scope = fixture.scope()
+      const ledger = createLedgerStore(fixture.handle)
+
+      expect(await ledger.verifyChain(scope.workspaceId)).toEqual({
+        valid: true,
+        checkedCount: 0,
+        brokenAtSeq: null,
+        reason: null
+      })
+
+      const created = await page({ key: 'ledger/verify-1', title: 'One' })
+      await store.update({
+        id: created.id,
+        expectedVersion: 1,
+        authorPrincipalId: scope.principalId,
+        patch: { title: 'Two' }
+      })
+      await store.update({
+        id: created.id,
+        expectedVersion: 2,
+        authorPrincipalId: scope.principalId,
+        patch: { title: 'Three' }
+      })
+
+      expect(await ledger.verifyChain(scope.workspaceId)).toEqual({
+        valid: true,
+        checkedCount: 3,
+        brokenAtSeq: null,
+        reason: null
+      })
+
+      const tamperedPayload = JSON.stringify({ nodeId: created.id, tampered: true })
+      if (fixture.handle.dialect === 'sqlite') {
+        fixture.handle.raw
+          .prepare('UPDATE events SET payload_json = ? WHERE workspace_id = ? AND seq = 2')
+          .run(tamperedPayload, scope.workspaceId)
+      } else {
+        await fixture.handle.pool.query(
+          'UPDATE events SET payload_json = $1::jsonb WHERE workspace_id = $2 AND seq = 2',
+          [tamperedPayload, scope.workspaceId]
+        )
+      }
+
+      expect(await ledger.verifyChain(scope.workspaceId)).toEqual({
+        valid: false,
+        checkedCount: 1,
+        brokenAtSeq: 2,
+        reason: 'hash_mismatch'
+      })
+    })
   })
 }
 
