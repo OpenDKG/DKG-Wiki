@@ -17,7 +17,8 @@
     "dev:api": "pnpm --filter @opendkg/api dev",
     "dev:web": "pnpm --filter @opendkg/web dev",
     "build:web": "pnpm --filter @opendkg/web build",
-    "smoke:dkg": "tsx scripts/dkg-live-smoke.mjs"
+    "smoke:dkg": "tsx scripts/dkg-live-smoke.mjs",
+    "drill:restore": "tsx scripts/restore-drill.mjs"
   },
   "devDependencies": {
     "@types/better-sqlite3": "^9.6.0",
