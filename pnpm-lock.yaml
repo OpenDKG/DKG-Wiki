@@ -59,12 +59,18 @@ importers:
 
   apps/cli:
     dependencies:
+      '@opendkg/api':
+        specifier: workspace:*
+        version: link:../api
       '@opendkg/core':
         specifier: workspace:*
         version: link:../../packages/core
       '@opendkg/db':
         specifier: workspace:*
         version: link:../../packages/db
+      '@opendkg/dkg-memory':
+        specifier: workspace:*
+        version: link:../../packages/dkg-memory
       '@opendkg/identity':
         specifier: workspace:*
         version: link:../../packages/identity

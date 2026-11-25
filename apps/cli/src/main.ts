@@ -1,5 +1,7 @@
 import { doctor } from './doctor.js'
 import { init } from './init.js'
+import { join, setup } from './onboard.js'
+import { serve } from './serve.js'
 import { exportToFile, importFromFile } from './transfer.js'
 
 function arg(name: string): string | undefined {
@@ -11,12 +13,15 @@ const help = `opendkg — OpenDKG Workspace
 
 Usage:
   opendkg init    [--database <url>] [--workspace <name>] [--slug <slug>] [--admin <name>]
+  opendkg setup   [--database <url>] [--workspace <name>] [--slug <slug>] [--admin <name>] [--project <name>] [--module <name>]
+  opendkg serve   [--database <url>] [--host <host>] [--port <port>] [--web-dir <dir>]
+  opendkg join    --api <url> --invite <token> --token <bearer>
   opendkg doctor  [--database <url>]
   opendkg export  [--database <url>] [--out <file>]
   opendkg import  [--database <url>] --in <file>
 
 DATABASE_URL defaults to ./opendkg.db (SQLite) and accepts postgres:// URLs.
-The token printed by init is shown once; only its hash is stored.
+The token printed by init/setup is shown once; only its hash is stored.
 `
 
 async function main(): Promise<void> {
@@ -31,6 +36,46 @@ async function main(): Promise<void> {
         workspaceSlug: arg('slug'),
         adminName: arg('admin')
       })
+      console.log(JSON.stringify(result, null, 2))
+      return
+    }
+    case 'setup': {
+      const result = await setup({
+        databaseUrl,
+        workspaceName: arg('workspace'),
+        workspaceSlug: arg('slug'),
+        adminName: arg('admin'),
+        projectName: arg('project'),
+        moduleName: arg('module')
+      })
+      console.log(JSON.stringify(result, null, 2))
+      return
+    }
+    case 'serve': {
+      const portArg = arg('port')
+      const running = await serve({
+        databaseUrl,
+        host: arg('host'),
+        port: portArg !== undefined ? Number(portArg) : undefined,
+        webDir: arg('web-dir')
+      })
+      console.log(`opendkg serving on ${running.url}`)
+      const shutdown = async (): Promise<void> => {
+        await running.close()
+        process.exit(0)
+      }
+      process.on('SIGINT', () => void shutdown())
+      process.on('SIGTERM', () => void shutdown())
+      return
+    }
+    case 'join': {
+      const apiUrl = arg('api')
+      const inviteToken = arg('invite') ?? arg('invite-token')
+      const bearerToken = arg('token') ?? arg('bearer-token')
+      if (!apiUrl) throw new Error('--api <url> is required')
+      if (!inviteToken) throw new Error('--invite <token> is required')
+      if (!bearerToken) throw new Error('--token <bearer> is required')
+      const result = await join({ apiUrl, inviteToken, bearerToken })
       console.log(JSON.stringify(result, null, 2))
       return
     }

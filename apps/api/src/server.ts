@@ -1,7 +1,6 @@
 import { randomUUID } from 'node:crypto'
 import { createServer, type IncomingMessage, type Server } from 'node:http'
 import { canonicalJson, fractionalMidpoint, numberToPinKey, sha256Hex } from '@opendkg/core'
-import type { LinkRelation } from '@opendkg/shared'
 import {
   DuplicateLinkError,
   DuplicateMembershipError,
@@ -40,16 +39,26 @@ import { handleGithubExtra } from './routes/github-extra.js'
 import { handleLedgerVerify } from './routes/ledger-verify.js'
 import { handleMemoryRoutes, resolveNodeProvenance } from './routes/memory.js'
 import { handleNotebookRoutes } from './routes/notebooks.js'
-import { ROLES, authorize, generateToken, hashToken, principalForToken, type Action, type Role } from '@opendkg/identity'
+import { authorize, generateToken, hashToken, principalForToken, type Action } from '@opendkg/identity'
 import { capabilitiesFor, mapEvent, verifySignature } from '@opendkg/github'
 import {
-  TASK_STATUSES,
   canAcknowledge,
   canClose,
   guardTransition,
   validateHandoff,
   type TaskStatus
 } from '@opendkg/agents'
+import {
+  ValidationError,
+  parseLimitQuery,
+  parseOffsetQuery,
+  validateCreateLinkBody,
+  validateCreateNodeBody,
+  validatePatchNodeBody,
+  validatePositiveInt,
+  validateRole,
+  validateTaskTransitionBody
+} from './validation.js'
 
 export type { ApiOptions } from './http.js'
 
@@ -345,10 +354,7 @@ export function createApiServer(options: ApiOptions): Server {
             return sendProblem(response, 403, 'human_approval_required', 'Membership changes require a human admin')
           }
           const body = asRecord(await readJsonBody(request))
-          const role = requiredString(body, 'role')
-          if (!ROLES.includes(role as Role)) {
-            return sendProblem(response, 400, 'invalid_role', 'Role must be viewer, member, maintainer or admin')
-          }
+          const role = validateRole(body.role)
           const principalId = requiredString(body, 'principalId')
           const targetPrincipal = await identity.getPrincipal(principalId)
           if (!targetPrincipal) {
@@ -359,7 +365,7 @@ export function createApiServer(options: ApiOptions): Server {
           const membership = await identity.createMembership({
             workspaceId,
             principalId,
-            role: role as Role,
+            role,
             moduleId
           })
           sendJson(response, 201, membership)
@@ -397,10 +403,7 @@ export function createApiServer(options: ApiOptions): Server {
             return sendProblem(response, 403, 'human_approval_required', 'Invitations require a human admin')
           }
           const body = asRecord(await readJsonBody(request))
-          const role = requiredString(body, 'role')
-          if (!ROLES.includes(role as Role)) {
-            return sendProblem(response, 400, 'invalid_role', 'Role must be viewer, member, maintainer or admin')
-          }
+          const role = validateRole(body.role)
           const rawHours = body.expiresInHours ?? 168
           const expiresInHours = typeof rawHours === 'number' ? rawHours : Number(rawHours)
           if (!Number.isFinite(expiresInHours) || expiresInHours <= 0 || expiresInHours > 8760) {
@@ -412,7 +415,7 @@ export function createApiServer(options: ApiOptions): Server {
           const expiresAt = new Date(Date.now() + expiresInHours * 3_600_000).toISOString()
           const invitation = await teams.createInvitation({
             workspaceId,
-            role: role as Role,
+            role,
             moduleId,
             tokenHash: hashToken(token),
             label: optionalString(body, 'label') ?? '',
@@ -626,7 +629,7 @@ export function createApiServer(options: ApiOptions): Server {
             workspaceId,
             moduleId,
             q,
-            limit: Number(url.searchParams.get('limit') ?? 20)
+            limit: parseLimitQuery(url.searchParams.get('limit'), 20)
           })
         })
         return
@@ -646,8 +649,8 @@ export function createApiServer(options: ApiOptions): Server {
             moduleId: scope.moduleId,
             allowedModuleIds: scope.allowedModuleIds,
             includeDeleted: url.searchParams.get('includeDeleted') === 'true',
-            limit: parsePositiveLimit(url.searchParams.get('limit'), 50),
-            offset: parseOffset(url.searchParams.get('offset'))
+            limit: parseLimitQuery(url.searchParams.get('limit'), 50),
+            offset: parseOffsetQuery(url.searchParams.get('offset'))
           }),
           nextCursor: null
         })
@@ -660,18 +663,14 @@ export function createApiServer(options: ApiOptions): Server {
           return
         }
         const body = asRecord(await readJsonBody(request))
-        const workspaceId = requiredString(body, 'workspaceId')
-        const projectId = requiredString(body, 'projectId')
-        const moduleId = optionalString(body, 'moduleId') ?? null
-        if (await denied('write', workspaceId, moduleId)) return
-        if (!(await verifyHierarchy(workspaceId, projectId, moduleId))) return
+        const input = validateCreateNodeBody(body)
+        if (await denied('write', input.workspaceId, input.moduleId)) return
+        if (!(await verifyHierarchy(input.workspaceId, input.projectId, input.moduleId))) return
 
-        const type = requiredString(body, 'type')
-        const status = requiredString(body, 'status')
         if (
           principal.kind !== 'human' &&
-          PROTECTED_KNOWLEDGE_TYPES.has(type) &&
-          PUBLISHED_STATUSES.has(status)
+          PROTECTED_KNOWLEDGE_TYPES.has(input.type) &&
+          PUBLISHED_STATUSES.has(input.status)
         ) {
           return sendProblem(
             response,
@@ -682,17 +681,17 @@ export function createApiServer(options: ApiOptions): Server {
         }
 
         const node = await store.create({
-          type: type as never,
-          workspaceId,
-          projectId,
-          moduleId,
-          key: requiredString(body, 'key'),
-          title: optionalString(body, 'title'),
-          body: optionalString(body, 'body'),
-          status,
+          type: input.type,
+          workspaceId: input.workspaceId,
+          projectId: input.projectId,
+          moduleId: input.moduleId,
+          key: input.key,
+          title: input.title,
+          body: input.body,
+          status: input.status,
           createdBy: principal.id,
-          meta: (body.meta as Record<string, unknown> | undefined) ?? {},
-          causeNodeId: optionalString(body, 'causeNodeId') ?? null
+          meta: input.meta,
+          causeNodeId: input.causeNodeId
         })
         if (node.type === 'note' && notes) {
           const rawVerification = typeof node.meta.verificationStatus === 'string' ? node.meta.verificationStatus : undefined
@@ -762,22 +761,18 @@ export function createApiServer(options: ApiOptions): Server {
           }
 
           const body = asRecord(await readJsonBody(request))
-          const nextStatus = optionalString(body, 'status')
-          const nextKey = optionalString(body, 'key')
-          const hasModuleId = Object.prototype.hasOwnProperty.call(body, 'moduleId')
-          let nextModuleId: string | null | undefined = undefined
-          if (hasModuleId) {
-            if (body.moduleId !== null && typeof body.moduleId !== 'string') {
-              return sendProblem(response, 400, 'invalid_scope', 'moduleId must be a string or null')
+          const patchInput = validatePatchNodeBody(body)
+          if (patchInput.hasModuleId) {
+            if (!(await verifyHierarchy(node.workspaceId, node.projectId, patchInput.moduleId ?? null))) return
+            if (patchInput.moduleId !== node.moduleId && (await denied('write', node.workspaceId, patchInput.moduleId ?? null))) {
+              return
             }
-            nextModuleId = body.moduleId
-            if (!(await verifyHierarchy(node.workspaceId, node.projectId, nextModuleId))) return
-            if (nextModuleId !== node.moduleId && (await denied('write', node.workspaceId, nextModuleId))) return
           }
           if (
             principal!.kind !== 'human' &&
             PROTECTED_KNOWLEDGE_TYPES.has(node.type) &&
-            (PUBLISHED_STATUSES.has(node.status) || (nextStatus !== undefined && PUBLISHED_STATUSES.has(nextStatus)))
+            (PUBLISHED_STATUSES.has(node.status) ||
+              (patchInput.status !== undefined && PUBLISHED_STATUSES.has(patchInput.status)))
           ) {
             return sendProblem(
               response,
@@ -790,14 +785,14 @@ export function createApiServer(options: ApiOptions): Server {
             id,
             expectedVersion,
             authorPrincipalId: principal!.id,
-            causeNodeId: optionalString(body, 'causeNodeId') ?? null,
+            causeNodeId: patchInput.causeNodeId ?? null,
             patch: {
-              key: nextKey,
-              title: optionalString(body, 'title'),
-              body: optionalString(body, 'body'),
-              status: optionalString(body, 'status'),
-              moduleId: nextModuleId,
-              meta: body.meta as Record<string, unknown> | undefined
+              key: patchInput.key,
+              title: patchInput.title,
+              body: patchInput.body,
+              status: patchInput.status,
+              moduleId: patchInput.moduleId,
+              meta: patchInput.meta
             }
           })
           if (updated.type === 'note' && notes) {
@@ -830,8 +825,8 @@ export function createApiServer(options: ApiOptions): Server {
         if (child === 'links' && request.method === 'POST') {
           if (await denied('write', node.workspaceId, node.moduleId)) return
           const body = asRecord(await readJsonBody(request))
-          const toNodeId = requiredString(body, 'toNodeId')
-          const target = await store.get(toNodeId)
+          const input = validateCreateLinkBody(body)
+          const target = await store.get(input.toNodeId)
           if (!target || target.deletedAt) {
             return sendProblem(response, 404, 'not_found', 'Target node not found')
           }
@@ -841,9 +836,10 @@ export function createApiServer(options: ApiOptions): Server {
           if (await denied('read', target.workspaceId, target.moduleId)) return
           const link = await store.link({
             fromNodeId: id,
-            toNodeId,
-            relation: requiredString(body, 'relation') as LinkRelation,
-            createdBy: principal!.id
+            toNodeId: input.toNodeId,
+            relation: input.relation,
+            createdBy: principal!.id,
+            meta: input.meta
           })
           await publishLatest(options.bus, store, node.workspaceId)
           sendJson(response, 201, link)
@@ -938,8 +934,8 @@ export function createApiServer(options: ApiOptions): Server {
             type: 'message',
             metaEquals: { threadNodeId: id },
             orderBy: 'created_asc',
-            limit: parsePositiveLimit(url.searchParams.get('limit'), 100),
-            offset: parseOffset(url.searchParams.get('offset'))
+            limit: parseLimitQuery(url.searchParams.get('limit'), 100),
+            offset: parseOffsetQuery(url.searchParams.get('offset'))
           })
           sendJson(response, 200, { items: messages })
           return
@@ -1041,8 +1037,8 @@ export function createApiServer(options: ApiOptions): Server {
         const tag = url.searchParams.get('tag') ?? undefined
         const pinnedParam = url.searchParams.get('pinned')
         const pinned = pinnedParam === 'true' ? true : pinnedParam === 'false' ? false : undefined
-        const limit = parsePositiveLimit(url.searchParams.get('limit'), 100)
-        const offset = parseOffset(url.searchParams.get('offset'))
+        const limit = parseLimitQuery(url.searchParams.get('limit'), 100)
+        const offset = parseOffsetQuery(url.searchParams.get('offset'))
 
         if (notes) {
           const items = await notes.queryNotes({
@@ -1340,8 +1336,8 @@ export function createApiServer(options: ApiOptions): Server {
           allowedModuleIds: scope.allowedModuleIds,
           status,
           metaEquals: assignee ? { assignee } : undefined,
-          limit: parsePositiveLimit(url.searchParams.get('limit'), 100),
-          offset: parseOffset(url.searchParams.get('offset'))
+          limit: parseLimitQuery(url.searchParams.get('limit'), 100),
+          offset: parseOffsetQuery(url.searchParams.get('offset'))
         })
         sendJson(response, 200, { items })
         return
@@ -1390,13 +1386,9 @@ export function createApiServer(options: ApiOptions): Server {
         if (await denied('write', task.workspaceId, task.moduleId)) return
 
         const body = asRecord(await readJsonBody(request))
-        const to = requiredString(body, 'to') as TaskStatus
-        if (!TASK_STATUSES.includes(to)) {
-          return sendProblem(response, 400, 'unknown_status', 'Not a task status')
-        }
+        const { to, reason } = validateTaskTransitionBody(body)
 
         const hasArtifacts = (await store.links(task.id)).outgoing.length > 0
-        const reason = optionalString(body, 'reason') ?? null
         const refusal = guardTransition({
           from: task.status as TaskStatus,
           to,
@@ -1481,8 +1473,8 @@ export function createApiServer(options: ApiOptions): Server {
           allowedModuleIds: scope.allowedModuleIds,
           excludeStatus: 'closed',
           metaEquals: { toPrincipalId: principal.id },
-          limit: parsePositiveLimit(url.searchParams.get('limit'), 100),
-          offset: parseOffset(url.searchParams.get('offset'))
+          limit: parseLimitQuery(url.searchParams.get('limit'), 100),
+          offset: parseOffsetQuery(url.searchParams.get('offset'))
         })
         sendJson(response, 200, { items })
         return
@@ -1681,7 +1673,7 @@ export function createApiServer(options: ApiOptions): Server {
             type: url.searchParams.get('type') ?? undefined,
             from: url.searchParams.get('from') ?? undefined,
             to: url.searchParams.get('to') ?? undefined,
-            limit: Number(url.searchParams.get('limit') ?? 100)
+            limit: parseLimitQuery(url.searchParams.get('limit'), 100)
           })
         })
         return
@@ -1709,10 +1701,7 @@ export function createApiServer(options: ApiOptions): Server {
         if (node.deletedAt) return sendProblem(response, 409, 'node_deleted', 'Restore the node first')
 
         const body = asRecord(await readJsonBody(request))
-        const version = Number(body.version)
-        if (!Number.isInteger(version) || version < 1) {
-          return sendProblem(response, 400, 'invalid_version', 'version must be a positive integer')
-        }
+        const version = validatePositiveInt(body.version, 'version')
         if (version === node.version) {
           return sendProblem(response, 409, 'nothing_to_rollback', 'That is the current version')
         }
@@ -1784,6 +1773,10 @@ export function createApiServer(options: ApiOptions): Server {
       }
       if (error instanceof NodeNotFoundError) {
         sendProblem(response, 404, 'not_found', 'Node not found', error.message)
+        return
+      }
+      if (error instanceof ValidationError) {
+        sendProblem(response, 400, 'invalid_request', 'Invalid request', error.message)
         return
       }
       if (error instanceof SyntaxError) {

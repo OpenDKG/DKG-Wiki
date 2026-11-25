@@ -2022,3 +2022,92 @@ describe('radar subscriptions, invitations list/revoke, smart notes, enrichment,
     expect(newTargetBacklinks.items.map((b) => `${b.relation}:${b.node.id}`)).toEqual([`mentions:${page.id}`])
   })
 })
+
+describe('strict HTTP boundary validation (#78)', () => {
+  it('returns RFC 9457 400 invalid_request for invalid enums, bounds, and empty key/title', async () => {
+    const badType = await fetch(`${ctx.base}/api/v1/nodes`, {
+      method: 'POST',
+      headers: auth(ctx.tokens.member),
+      body: nodeBody({ type: 'bogus_type', key: 'valid/key' })
+    })
+    expect(badType.status).toBe(400)
+    expect(badType.headers.get('content-type')).toContain('application/problem+json')
+    expect((await badType.json()) as { code: string }).toMatchObject({ code: 'invalid_request' })
+
+    const emptyKey = await fetch(`${ctx.base}/api/v1/nodes`, {
+      method: 'POST',
+      headers: auth(ctx.tokens.member),
+      body: nodeBody({ key: '   ' })
+    })
+    expect(emptyKey.status).toBe(400)
+    expect((await emptyKey.json()) as { code: string }).toMatchObject({ code: 'invalid_request' })
+
+    const emptyTitle = await fetch(`${ctx.base}/api/v1/nodes`, {
+      method: 'POST',
+      headers: auth(ctx.tokens.member),
+      body: nodeBody({ key: 'valid/title-check', title: '   ' })
+    })
+    expect(emptyTitle.status).toBe(400)
+    expect((await emptyTitle.json()) as { code: string }).toMatchObject({ code: 'invalid_request' })
+
+    const created = (await (
+      await fetch(`${ctx.base}/api/v1/nodes`, {
+        method: 'POST',
+        headers: auth(ctx.tokens.member),
+        body: nodeBody({ key: 'valid/node-1', title: 'Valid Node' })
+      })
+    ).json()) as NodeEnvelope
+
+    const badPatchTitle = await fetch(`${ctx.base}/api/v1/nodes/${created.id}`, {
+      method: 'PATCH',
+      headers: { ...auth(ctx.tokens.member), 'if-match': '"1"' },
+      body: JSON.stringify({ title: '' })
+    })
+    expect(badPatchTitle.status).toBe(400)
+    expect((await badPatchTitle.json()) as { code: string }).toMatchObject({ code: 'invalid_request' })
+
+    const badRelation = await fetch(`${ctx.base}/api/v1/nodes/${created.id}/links`, {
+      method: 'POST',
+      headers: auth(ctx.tokens.member),
+      body: JSON.stringify({ toNodeId: created.id, relation: 'not_a_relation' })
+    })
+    expect(badRelation.status).toBe(400)
+    expect((await badRelation.json()) as { code: string }).toMatchObject({ code: 'invalid_request' })
+
+    const task = (await (
+      await fetch(`${ctx.base}/api/v1/tasks`, {
+        method: 'POST',
+        headers: auth(ctx.tokens.member),
+        body: JSON.stringify({ workspaceId: ctx.ids.workspaceId, projectId: ctx.ids.projectId, title: 'T1' })
+      })
+    ).json()) as NodeEnvelope
+
+    const badTransition = await fetch(`${ctx.base}/api/v1/tasks/${task.id}/transition`, {
+      method: 'POST',
+      headers: auth(ctx.tokens.member),
+      body: JSON.stringify({ to: 'flying' })
+    })
+    expect(badTransition.status).toBe(400)
+    expect((await badTransition.json()) as { code: string }).toMatchObject({ code: 'invalid_request' })
+
+    const badLimit = await fetch(`${ctx.base}/api/v1/nodes?workspaceId=${ctx.ids.workspaceId}&limit=0`, {
+      headers: auth(ctx.tokens.viewer)
+    })
+    expect(badLimit.status).toBe(400)
+    expect((await badLimit.json()) as { code: string }).toMatchObject({ code: 'invalid_request' })
+
+    const badOffset = await fetch(`${ctx.base}/api/v1/nodes?workspaceId=${ctx.ids.workspaceId}&offset=-2`, {
+      headers: auth(ctx.tokens.viewer)
+    })
+    expect(badOffset.status).toBe(400)
+    expect((await badOffset.json()) as { code: string }).toMatchObject({ code: 'invalid_request' })
+
+    const badRollbackVersion = await fetch(`${ctx.base}/api/v1/nodes/${created.id}/rollback`, {
+      method: 'POST',
+      headers: auth(ctx.tokens.member),
+      body: JSON.stringify({ version: 0 })
+    })
+    expect(badRollbackVersion.status).toBe(400)
+    expect((await badRollbackVersion.json()) as { code: string }).toMatchObject({ code: 'invalid_request' })
+  })
+})
