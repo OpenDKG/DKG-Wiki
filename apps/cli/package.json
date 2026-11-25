@@ -1,0 +1,20 @@
+{
+  "name": "@opendkg/cli",
+  "version": "0.0.0",
+  "private": true,
+  "type": "module",
+  "main": "./src/main.ts",
+  "bin": {
+    "opendkg": "./src/main.ts"
+  },
+  "scripts": {
+    "typecheck": "tsc --noEmit",
+    "test": "vitest run",
+    "start": "tsx src/main.ts"
+  },
+  "dependencies": {
+    "@opendkg/core": "workspace:*",
+    "@opendkg/db": "workspace:*",
+    "@opendkg/identity": "workspace:*"
+  }
+}
