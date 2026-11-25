@@ -5,14 +5,37 @@ import type { AuditEvent, IdentityStore, NodeStore, WhiteboardStore } from '@ope
 import { authorize, hashToken, principalForToken } from '@opendkg/identity'
 import { getOrCreateWhiteboardHub, type WhiteboardAwarenessPayload, type WhiteboardHub } from './whiteboard-hub.js'
 
+export interface SyncTelemetryEvent {
+  workspaceId: string
+  nodeId?: string | null
+  moduleId?: string | null
+  kind: string
+  revisionId?: string
+  peerId?: string
+  bundleId?: string
+  tier?: 'local' | 'wm' | 'swm' | 'archive'
+  deliveryState?: string
+  dkgRef?: string | null
+  archiveState?: 'PENDING' | 'CONFIRMED' | 'FAILED' | null
+  lastError?: string | null
+  verifiedAckCount?: number
+  expectedPeerCount?: number
+  peerSet?: string[]
+  nodeIds?: string[]
+  timestamp: string
+}
+
 export interface EventBus {
   publish(event: AuditEvent): void
   subscribe(listener: (event: AuditEvent) => void): () => void
+  publishTelemetry?(telemetry: SyncTelemetryEvent): void
+  subscribeTelemetry?(listener: (telemetry: SyncTelemetryEvent) => void): () => void
 }
 
 /** In-process fan-out. Every event it carries is already durable in `events`. */
 export function createEventBus(): EventBus {
   const listeners = new Set<(event: AuditEvent) => void>()
+  const telemetryListeners = new Set<(telemetry: SyncTelemetryEvent) => void>()
   return {
     publish(event) {
       for (const listener of listeners) listener(event)
@@ -20,6 +43,13 @@ export function createEventBus(): EventBus {
     subscribe(listener) {
       listeners.add(listener)
       return () => listeners.delete(listener)
+    },
+    publishTelemetry(telemetry) {
+      for (const listener of telemetryListeners) listener(telemetry)
+    },
+    subscribeTelemetry(listener) {
+      telemetryListeners.add(listener)
+      return () => telemetryListeners.delete(listener)
     }
   }
 }
@@ -114,6 +144,13 @@ export function attachWebSocket(input: {
         return
       }
 
+      const rawModuleId = url.searchParams.get('moduleId')
+      if (rawModuleId === '') {
+        socket.close(1008, 'moduleId must not be empty')
+        return
+      }
+      const moduleIdParam = rawModuleId
+
       const sinceRaw = url.searchParams.get('since')
       const since = sinceRaw === null ? 0 : Number(sinceRaw)
       if (!Number.isInteger(since) || since < 0) {
@@ -157,6 +194,15 @@ export function attachWebSocket(input: {
           socket.close(1008, 'forbidden')
           return
         }
+      } else if (moduleIdParam) {
+        const allowed = await authorize(input.identity, principal.id, 'read', {
+          workspaceId,
+          moduleId: moduleIdParam
+        })
+        if (!allowed) {
+          socket.close(1008, 'forbidden')
+          return
+        }
       } else {
         const allowed = await authorize(input.identity, principal.id, 'read', { workspaceId })
         if (!allowed) {
@@ -170,6 +216,10 @@ export function attachWebSocket(input: {
 
       const matchesFilter = (event: AuditEvent): boolean => {
         if (event.workspaceId !== workspaceId) return false
+        if (moduleIdParam) {
+          const evtModuleId = typeof event.payload?.moduleId === 'string' ? event.payload.moduleId : null
+          if (evtModuleId !== null && evtModuleId !== moduleIdParam) return false
+        }
         if (subscribedNodeIds.size === 0) return !whiteboardId && !hasTopicNodeFilter
         return (
           (event.nodeId !== null && subscribedNodeIds.has(event.nodeId)) ||
@@ -177,10 +227,33 @@ export function attachWebSocket(input: {
         )
       }
 
+      const telemetryMatchesAndAuthorized = async (telemetry: SyncTelemetryEvent): Promise<boolean> => {
+        if (whiteboardId || telemetry.workspaceId !== workspaceId) return false
+        if (subscribedNodeIds.size > 0 || hasTopicNodeFilter) {
+          const hitsPrimary = Boolean(telemetry.nodeId && subscribedNodeIds.has(telemetry.nodeId))
+          const hitsList = Boolean(telemetry.nodeIds?.some((id) => subscribedNodeIds.has(id)))
+          if (!hitsPrimary && !hitsList) return false
+        }
+        let targetModuleId: string | null = telemetry.moduleId ?? null
+        if (targetModuleId === null && telemetry.nodeId && typeof input.store.get === 'function') {
+          const targetNode = await input.store.get(telemetry.nodeId)
+          if (!targetNode || targetNode.workspaceId !== workspaceId) return false
+          targetModuleId = targetNode.moduleId
+        }
+        if (moduleIdParam && targetModuleId !== moduleIdParam) {
+          return false
+        }
+        return authorize(input.identity, principal.id, 'read', {
+          workspaceId,
+          moduleId: targetModuleId
+        })
+      }
+
       let closed = false
       let replaying = !whiteboardId
       let lastSeq = since
       const buffered: AuditEvent[] = []
+      const bufferedTelemetry: SyncTelemetryEvent[] = []
       const send = (payload: unknown) => {
         if (!closed && socket.readyState === socket.OPEN) {
           socket.send(JSON.stringify(payload))
@@ -198,12 +271,26 @@ export function attachWebSocket(input: {
         send({ type: 'event', seq: event.seq, event })
       })
 
+      const unsubscribeTelemetry = input.bus.subscribeTelemetry?.((telemetry) => {
+        void (async () => {
+          if (closed) return
+          const ok = await telemetryMatchesAndAuthorized(telemetry)
+          if (!ok || closed) return
+          if (replaying) {
+            bufferedTelemetry.push(telemetry)
+            return
+          }
+          send({ type: 'sync.telemetry', telemetry })
+        })()
+      })
+
       const clientId = randomUUID()
       let leaveWhiteboard: (() => void) | null = null
 
       const cleanup = () => {
         closed = true
         unsubscribe()
+        unsubscribeTelemetry?.()
         leaveWhiteboard?.()
         leaveWhiteboard = null
       }
@@ -377,6 +464,10 @@ export function attachWebSocket(input: {
         }
       }
       replaying = false
+      while (bufferedTelemetry.length > 0) {
+        const telemetry = bufferedTelemetry.shift()!
+        send({ type: 'sync.telemetry', telemetry })
+      }
     })().catch(() => {
       if (socket.readyState === socket.OPEN) socket.close(1011, 'internal error')
     })

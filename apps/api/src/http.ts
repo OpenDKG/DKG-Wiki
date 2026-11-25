@@ -69,8 +69,15 @@ export interface ApiOptions {
   readonly githubSecret?: string
   readonly corsOrigin?: string
   readonly isReady?: () => boolean | Promise<boolean>
-  readonly bus?: { publish(event: unknown): void }
+  readonly bus?: {
+    publish(event: unknown): void
+    publishTelemetry?(telemetry: unknown): void
+  }
 }
+
+export type ReadableScopeResult =
+  | { ok: true; moduleId?: string; allowedModuleIds?: string[] }
+  | { ok: false }
 
 export interface RouteContext {
   readonly request: IncomingMessage
@@ -81,6 +88,10 @@ export interface RouteContext {
   readonly options: ApiOptions
   readonly presence: PresenceTracker
   readonly denied: (action: Action, workspaceId: string, moduleId?: string | null) => Promise<boolean>
+  readonly resolveReadableScope?: (
+    workspaceId: string,
+    requestedModuleId?: string | null
+  ) => Promise<ReadableScopeResult>
   readonly publishLatest: (workspaceId: string) => Promise<void>
   readonly getGithubReconciler?: () => GithubReconciler
   readonly getGraphComputer?: () => GraphComputerClient
