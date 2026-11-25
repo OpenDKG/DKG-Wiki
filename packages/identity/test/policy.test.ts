@@ -99,6 +99,47 @@ describe('authorize', () => {
     handle.raw.prepare("UPDATE principals SET status = 'revoked' WHERE id = ?").run(member.id)
     expect(await authorize(store, agentOfMember.id, 'read', resource())).toBe(false)
   })
+
+  it('fails closed on ownerless agent, missing owner, ownership cycles, and depth >= 5', async () => {
+    const orphanAgent = await store.createPrincipal({
+      kind: 'agent',
+      displayName: 'Orphan',
+      ownerPrincipalId: null
+    })
+    await store.createMembership({ workspaceId, principalId: orphanAgent.id, role: 'admin' })
+    expect(await effectiveRank(store, orphanAgent.id, resource())).toBe(0)
+
+    const ghostOwnerAgent = await store.createPrincipal({
+      kind: 'agent',
+      displayName: 'GhostOwner',
+      ownerPrincipalId: 'missing-principal-id'
+    })
+    await store.createMembership({ workspaceId, principalId: ghostOwnerAgent.id, role: 'admin' })
+    expect(await effectiveRank(store, ghostOwnerAgent.id, resource())).toBe(0)
+
+    const cycleA = await store.createPrincipal({ kind: 'agent', displayName: 'CycleA' })
+    const cycleB = await store.createPrincipal({
+      kind: 'agent',
+      displayName: 'CycleB',
+      ownerPrincipalId: cycleA.id
+    })
+    handle.raw.prepare('UPDATE principals SET owner_principal_id = ? WHERE id = ?').run(cycleB.id, cycleA.id)
+    await store.createMembership({ workspaceId, principalId: cycleA.id, role: 'admin' })
+    await store.createMembership({ workspaceId, principalId: cycleB.id, role: 'admin' })
+    expect(await effectiveRank(store, cycleA.id, resource())).toBe(0)
+
+    let chainOwner: PrincipalRow = admin
+    for (let i = 0; i < 5; i += 1) {
+      const sub = await store.createPrincipal({
+        kind: 'agent',
+        displayName: `Chain${i}`,
+        ownerPrincipalId: chainOwner.id
+      })
+      await store.createMembership({ workspaceId, principalId: sub.id, role: 'admin' })
+      chainOwner = sub
+    }
+    expect(await effectiveRank(store, chainOwner.id, resource())).toBe(0)
+  })
 })
 
 describe('principalForToken', () => {
@@ -121,5 +162,24 @@ describe('principalForToken', () => {
     expect(await principalForToken(store, hashToken(revoked))).toBeNull()
 
     expect(await principalForToken(store, hashToken('opd_nope'))).toBeNull()
+  })
+
+  it('rejects agent tokens when owner is missing, suspended, revoked, or cyclic', async () => {
+    const agentToken = generateToken()
+    await store.createToken({ principalId: agentOfMember.id, tokenHash: hashToken(agentToken), label: 'agent' })
+    expect((await principalForToken(store, hashToken(agentToken)))!.id).toBe(agentOfMember.id)
+
+    handle.raw.prepare("UPDATE principals SET status = 'suspended' WHERE id = ?").run(member.id)
+    expect(await principalForToken(store, hashToken(agentToken))).toBeNull()
+
+    const orphan = await store.createPrincipal({ kind: 'agent', displayName: 'Orphan', ownerPrincipalId: null })
+    const orphanToken = generateToken()
+    await store.createToken({ principalId: orphan.id, tokenHash: hashToken(orphanToken) })
+    expect(await principalForToken(store, hashToken(orphanToken))).toBeNull()
+
+    const missing = await store.createPrincipal({ kind: 'agent', displayName: 'Missing', ownerPrincipalId: 'nope' })
+    const missingToken = generateToken()
+    await store.createToken({ principalId: missing.id, tokenHash: hashToken(missingToken) })
+    expect(await principalForToken(store, hashToken(missingToken))).toBeNull()
   })
 })

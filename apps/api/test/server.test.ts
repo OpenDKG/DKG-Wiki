@@ -1331,3 +1331,202 @@ describe('tenant and module isolation (#73)', () => {
     ).toBe(400)
   })
 })
+
+describe('human approval gates, atomic invites, and policy hardening (#74)', () => {
+  it('blocks agents from publishing or directly editing published knowledge nodes', async () => {
+    const directPublish = await fetch(`${ctx.base}/api/v1/nodes`, {
+      method: 'POST',
+      headers: auth(ctx.tokens.agent),
+      body: nodeBody({ key: 'agent-pub', status: 'published', body: 'silent publish' })
+    })
+    expect(directPublish.status).toBe(403)
+    expect((await directPublish.json()) as { code: string }).toMatchObject({ code: 'human_approval_required' })
+
+    const published = (await (
+      await fetch(`${ctx.base}/api/v1/nodes`, {
+        method: 'POST',
+        headers: auth(ctx.tokens.member),
+        body: nodeBody({ key: 'human-pub', status: 'published', body: 'v1' })
+      })
+    ).json()) as NodeEnvelope
+
+    const agentPatch = await fetch(`${ctx.base}/api/v1/nodes/${published.id}`, {
+      method: 'PATCH',
+      headers: { ...auth(ctx.tokens.agent), 'if-match': '"1"' },
+      body: JSON.stringify({ body: 'overwritten by agent' })
+    })
+    expect(agentPatch.status).toBe(403)
+    expect((await agentPatch.json()) as { code: string }).toMatchObject({ code: 'human_approval_required' })
+
+    const agentDelete = await fetch(`${ctx.base}/api/v1/nodes/${published.id}`, {
+      method: 'DELETE',
+      headers: { ...auth(ctx.tokens.agent), 'if-match': '"1"' }
+    })
+    expect(agentDelete.status).toBe(403)
+
+    const draftByAgent = (await (
+      await fetch(`${ctx.base}/api/v1/nodes`, {
+        method: 'POST',
+        headers: auth(ctx.tokens.agent),
+        body: nodeBody({ key: 'agent-draft', status: 'draft', body: 'draft' })
+      })
+    ).json()) as NodeEnvelope
+
+    const agentPromote = await fetch(`${ctx.base}/api/v1/nodes/${draftByAgent.id}`, {
+      method: 'PATCH',
+      headers: { ...auth(ctx.tokens.agent), 'if-match': '"1"' },
+      body: JSON.stringify({ status: 'published' })
+    })
+    expect(agentPromote.status).toBe(403)
+
+    // Proposal workflow still succeeds with human acceptance
+    const proposed = await fetch(`${ctx.base}/api/v1/nodes/${published.id}/proposals`, {
+      method: 'POST',
+      headers: auth(ctx.tokens.agent),
+      body: JSON.stringify({ body: 'v2 via proposal', summary: 'fix typo' })
+    })
+    expect(proposed.status).toBe(201)
+    const proposal = (await proposed.json()) as { id: string }
+
+    const approved = await fetch(`${ctx.base}/api/v1/proposals/${proposal.id}/accept`, {
+      method: 'POST',
+      headers: auth(ctx.tokens.member),
+      body: JSON.stringify({})
+    })
+    expect(approved.status).toBe(200)
+
+    const agentRollback = await fetch(`${ctx.base}/api/v1/nodes/${published.id}/rollback`, {
+      method: 'POST',
+      headers: auth(ctx.tokens.agent),
+      body: JSON.stringify({ version: 1 })
+    })
+    expect(agentRollback.status).toBe(403)
+  })
+
+  it('blocks admin-owned agents from mutating roles, invites, or registering sub-agents; allows workspace admin agent revocation', async () => {
+    const adminSession = (await (
+      await fetch(`${ctx.base}/api/v1/session`, { headers: auth(ctx.tokens.admin) })
+    ).json()) as { principal: { id: string } }
+    const adminAgent = await ctx.identity.createPrincipal({
+      kind: 'agent',
+      displayName: 'AdminBot',
+      ownerPrincipalId: adminSession.principal.id
+    })
+    await ctx.identity.createMembership({
+      workspaceId: ctx.ids.workspaceId,
+      principalId: adminAgent.id,
+      role: 'admin'
+    })
+    const adminAgentToken = generateToken()
+    await ctx.identity.createToken({
+      principalId: adminAgent.id,
+      tokenHash: hashToken(adminAgentToken),
+      label: 'admin-agent'
+    })
+
+    const addMember = await fetch(`${ctx.base}/api/v1/workspaces/${ctx.ids.workspaceId}/members`, {
+      method: 'POST',
+      headers: auth(adminAgentToken),
+      body: JSON.stringify({ principalId: ctx.ids.memberId, role: 'admin' })
+    })
+    expect(addMember.status).toBe(403)
+
+    const createInvite = await fetch(`${ctx.base}/api/v1/workspaces/${ctx.ids.workspaceId}/invitations`, {
+      method: 'POST',
+      headers: auth(adminAgentToken),
+      body: JSON.stringify({ role: 'admin' })
+    })
+    expect(createInvite.status).toBe(403)
+
+    const realInvite = (await (
+      await fetch(`${ctx.base}/api/v1/workspaces/${ctx.ids.workspaceId}/invitations`, {
+        method: 'POST',
+        headers: auth(ctx.tokens.admin),
+        body: JSON.stringify({ role: 'member' })
+      })
+    ).json()) as { token: string }
+
+    const acceptAsAgent = await fetch(`${ctx.base}/api/v1/invitations/accept`, {
+      method: 'POST',
+      headers: auth(adminAgentToken),
+      body: JSON.stringify({ token: realInvite.token })
+    })
+    expect(acceptAsAgent.status).toBe(403)
+
+    const registerSubAgent = await fetch(`${ctx.base}/api/v1/agents`, {
+      method: 'POST',
+      headers: auth(adminAgentToken),
+      body: JSON.stringify({ workspaceId: ctx.ids.workspaceId, displayName: 'SubBot' })
+    })
+    expect(registerSubAgent.status).toBe(403)
+
+    // Human workspace admin can revoke an agent owned by another member
+    const adminRevoke = await fetch(`${ctx.base}/api/v1/agents/${ctx.ids.agentId}`, {
+      method: 'DELETE',
+      headers: auth(ctx.tokens.admin)
+    })
+    expect(adminRevoke.status).toBe(200)
+    expect((await fetch(`${ctx.base}/api/v1/session`, { headers: auth(ctx.tokens.agent) })).status).toBe(401)
+  })
+
+  it('handles concurrent invitation acceptance atomically, prevents duplicate NULL memberships, and validates inputs', async () => {
+    const inviteRes = await fetch(`${ctx.base}/api/v1/workspaces/${ctx.ids.workspaceId}/invitations`, {
+      method: 'POST',
+      headers: auth(ctx.tokens.admin),
+      body: JSON.stringify({ role: 'member', label: 'race' })
+    })
+    expect(inviteRes.status).toBe(201)
+    const { token } = (await inviteRes.json()) as { token: string }
+
+    const [first, second] = await Promise.all([
+      fetch(`${ctx.base}/api/v1/invitations/accept`, {
+        method: 'POST',
+        headers: auth(ctx.tokens.invitee),
+        body: JSON.stringify({ token })
+      }),
+      fetch(`${ctx.base}/api/v1/invitations/accept`, {
+        method: 'POST',
+        headers: auth(ctx.tokens.invitee),
+        body: JSON.stringify({ token })
+      })
+    ])
+    const statuses = [first.status, second.status].sort()
+    expect(statuses[0]).toBe(200)
+    expect([404, 409]).toContain(statuses[1])
+
+    const duplicateMember = await fetch(`${ctx.base}/api/v1/workspaces/${ctx.ids.workspaceId}/members`, {
+      method: 'POST',
+      headers: auth(ctx.tokens.admin),
+      body: JSON.stringify({ principalId: ctx.ids.memberId, role: 'member' })
+    })
+    expect(duplicateMember.status).toBe(409)
+
+    const badRole = await fetch(`${ctx.base}/api/v1/workspaces/${ctx.ids.workspaceId}/members`, {
+      method: 'POST',
+      headers: auth(ctx.tokens.admin),
+      body: JSON.stringify({ principalId: ctx.ids.memberId, role: 'superuser' })
+    })
+    expect(badRole.status).toBe(400)
+
+    const badExpiry = await fetch(`${ctx.base}/api/v1/workspaces/${ctx.ids.workspaceId}/invitations`, {
+      method: 'POST',
+      headers: auth(ctx.tokens.admin),
+      body: JSON.stringify({ role: 'member', expiresInHours: -5 })
+    })
+    expect(badExpiry.status).toBe(400)
+
+    const malformedJson = await fetch(`${ctx.base}/api/v1/nodes`, {
+      method: 'POST',
+      headers: auth(ctx.tokens.member),
+      body: '{not-valid-json'
+    })
+    expect(malformedJson.status).toBe(400)
+
+    // Suspending the owner invalidates the agent's session immediately
+    await ctx.identity.revokePrincipal(ctx.ids.memberId)
+    expect((await fetch(`${ctx.base}/api/v1/session`, { headers: auth(ctx.tokens.agent) })).status).toBe(401)
+    expect(
+      (await fetch(`${ctx.base}/api/v1/workspaces`, { headers: auth(ctx.tokens.agent) })).status
+    ).toBe(401)
+  })
+})

@@ -3,6 +3,26 @@ import type { DbHandle } from '../client.js'
 
 export type Role = 'viewer' | 'member' | 'maintainer' | 'admin'
 
+export class DuplicateMembershipError extends Error {
+  constructor() {
+    super('principal already holds this membership in the workspace and scope')
+    this.name = 'DuplicateMembershipError'
+  }
+}
+
+function isPgUnique(error: unknown): boolean {
+  let current: unknown = error
+  for (let depth = 0; depth < 5 && current; depth += 1) {
+    if (typeof current === 'object' && current !== null) {
+      if ((current as { code?: string }).code === '23505') return true
+      current = (current as { cause?: unknown }).cause
+    } else {
+      return false
+    }
+  }
+  return false
+}
+
 export interface PrincipalRow {
   id: string
   kind: 'human' | 'agent' | 'system'
@@ -213,17 +233,35 @@ function createPgIdentityStore(handle: Extract<DbHandle, { dialect: 'postgres' }
     },
 
     async createMembership(input) {
+      const moduleId = input.moduleId ?? null
+      const existing =
+        moduleId === null
+          ? await pool.query(
+              'SELECT id FROM memberships WHERE workspace_id = $1 AND principal_id = $2 AND role = $3 AND module_id IS NULL LIMIT 1',
+              [input.workspaceId, input.principalId, input.role]
+            )
+          : await pool.query(
+              'SELECT id FROM memberships WHERE workspace_id = $1 AND principal_id = $2 AND role = $3 AND module_id = $4 LIMIT 1',
+              [input.workspaceId, input.principalId, input.role, moduleId]
+            )
+      if (existing.rows.length > 0) throw new DuplicateMembershipError()
+
       const row: MembershipRow = {
         id: uuidv7(),
         workspaceId: input.workspaceId,
         principalId: input.principalId,
         role: input.role,
-        moduleId: input.moduleId ?? null
+        moduleId
       }
-      await pool.query(
-        'INSERT INTO memberships (id, workspace_id, principal_id, role, module_id, created_at) VALUES ($1,$2,$3,$4,$5,$6)',
-        [row.id, row.workspaceId, row.principalId, row.role, row.moduleId, now()]
-      )
+      try {
+        await pool.query(
+          'INSERT INTO memberships (id, workspace_id, principal_id, role, module_id, created_at) VALUES ($1,$2,$3,$4,$5,$6)',
+          [row.id, row.workspaceId, row.principalId, row.role, row.moduleId, now()]
+        )
+      } catch (error) {
+        if (isPgUnique(error)) throw new DuplicateMembershipError()
+        throw error
+      }
       return row
     },
 
@@ -334,18 +372,40 @@ function createSqliteIdentityStore(handle: Extract<DbHandle, { dialect: 'sqlite'
     },
 
     async createMembership(input) {
+      const moduleId = input.moduleId ?? null
+      const existing =
+        moduleId === null
+          ? raw
+              .prepare(
+                'SELECT id FROM memberships WHERE workspace_id = ? AND principal_id = ? AND role = ? AND module_id IS NULL LIMIT 1'
+              )
+              .get(input.workspaceId, input.principalId, input.role)
+          : raw
+              .prepare(
+                'SELECT id FROM memberships WHERE workspace_id = ? AND principal_id = ? AND role = ? AND module_id = ? LIMIT 1'
+              )
+              .get(input.workspaceId, input.principalId, input.role, moduleId)
+      if (existing) throw new DuplicateMembershipError()
+
       const row: MembershipRow = {
         id: uuidv7(),
         workspaceId: input.workspaceId,
         principalId: input.principalId,
         role: input.role,
-        moduleId: input.moduleId ?? null
+        moduleId
       }
-      raw
-        .prepare(
-          'INSERT INTO memberships (id, workspace_id, principal_id, role, module_id, created_at) VALUES (?,?,?,?,?,?)'
-        )
-        .run(row.id, row.workspaceId, row.principalId, row.role, row.moduleId, now())
+      try {
+        raw
+          .prepare(
+            'INSERT INTO memberships (id, workspace_id, principal_id, role, module_id, created_at) VALUES (?,?,?,?,?,?)'
+          )
+          .run(row.id, row.workspaceId, row.principalId, row.role, row.moduleId, now())
+      } catch (error) {
+        if (error instanceof Error && error.message.includes('UNIQUE constraint failed')) {
+          throw new DuplicateMembershipError()
+        }
+        throw error
+      }
       return row
     },
 
