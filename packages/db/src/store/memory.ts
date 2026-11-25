@@ -55,12 +55,15 @@ export interface MemoryStore {
   saveReceipt(receipt: MemoryReceipt): Promise<void>
   getReceipt(revisionId: string): Promise<MemoryReceipt | null>
   listReceipts(workspaceId: string, limit?: number): Promise<MemoryReceipt[]>
+  listRetryableReceipts(workspaceId?: string, limit?: number): Promise<MemoryReceipt[]>
   addAck(ack: Omit<PeerAckRow, 'id'>): Promise<boolean>
   listAcks(revisionId: string): Promise<PeerAckRow[]>
   saveManifest(manifest: ArchiveManifestRow): Promise<void>
   getManifest(revisionId: string): Promise<ArchiveManifestRow | null>
+  listManifests(workspaceId?: string, state?: ArchiveManifestRow['state'], limit?: number): Promise<ArchiveManifestRow[]>
   savePeer(peer: PeerRow): Promise<void>
   getPeer(workspaceId: string, peerId: string): Promise<PeerRow | null>
+  listPeers(workspaceId: string, status?: PeerRow['status']): Promise<PeerRow[]>
 }
 
 type Raw = string | Date | null
@@ -95,6 +98,31 @@ function mapReceipt(row: Record<string, unknown>): MemoryReceipt {
     lastError: (row.last_error ?? row.lastError ?? null) as string | null,
     createdAt: iso(row.created_at as Raw ?? row.createdAt as Raw)!,
     updatedAt: iso(row.updated_at as Raw ?? row.updatedAt as Raw)!
+  }
+}
+
+function mapManifest(row: Record<string, unknown>): ArchiveManifestRow {
+  return {
+    revisionId: String(row.revision_id),
+    nodeId: String(row.node_id),
+    workspaceId: String(row.workspace_id),
+    contentHash: String(row.content_hash),
+    state: row.state as ArchiveManifestRow['state'],
+    dkgRef: (row.dkg_ref ?? null) as string | null,
+    createdAt: iso(row.created_at as Raw)!,
+    confirmedAt: iso((row.confirmed_at ?? null) as Raw)
+  }
+}
+
+function mapPeer(row: Record<string, unknown>): PeerRow {
+  return {
+    id: String(row.id),
+    workspaceId: String(row.workspace_id),
+    displayName: String(row.display_name),
+    publicKey: String(row.public_key),
+    status: row.status as PeerRow['status'],
+    createdAt: iso(row.created_at as Raw)!,
+    rotatedAt: iso((row.rotated_at ?? null) as Raw)
   }
 }
 
@@ -148,6 +176,23 @@ function createPgMemoryStore(handle: Extract<DbHandle, { dialect: 'postgres' }>)
       return rows.map((row) => mapReceipt(row as PgRow))
     },
 
+    async listRetryableReceipts(workspaceId, limit = 100) {
+      const { rows } = workspaceId
+        ? await pool.query(
+            `SELECT * FROM memory_receipts
+              WHERE workspace_id = $1 AND delivery_state IN ('QUEUED_FOR_PEER', 'FAILED_RETRY')
+              ORDER BY updated_at ASC LIMIT $2`,
+            [workspaceId, limit]
+          )
+        : await pool.query(
+            `SELECT * FROM memory_receipts
+              WHERE delivery_state IN ('QUEUED_FOR_PEER', 'FAILED_RETRY')
+              ORDER BY updated_at ASC LIMIT $1`,
+            [limit]
+          )
+      return rows.map((row) => mapReceipt(row as PgRow))
+    },
+
     async addAck(ack) {
       const { rowCount } = await pool.query(
         `INSERT INTO peer_acks (id, revision_id, peer_id, content_hash, signature, received_at, verified)
@@ -193,18 +238,27 @@ function createPgMemoryStore(handle: Extract<DbHandle, { dialect: 'postgres' }>)
 
     async getManifest(revisionId) {
       const { rows } = await pool.query('SELECT * FROM archive_manifests WHERE revision_id = $1', [revisionId])
-      const row = rows[0]
-      if (!row) return null
-      return {
-        revisionId: String(row.revision_id),
-        nodeId: String(row.node_id),
-        workspaceId: String(row.workspace_id),
-        contentHash: String(row.content_hash),
-        state: row.state as ArchiveManifestRow['state'],
-        dkgRef: (row.dkg_ref ?? null) as string | null,
-        createdAt: iso(row.created_at as Raw)!,
-        confirmedAt: iso((row.confirmed_at ?? null) as Raw)
+      return rows[0] ? mapManifest(rows[0] as PgRow) : null
+    },
+
+    async listManifests(workspaceId, state, limit = 100) {
+      const clauses: string[] = []
+      const params: unknown[] = []
+      if (workspaceId) {
+        params.push(workspaceId)
+        clauses.push(`workspace_id = $${params.length}`)
       }
+      if (state) {
+        params.push(state)
+        clauses.push(`state = $${params.length}`)
+      }
+      params.push(limit)
+      const where = clauses.length > 0 ? `WHERE ${clauses.join(' AND ')}` : ''
+      const { rows } = await pool.query(
+        `SELECT * FROM archive_manifests ${where} ORDER BY created_at DESC LIMIT $${params.length}`,
+        params
+      )
+      return rows.map((row) => mapManifest(row as PgRow))
     },
 
     async savePeer(peer) {
@@ -222,17 +276,17 @@ function createPgMemoryStore(handle: Extract<DbHandle, { dialect: 'postgres' }>)
         workspaceId,
         peerId
       ])
-      const row = rows[0]
-      if (!row) return null
-      return {
-        id: String(row.id),
-        workspaceId: String(row.workspace_id),
-        displayName: String(row.display_name),
-        publicKey: String(row.public_key),
-        status: row.status as PeerRow['status'],
-        createdAt: iso(row.created_at as Raw)!,
-        rotatedAt: iso((row.rotated_at ?? null) as Raw)
-      }
+      return rows[0] ? mapPeer(rows[0] as PgRow) : null
+    },
+
+    async listPeers(workspaceId, status) {
+      const { rows } = status
+        ? await pool.query('SELECT * FROM peers WHERE workspace_id = $1 AND status = $2 ORDER BY created_at ASC', [
+            workspaceId,
+            status
+          ])
+        : await pool.query('SELECT * FROM peers WHERE workspace_id = $1 ORDER BY created_at ASC', [workspaceId])
+      return rows.map((row) => mapPeer(row as PgRow))
     }
   }
 }
@@ -285,6 +339,25 @@ function createSqliteMemoryStore(handle: Extract<DbHandle, { dialect: 'sqlite' }
       return rows.map((row) => mapReceipt(row as PgRow))
     },
 
+    async listRetryableReceipts(workspaceId, limit = 100) {
+      const rows = workspaceId
+        ? raw
+            .prepare(
+              `SELECT * FROM memory_receipts
+                WHERE workspace_id = ? AND delivery_state IN ('QUEUED_FOR_PEER', 'FAILED_RETRY')
+                ORDER BY updated_at ASC LIMIT ?`
+            )
+            .all(workspaceId, limit)
+        : raw
+            .prepare(
+              `SELECT * FROM memory_receipts
+                WHERE delivery_state IN ('QUEUED_FOR_PEER', 'FAILED_RETRY')
+                ORDER BY updated_at ASC LIMIT ?`
+            )
+            .all(limit)
+      return rows.map((row) => mapReceipt(row as PgRow))
+    },
+
     async addAck(ack) {
       const info = raw
         .prepare(
@@ -333,18 +406,26 @@ function createSqliteMemoryStore(handle: Extract<DbHandle, { dialect: 'sqlite' }
 
     async getManifest(revisionId) {
       const row = raw.prepare('SELECT * FROM archive_manifests WHERE revision_id = ?').get(revisionId)
-      if (!row) return null
-      const value = row as PgRow
-      return {
-        revisionId: String(value.revision_id),
-        nodeId: String(value.node_id),
-        workspaceId: String(value.workspace_id),
-        contentHash: String(value.content_hash),
-        state: value.state as ArchiveManifestRow['state'],
-        dkgRef: (value.dkg_ref ?? null) as string | null,
-        createdAt: iso(value.created_at as Raw)!,
-        confirmedAt: iso((value.confirmed_at ?? null) as Raw)
+      return row ? mapManifest(row as PgRow) : null
+    },
+
+    async listManifests(workspaceId, state, limit = 100) {
+      const clauses: string[] = []
+      const params: unknown[] = []
+      if (workspaceId) {
+        clauses.push('workspace_id = ?')
+        params.push(workspaceId)
       }
+      if (state) {
+        clauses.push('state = ?')
+        params.push(state)
+      }
+      params.push(limit)
+      const where = clauses.length > 0 ? `WHERE ${clauses.join(' AND ')}` : ''
+      const rows = raw
+        .prepare(`SELECT * FROM archive_manifests ${where} ORDER BY created_at DESC LIMIT ?`)
+        .all(...params)
+      return rows.map((row) => mapManifest(row as PgRow))
     },
 
     async savePeer(peer) {
@@ -360,17 +441,16 @@ function createSqliteMemoryStore(handle: Extract<DbHandle, { dialect: 'sqlite' }
 
     async getPeer(workspaceId, peerId) {
       const row = raw.prepare('SELECT * FROM peers WHERE workspace_id = ? AND id = ?').get(workspaceId, peerId)
-      if (!row) return null
-      const value = row as PgRow
-      return {
-        id: String(value.id),
-        workspaceId: String(value.workspace_id),
-        displayName: String(value.display_name),
-        publicKey: String(value.public_key),
-        status: value.status as PeerRow['status'],
-        createdAt: iso(value.created_at as Raw)!,
-        rotatedAt: iso((value.rotated_at ?? null) as Raw)
-      }
+      return row ? mapPeer(row as PgRow) : null
+    },
+
+    async listPeers(workspaceId, status) {
+      const rows = status
+        ? raw
+            .prepare('SELECT * FROM peers WHERE workspace_id = ? AND status = ? ORDER BY created_at ASC')
+            .all(workspaceId, status)
+        : raw.prepare('SELECT * FROM peers WHERE workspace_id = ? ORDER BY created_at ASC').all(workspaceId)
+      return rows.map((row) => mapPeer(row as PgRow))
     }
   }
 }

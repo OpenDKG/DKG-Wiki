@@ -65,4 +65,18 @@ describe('outbox worker', () => {
     expect(result).toEqual({ completed: 0, retried: 1, failed: 0 })
     expect(failed).toEqual([{ id: '1', error: 'node unreachable' }])
   })
+
+  it('refuses to mark strict consumers done when no handler is registered', async () => {
+    const { store, completed, failed } = stubStore([claim('1', 'memory.publish')])
+
+    const result = await drainOutbox({
+      store,
+      leaseOwner: 'test',
+      strictConsumers: ['memory.publish']
+    })
+
+    expect(result).toEqual({ completed: 0, retried: 1, failed: 0 })
+    expect(completed).toEqual([])
+    expect(failed).toEqual([{ id: '1', error: 'missing outbox handler for strict consumer: memory.publish' }])
+  })
 })

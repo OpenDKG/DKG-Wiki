@@ -1,5 +1,5 @@
 import { contentHash } from '@opendkg/core'
-import type { ArchiveManifestRow, MemoryReceipt, MemoryStore } from '@opendkg/db'
+import type { ArchiveManifestRow, MemoryReceipt, MemoryStore, PeerRow } from '@opendkg/db'
 import type { DeliveryState, Fidelity } from '@opendkg/shared'
 import type { DkgAdapter } from './adapter.js'
 import {
@@ -21,6 +21,8 @@ export interface RevisionRef {
 export interface MemoryServiceOptions {
   maxAttempts?: number
   retryBaseMs?: number
+  ackTimeoutMs?: number
+  resolveContent?: (revisionId: string) => Promise<string | null>
 }
 
 export type AckResult =
@@ -39,6 +41,21 @@ export interface Rehydration {
   hashMatches: boolean
 }
 
+export interface RetrySummary {
+  checked: number
+  retried: number
+  succeeded: number
+  failed: number
+  expired: number
+}
+
+export interface RecoverySummary {
+  checked: number
+  restored: number
+  partial: number
+  missing: number
+}
+
 /**
  * WM -> SWM -> Persistent Archive, with delivery that is only believed when a
  * peer signs for it. See 04-DKG_MEMORY_ARCHITECTURE.
@@ -54,15 +71,51 @@ export class MemoryService {
     return this.options.maxAttempts ?? 5
   }
 
+  private get ackTimeoutMs(): number {
+    return this.options.ackTimeoutMs ?? 300_000
+  }
+
   private retryDelayMs(attempts: number): number {
     return Math.min(300_000, (this.options.retryBaseMs ?? 2_000) * 2 ** Math.min(attempts, 8))
+  }
+
+  private async saveShareFailure(
+    existing: MemoryReceipt,
+    input: { subgraph: string; contentHash: string; peers: string[] },
+    error: unknown,
+    nowMs = Date.now()
+  ): Promise<MemoryReceipt> {
+    const attempts = existing.attempts + 1
+    const failed = attempts >= this.maxAttempts
+    const state: DeliveryState = failed ? 'FAILED_RETRY' : 'QUEUED_FOR_PEER'
+    const receipt: MemoryReceipt = {
+      ...existing,
+      tier: 'swm',
+      subgraph: input.subgraph,
+      contentHash: input.contentHash,
+      localState: failed ? 'failed' : existing.localState,
+      deliveryState: state,
+      peerSet: [...input.peers],
+      attempts,
+      nextAttemptAt: failed ? null : new Date(nowMs + this.retryDelayMs(attempts)).toISOString(),
+      lastError: error instanceof Error ? error.message : String(error),
+      updatedAt: new Date(nowMs).toISOString()
+    }
+    await this.store.saveReceipt(receipt)
+    return receipt
   }
 
   /** Working Memory: private, local by definition, never reported as delivered. */
   async putWM(ref: RevisionRef): Promise<MemoryReceipt> {
     const now = new Date().toISOString()
     const hash = contentHash(ref.content)
-    const { dkgRef } = await this.adapter.putWorking({ revisionId: ref.revisionId, content: ref.content })
+    const { dkgRef } = await this.adapter.putWorking({
+      revisionId: ref.revisionId,
+      content: ref.content,
+      nodeId: ref.nodeId,
+      workspaceId: ref.workspaceId,
+      subgraph: ref.subgraph
+    })
 
     const receipt: MemoryReceipt = {
       revisionId: ref.revisionId,
@@ -102,7 +155,9 @@ export class MemoryService {
         revisionId: ref.revisionId,
         content: ref.content,
         subgraph: ref.subgraph,
-        peers
+        peers,
+        nodeId: ref.nodeId,
+        workspaceId: ref.workspaceId
       })
 
       const receipt: MemoryReceipt = {
@@ -122,24 +177,7 @@ export class MemoryService {
       await this.store.saveReceipt(receipt)
       return receipt
     } catch (error) {
-      const attempts = existing.attempts + 1
-      const failed = attempts >= this.maxAttempts
-      const state: DeliveryState = failed ? 'FAILED_RETRY' : 'QUEUED_FOR_PEER'
-      const receipt: MemoryReceipt = {
-        ...existing,
-        tier: 'swm',
-        subgraph: ref.subgraph,
-        contentHash: hash,
-        localState: failed ? 'failed' : existing.localState,
-        deliveryState: state,
-        peerSet: [...peers],
-        attempts,
-        nextAttemptAt: failed ? null : new Date(Date.now() + this.retryDelayMs(attempts)).toISOString(),
-        lastError: error instanceof Error ? error.message : String(error),
-        updatedAt: now
-      }
-      await this.store.saveReceipt(receipt)
-      return receipt
+      return this.saveShareFailure(existing, { subgraph: ref.subgraph, contentHash: hash, peers }, error)
     }
   }
 
@@ -179,6 +217,7 @@ export class MemoryService {
       ...receipt,
       deliveryState: allAcked ? 'DELIVERED_ACKED' : 'QUEUED_FOR_PEER',
       nextAttemptAt: allAcked ? null : receipt.nextAttemptAt,
+      lastError: allAcked ? null : receipt.lastError,
       updatedAt: new Date().toISOString()
     }
     await this.store.saveReceipt(updated)
@@ -188,7 +227,7 @@ export class MemoryService {
   /**
    * Archive promotion: the manifest is written first, so a crash between the
    * manifest and the asset can never produce a node that claims provenance it
-   * does not have.
+   * does not have. Failures persist `FAILED` on the manifest and error on receipt.
    */
   async promoteToArchive(ref: RevisionRef): Promise<ArchiveManifestRow> {
     const receipt = await this.store.getReceipt(ref.revisionId)
@@ -211,7 +250,9 @@ export class MemoryService {
       const { dkgRef } = await this.adapter.archive({
         revisionId: ref.revisionId,
         content: ref.content,
-        subgraph: ref.subgraph
+        subgraph: ref.subgraph,
+        nodeId: ref.nodeId,
+        workspaceId: ref.workspaceId
       })
       const confirmed: ArchiveManifestRow = {
         ...pending,
@@ -226,17 +267,38 @@ export class MemoryService {
           ...receipt,
           tier: 'archive',
           dkgRef,
+          lastError: null,
           updatedAt: new Date().toISOString()
         })
       }
       return confirmed
-    } catch {
-      return pending
+    } catch (error) {
+      const failed: ArchiveManifestRow = {
+        ...pending,
+        state: 'FAILED'
+      }
+      await this.store.saveManifest(failed)
+      if (receipt) {
+        await this.store.saveReceipt({
+          ...receipt,
+          lastError: error instanceof Error ? error.message : String(error),
+          updatedAt: new Date().toISOString()
+        })
+      }
+      return failed
     }
   }
 
   async delivery(revisionId: string): Promise<MemoryReceipt | null> {
     return this.store.getReceipt(revisionId)
+  }
+
+  async getManifest(revisionId: string): Promise<ArchiveManifestRow | null> {
+    return this.store.getManifest(revisionId)
+  }
+
+  async listActivePeers(workspaceId: string): Promise<PeerRow[]> {
+    return this.store.listPeers(workspaceId, 'active')
   }
 
   /** Only a recomputed hash may be reported as `confirmed`. */
@@ -253,7 +315,10 @@ export class MemoryService {
       : { fidelity: 'partial', contentHash: actual }
   }
 
-  /** Recover after SWM expiry: the archive is the source, the hash is the check. */
+  /**
+   * Recover after SWM expiry: the archive is the source, the hash is the check.
+   * When verified and a receipt exists, re-publishes the verified content back into SWM.
+   */
   async rehydrateFromArchive(revisionId: string): Promise<Rehydration> {
     const manifest = await this.store.getManifest(revisionId)
     if (!manifest || manifest.state !== 'CONFIRMED') return { fidelity: 'missing', hashMatches: false }
@@ -262,11 +327,143 @@ export class MemoryService {
     if (!asset) return { fidelity: 'missing', hashMatches: false }
 
     const hashMatches = contentHash(asset.content) === manifest.contentHash
-    return {
-      fidelity: hashMatches ? 'restored' : 'partial',
-      content: asset.content,
-      hashMatches
+    if (!hashMatches) {
+      return {
+        fidelity: 'partial',
+        content: asset.content,
+        hashMatches: false
+      }
     }
+
+    const receipt = await this.store.getReceipt(revisionId)
+    if (receipt) {
+      const { dkgRef } = await this.adapter.shareToSwm({
+        revisionId,
+        content: asset.content,
+        subgraph: receipt.subgraph,
+        peers: receipt.peerSet,
+        nodeId: receipt.nodeId,
+        workspaceId: receipt.workspaceId
+      })
+      await this.store.saveReceipt({
+        ...receipt,
+        tier: 'swm',
+        dkgRef,
+        localState: 'written',
+        lastError: null,
+        updatedAt: new Date().toISOString()
+      })
+    }
+
+    return {
+      fidelity: 'restored',
+      content: asset.content,
+      hashMatches: true
+    }
+  }
+
+  /**
+   * Retry due `QUEUED_FOR_PEER` / `FAILED_RETRY` deliveries whose `nextAttemptAt <= now`
+   * and expire stale un-ACKed `QUEUED_FOR_PEER` deliveries past the ACK timeout.
+   */
+  async retryPendingDeliveries(workspaceId?: string, now: Date = new Date()): Promise<RetrySummary> {
+    const receipts = await this.store.listRetryableReceipts(workspaceId)
+    const nowMs = now.getTime()
+    const nowIso = now.toISOString()
+    const summary: RetrySummary = { checked: receipts.length, retried: 0, succeeded: 0, failed: 0, expired: 0 }
+
+    for (const receipt of receipts) {
+      if (receipt.nextAttemptAt !== null) {
+        if (Date.parse(receipt.nextAttemptAt) > nowMs) continue
+
+        summary.retried += 1
+        const content =
+          (await this.adapter.fetch(receipt.revisionId))?.content ??
+          (await this.adapter.fetchArchive(receipt.revisionId))?.content ??
+          (await this.options.resolveContent?.(receipt.revisionId)) ??
+          null
+
+        if (content === null) {
+          await this.saveShareFailure(
+            receipt,
+            { subgraph: receipt.subgraph, contentHash: receipt.contentHash, peers: receipt.peerSet },
+            new Error('content_unavailable_for_retry'),
+            nowMs
+          )
+          summary.failed += 1
+          continue
+        }
+
+        try {
+          const { dkgRef } = await this.adapter.shareToSwm({
+            revisionId: receipt.revisionId,
+            content,
+            subgraph: receipt.subgraph,
+            peers: receipt.peerSet,
+            nodeId: receipt.nodeId,
+            workspaceId: receipt.workspaceId
+          })
+          await this.store.saveReceipt({
+            ...receipt,
+            tier: 'swm',
+            dkgRef,
+            localState: 'written',
+            deliveryState: receipt.peerSet.length > 0 ? 'QUEUED_FOR_PEER' : 'LOCAL_ONLY',
+            nextAttemptAt: null,
+            lastError: null,
+            updatedAt: nowIso
+          })
+          summary.succeeded += 1
+        } catch (error) {
+          await this.saveShareFailure(
+            receipt,
+            { subgraph: receipt.subgraph, contentHash: receipt.contentHash, peers: receipt.peerSet },
+            error,
+            nowMs
+          )
+          summary.failed += 1
+        }
+        continue
+      }
+
+      if (
+        receipt.deliveryState === 'QUEUED_FOR_PEER' &&
+        this.ackTimeoutMs > 0 &&
+        nowMs - Date.parse(receipt.updatedAt) >= this.ackTimeoutMs
+      ) {
+        await this.store.saveReceipt({
+          ...receipt,
+          deliveryState: 'FAILED_RETRY',
+          lastError: 'ack_timeout',
+          updatedAt: nowIso
+        })
+        summary.expired += 1
+      }
+    }
+
+    return summary
+  }
+
+  /** Detect missing SWM assets for confirmed archive manifests and rehydrate them. */
+  async recoverExpiredSwm(workspaceId?: string): Promise<RecoverySummary> {
+    const manifests = await this.store.listManifests(workspaceId, 'CONFIRMED')
+    const summary: RecoverySummary = { checked: 0, restored: 0, partial: 0, missing: 0 }
+
+    for (const manifest of manifests) {
+      const receipt = await this.store.getReceipt(manifest.revisionId)
+      if (!receipt) continue
+      summary.checked += 1
+
+      const check = await this.verify(manifest.revisionId)
+      if (check.fidelity !== 'missing') continue
+
+      const rehydrated = await this.rehydrateFromArchive(manifest.revisionId)
+      if (rehydrated.fidelity === 'restored') summary.restored += 1
+      else if (rehydrated.fidelity === 'partial') summary.partial += 1
+      else summary.missing += 1
+    }
+
+    return summary
   }
 
   async queryMemory(workspaceId: string, limit?: number): Promise<MemoryReceipt[]> {

@@ -22,6 +22,7 @@ export interface NodeStore {
   }): Promise<{ node: NodeEnvelope; proposal: ProposalRow }>
   events(workspaceId: string, limit?: number): Promise<AuditEvent[]>
   eventsAfter(workspaceId: string, afterSeq: number, limit?: number): Promise<AuditEvent[]>
+  getEvent(id: string): Promise<AuditEvent | null>
   outbox(workspaceId: string, limit?: number): Promise<OutboxItem[]>
   search(query: SearchQuery): Promise<NodeEnvelope[]>
   claimOutbox(input: ClaimOutboxInput): Promise<OutboxClaim[]>

@@ -170,16 +170,63 @@ describe('memory service', () => {
     expect(restored.fidelity).toBe('restored')
     expect(restored.hashMatches).toBe(true)
     expect(restored.content).toBe(CONTENT)
+    expect(adapter.shared.get(revisionId)).toBe(CONTENT)
+    expect((await service.delivery(revisionId))?.tier).toBe('swm')
+    expect((await service.delivery(revisionId))?.localState).toBe('written')
+    expect((await service.verify(revisionId)).fidelity).toBe('confirmed')
   })
 
-  it('leaves a failed archive promotion visible as pending', async () => {
+  it('persists a failed archive promotion as FAILED and records lastError on receipt', async () => {
     await service.putWM(ref())
     adapter.failArchiveTimes = 1
 
     const manifest = await service.promoteToArchive(ref())
-    expect(manifest.state).toBe('PENDING')
+    expect(manifest.state).toBe('FAILED')
     expect(manifest.dkgRef).toBeNull()
-    expect(await memory.getManifest(revisionId)).toMatchObject({ state: 'PENDING' })
+    expect(await memory.getManifest(revisionId)).toMatchObject({ state: 'FAILED' })
+    expect((await service.delivery(revisionId))?.lastError).toContain('archive unavailable')
     expect((await service.rehydrateFromArchive(revisionId)).fidelity).toBe('missing')
+  })
+
+  it('retries due pending deliveries and expires stale un-ACKed deliveries', async () => {
+    await service.putWM(ref())
+    adapter.failShareTimes = 1
+
+    const initial = await service.promoteToSWM(ref(), [peerA.peerId])
+    expect(initial.attempts).toBe(1)
+    expect(initial.nextAttemptAt).not.toBeNull()
+
+    // Not due yet
+    const tooEarly = await service.retryPendingDeliveries(workspaceId, new Date(Date.now() - 1_000))
+    expect(tooEarly.retried).toBe(0)
+
+    // Due now -> succeeds and clears nextAttemptAt
+    const future = new Date(Date.now() + 60_000)
+    const retried = await service.retryPendingDeliveries(workspaceId, future)
+    expect(retried).toMatchObject({ checked: 1, retried: 1, succeeded: 1, failed: 0 })
+    const queued = await service.delivery(revisionId)
+    expect(queued?.deliveryState).toBe('QUEUED_FOR_PEER')
+    expect(queued?.localState).toBe('written')
+    expect(queued?.nextAttemptAt).toBeNull()
+
+    // Stale un-ACKed delivery past ackTimeoutMs (default 300s) expires to FAILED_RETRY
+    const expired = await service.retryPendingDeliveries(workspaceId, new Date(Date.now() + 10 * 60_000))
+    expect(expired.expired).toBe(1)
+    const afterExpiry = await service.delivery(revisionId)
+    expect(afterExpiry?.deliveryState).toBe('FAILED_RETRY')
+    expect(afterExpiry?.lastError).toBe('ack_timeout')
+  })
+
+  it('recovers expired SWM assets automatically via recoverExpiredSwm', async () => {
+    await service.putWM(ref())
+    await service.promoteToSWM(ref(), [peerA.peerId])
+    await service.promoteToArchive(ref())
+
+    adapter.expireSharedMemory()
+    expect((await service.verify(revisionId)).fidelity).toBe('missing')
+
+    const summary = await service.recoverExpiredSwm(workspaceId)
+    expect(summary).toEqual({ checked: 1, restored: 1, partial: 0, missing: 0 })
+    expect((await service.verify(revisionId)).fidelity).toBe('confirmed')
   })
 })

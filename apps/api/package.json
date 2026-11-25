@@ -14,6 +14,7 @@
     "@opendkg/agents": "workspace:*",
     "@opendkg/core": "workspace:*",
     "@opendkg/db": "workspace:*",
+    "@opendkg/dkg-memory": "workspace:*",
     "@opendkg/github": "workspace:*",
     "@opendkg/identity": "workspace:*",
     "@opendkg/shared": "workspace:*",

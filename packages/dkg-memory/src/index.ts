@@ -1,3 +1,5 @@
 export * from './acks.js'
 export * from './adapter.js'
+export * from './http-adapter.js'
+export * from './rdf.js'
 export * from './service.js'
