@@ -10,6 +10,8 @@ import {
   sign,
   verify
 } from 'node:crypto'
+import { lookup as dnsLookup } from 'node:dns/promises'
+import { isIP } from 'node:net'
 import { canonicalJson, prefixedId, sha256Hex } from '@opendkg/core'
 import type {
   FederationConflictRow,
@@ -29,6 +31,7 @@ import { buildAckPayload, signAck, type AckEnvelope } from './acks.js'
 import type { MemoryService } from './service.js'
 
 const HKDF_INFO = Buffer.from('opendkg-federation-relay-v1', 'utf8')
+const IDENTITY_KEY_INFO = Buffer.from('opendkg-federation-identity-v1', 'utf8')
 const STRIPPED_META_KEYS = new Set([
   'federationLamport',
   'federationSyncedVersion',
@@ -44,6 +47,50 @@ export interface FederationNodeIdentity {
   encryptionPublicKeyPem: string
 }
 
+export interface LoadOrCreateFederationIdentityOptions {
+  federation: FederationStore
+  nodeId: string
+  keySecret?: string
+  slot?: string
+}
+
+function deriveIdentityStorageKey(keySecret: string, slot: string): Buffer {
+  return Buffer.from(
+    hkdfSync(
+      'sha256',
+      Buffer.from(keySecret, 'utf8'),
+      Buffer.from('opendkg-fed-identity-salt', 'utf8'),
+      Buffer.concat([IDENTITY_KEY_INFO, Buffer.from(`:${slot}`, 'utf8')]),
+      32
+    )
+  )
+}
+
+function encryptPrivateKeyPem(pem: string, keySecret: string, slot: string): string {
+  const key = deriveIdentityStorageKey(keySecret, slot)
+  const iv = randomBytes(12)
+  const cipher = createCipheriv('aes-256-gcm', key, iv)
+  const ct = Buffer.concat([cipher.update(Buffer.from(pem, 'utf8')), cipher.final()])
+  const tag = cipher.getAuthTag()
+  return `enc:v1:${iv.toString('base64')}:${tag.toString('base64')}:${ct.toString('base64')}`
+}
+
+function decryptPrivateKeyPem(stored: string, keySecret: string | undefined, slot: string): string {
+  if (!stored.startsWith('enc:v1:')) return stored
+  if (!keySecret) {
+    throw new Error('federation_key_secret_required')
+  }
+  const parts = stored.split(':')
+  if (parts.length !== 5) {
+    throw new Error('invalid_encrypted_federation_key')
+  }
+  const [, , ivB64, tagB64, ctB64] = parts
+  const key = deriveIdentityStorageKey(keySecret, slot)
+  const decipher = createDecipheriv('aes-256-gcm', key, Buffer.from(ivB64!, 'base64'))
+  decipher.setAuthTag(Buffer.from(tagB64!, 'base64'))
+  return Buffer.concat([decipher.update(Buffer.from(ctB64!, 'base64')), decipher.final()]).toString('utf8')
+}
+
 /** Generate a dual-keypair identity (Ed25519 signing + X25519 E2EE key agreement). */
 export function createFederationNodeIdentity(nodeId: string): FederationNodeIdentity {
   const signing = generateKeyPairSync('ed25519')
@@ -55,6 +102,62 @@ export function createFederationNodeIdentity(nodeId: string): FederationNodeIden
     encryptionPrivateKeyPem: encryption.privateKey.export({ type: 'pkcs8', format: 'pem' }).toString(),
     encryptionPublicKeyPem: encryption.publicKey.export({ type: 'spki', format: 'pem' }).toString()
   }
+}
+
+/**
+ * Load a persisted federation node keypair from SQLite/PostgreSQL, or generate and persist
+ * a new one cleanly so pinned public keys survive restarts.
+ */
+export async function loadOrCreateFederationIdentity(
+  options: LoadOrCreateFederationIdentityOptions
+): Promise<FederationNodeIdentity> {
+  const slot = options.slot ?? 'default'
+  const existing = await options.federation.getNodeIdentity(slot)
+  if (existing) {
+    const signingPrivateKeyPem = existing.encrypted
+      ? decryptPrivateKeyPem(existing.ed25519PrivateKey, options.keySecret, slot)
+      : existing.ed25519PrivateKey
+    const encryptionPrivateKeyPem = existing.encrypted
+      ? decryptPrivateKeyPem(existing.x25519PrivateKey, options.keySecret, slot)
+      : existing.x25519PrivateKey
+
+    if (!existing.encrypted && options.keySecret) {
+      await options.federation.saveNodeIdentity({
+        slot,
+        nodeId: existing.nodeId,
+        ed25519PublicKey: existing.ed25519PublicKey,
+        ed25519PrivateKey: encryptPrivateKeyPem(signingPrivateKeyPem, options.keySecret, slot),
+        x25519PublicKey: existing.x25519PublicKey,
+        x25519PrivateKey: encryptPrivateKeyPem(encryptionPrivateKeyPem, options.keySecret, slot),
+        encrypted: true
+      })
+    }
+
+    return {
+      nodeId: existing.nodeId,
+      signingPublicKeyPem: existing.ed25519PublicKey,
+      signingPrivateKeyPem,
+      encryptionPublicKeyPem: existing.x25519PublicKey,
+      encryptionPrivateKeyPem
+    }
+  }
+
+  const created = createFederationNodeIdentity(options.nodeId)
+  const useEncrypted = Boolean(options.keySecret)
+  await options.federation.saveNodeIdentity({
+    slot,
+    nodeId: created.nodeId,
+    ed25519PublicKey: created.signingPublicKeyPem,
+    ed25519PrivateKey: options.keySecret
+      ? encryptPrivateKeyPem(created.signingPrivateKeyPem, options.keySecret, slot)
+      : created.signingPrivateKeyPem,
+    x25519PublicKey: created.encryptionPublicKeyPem,
+    x25519PrivateKey: options.keySecret
+      ? encryptPrivateKeyPem(created.encryptionPrivateKeyPem, options.keySecret, slot)
+      : created.encryptionPrivateKeyPem,
+    encrypted: useEncrypted
+  })
+  return created
 }
 
 export interface SyncNodeItem {
@@ -81,6 +184,7 @@ export interface FederationDeltaBundle {
   links: NodeLink[]
   archiveManifests: ReplicatedArchiveManifest[]
   bundleDigest: string
+  bundleSignature?: string
 }
 
 export interface RelayEnvelopeHeader {
@@ -158,8 +262,37 @@ export function effectiveNodeLamport(node: Pick<NodeEnvelope, 'version' | 'meta'
   return baseLamport + localDelta
 }
 
-export function computeBundleDigest(bundle: Omit<FederationDeltaBundle, 'bundleDigest'>): string {
+export function computeBundleDigest(bundle: Omit<FederationDeltaBundle, 'bundleDigest' | 'bundleSignature'>): string {
   return `sha256:${sha256Hex(canonicalJson(bundle))}`
+}
+
+export function signDeltaBundle(
+  bundle: Omit<FederationDeltaBundle, 'bundleSignature'> | FederationDeltaBundle,
+  signingPrivateKeyPem: string
+): string {
+  const { bundleSignature: _sig, ...signable } = bundle as FederationDeltaBundle
+  return sign(
+    null,
+    Buffer.from(canonicalJson(signable), 'utf8'),
+    createPrivateKey(signingPrivateKeyPem)
+  ).toString('base64')
+}
+
+export function verifyDeltaBundleSignature(bundle: FederationDeltaBundle, signingPublicKeyPem: string): boolean {
+  if (!bundle.bundleSignature || typeof bundle.bundleSignature !== 'string') return false
+  try {
+    const { bundleSignature, ...signable } = bundle
+    const { bundleDigest, ...withoutDigest } = signable
+    if (bundleDigest !== computeBundleDigest(withoutDigest)) return false
+    return verify(
+      null,
+      Buffer.from(canonicalJson(signable), 'utf8'),
+      createPublicKey(signingPublicKeyPem),
+      Buffer.from(bundleSignature, 'base64')
+    )
+  } catch {
+    return false
+  }
 }
 
 function envelopeAad(header: RelayEnvelopeHeader): Buffer {
@@ -304,7 +437,7 @@ export function openRelayEnvelope(input: {
   ]).toString('utf8')
 
   const bundle = JSON.parse(plaintext) as FederationDeltaBundle
-  const { bundleDigest, ...withoutDigest } = bundle
+  const { bundleDigest, bundleSignature: _bundleSig, ...withoutDigest } = bundle
   const recomputed = computeBundleDigest(withoutDigest)
   if (bundleDigest !== recomputed || bundleDigest !== envelope.bundleDigest) {
     throw new Error('bundle_digest_mismatch')
@@ -513,7 +646,7 @@ export class FederationSyncEngine {
       (link) => includedNodeIds.has(link.fromNodeId) && includedNodeIds.has(link.toNodeId)
     )
 
-    const withoutDigest: Omit<FederationDeltaBundle, 'bundleDigest'> = {
+    const withoutDigest: Omit<FederationDeltaBundle, 'bundleDigest' | 'bundleSignature'> = {
       bundleVersion: 1,
       bundleId: prefixedId('bnd'),
       workspaceId: input.workspaceId,
@@ -531,9 +664,14 @@ export class FederationSyncEngine {
       archiveManifests: archiveResync || sinceCursor === 0 ? snapshot.archiveManifests : snapshot.archiveManifests.filter((m) => includedNodeIds.has(m.nodeId))
     }
 
-    return {
+    const baseBundle: Omit<FederationDeltaBundle, 'bundleSignature'> = {
       ...withoutDigest,
       bundleDigest: computeBundleDigest(withoutDigest)
+    }
+
+    return {
+      ...baseBundle,
+      bundleSignature: signDeltaBundle(baseBundle, this.identity.signingPrivateKeyPem)
     }
   }
 
@@ -541,16 +679,36 @@ export class FederationSyncEngine {
     bundle: FederationDeltaBundle
     peerId?: string
     expectedPeerPublicKey?: string
+    verifiedEnvelope?: boolean
+    allowUnverifiedBundle?: boolean
   }): Promise<ApplyBundleResult> {
     const { bundle } = input
     const sourcePeerId = input.peerId ?? bundle.sourcePeerId
 
-    const { bundleDigest, ...withoutDigest } = bundle
+    if (input.peerId && input.peerId !== bundle.sourcePeerId) {
+      throw new Error('peer_identity_mismatch')
+    }
+
+    const { bundleDigest, bundleSignature: _bundleSig, ...withoutDigest } = bundle
     if (bundleDigest !== computeBundleDigest(withoutDigest)) {
       throw new Error('bundle_digest_mismatch')
     }
 
-    if (input.expectedPeerPublicKey) {
+    if (!input.verifiedEnvelope && !input.allowUnverifiedBundle) {
+      const peer = await this.federation.getPeer(bundle.workspaceId, sourcePeerId)
+      if (!peer || peer.status !== 'active') {
+        throw new Error('untrusted_peer')
+      }
+      if (input.expectedPeerPublicKey && peer.publicKey !== input.expectedPeerPublicKey) {
+        throw new Error('peer_key_mismatch')
+      }
+      if (!bundle.bundleSignature) {
+        throw new Error('unsigned_delta_bundle')
+      }
+      if (!verifyDeltaBundleSignature(bundle, peer.publicKey)) {
+        throw new Error('invalid_bundle_signature')
+      }
+    } else if (input.expectedPeerPublicKey) {
       const peer = await this.federation.getPeer(bundle.workspaceId, sourcePeerId)
       if (!peer || peer.status !== 'active') {
         throw new Error('untrusted_peer')
@@ -587,8 +745,57 @@ export class FederationSyncEngine {
       }
     }
 
+    // Pre-mutation cross-workspace validation before touching DB tables
+    for (const proj of bundle.projects) {
+      if (proj.workspaceId !== bundle.workspaceId) {
+        throw new Error('cross_workspace_bundle_rejected')
+      }
+    }
+    const incomingNodeIds = new Set<string>()
+    for (const item of bundle.nodes) {
+      if (item.node.workspaceId !== bundle.workspaceId) {
+        throw new Error('cross_workspace_bundle_rejected')
+      }
+      for (const rev of item.revisions) {
+        if (rev.nodeId !== item.node.id) {
+          throw new Error('cross_workspace_bundle_rejected')
+        }
+      }
+      const existingLocal = await this.nodeStore.get(item.node.id)
+      if (existingLocal && existingLocal.workspaceId !== bundle.workspaceId) {
+        throw new Error('cross_workspace_bundle_rejected')
+      }
+      incomingNodeIds.add(item.node.id)
+    }
+    for (const link of bundle.links) {
+      if (!incomingNodeIds.has(link.fromNodeId)) {
+        const fromNode = await this.nodeStore.get(link.fromNodeId)
+        if (!fromNode || fromNode.workspaceId !== bundle.workspaceId) {
+          throw new Error('cross_workspace_bundle_rejected')
+        }
+      }
+      if (!incomingNodeIds.has(link.toNodeId)) {
+        const toNode = await this.nodeStore.get(link.toNodeId)
+        if (!toNode || toNode.workspaceId !== bundle.workspaceId) {
+          throw new Error('cross_workspace_bundle_rejected')
+        }
+      }
+    }
+    for (const manifest of bundle.archiveManifests) {
+      if (manifest.workspaceId !== bundle.workspaceId) {
+        throw new Error('cross_workspace_bundle_rejected')
+      }
+      if (!incomingNodeIds.has(manifest.nodeId)) {
+        const targetNode = await this.nodeStore.get(manifest.nodeId)
+        if (targetNode && targetNode.workspaceId !== bundle.workspaceId) {
+          throw new Error('cross_workspace_bundle_rejected')
+        }
+      }
+    }
+
     await this.nextLamportClock(bundle.workspaceId, bundle.lamportClock)
     await this.federation.ensureDependencies({
+      workspaceId: bundle.workspaceId,
       principals: bundle.principals,
       projects: bundle.projects,
       modules: bundle.modules
@@ -721,6 +928,7 @@ export class FederationSyncEngine {
           }
           await this.federation.applyReplicatedNode({
             action: 'local_wins_preserve_loser',
+            workspaceId: bundle.workspaceId,
             nodeId: localNode.id,
             losingRevision,
             winningSnapshot: (localLatestRev?.snapshot ?? localNode) as Record<string, unknown>,
@@ -774,7 +982,7 @@ export class FederationSyncEngine {
     }
 
     for (const link of bundle.links) {
-      await this.federation.applyReplicatedLink(link)
+      await this.federation.applyReplicatedLink(link, bundle.workspaceId)
     }
 
     for (const manifest of bundle.archiveManifests) {
@@ -1021,28 +1229,227 @@ export class FederationSyncEngine {
       recipientEncryptionPrivateKeyPem: this.identity.encryptionPrivateKeyPem,
       expectedSenderPublicKeyPem: peer.publicKey
     })
+    if (bundle.workspaceId !== envelope.workspaceId || bundle.sourcePeerId !== envelope.senderPeerId) {
+      throw new Error('envelope_bundle_mismatch')
+    }
+    if (bundle.bundleSignature && !verifyDeltaBundleSignature(bundle, peer.publicKey)) {
+      throw new Error('invalid_bundle_signature')
+    }
     return this.applyDeltaBundle({
       bundle,
       peerId: peer.peerId,
-      expectedPeerPublicKey: peer.publicKey
+      expectedPeerPublicKey: peer.publicKey,
+      verifiedEnvelope: true
     })
   }
+}
+
+export interface ValidateRelayUrlOptions {
+  allowInsecureDev?: boolean
+}
+
+export type RelayDnsLookup = (hostname: string) => Promise<Array<{ address: string; family?: number }>>
+
+export interface AssertSafeRelayTargetOptions extends ValidateRelayUrlOptions {
+  lookup?: RelayDnsLookup
+}
+
+function normalizeIpLiteral(rawIp: string): string {
+  return rawIp.trim().replace(/^\[|\]$/g, '').split('%')[0]!.toLowerCase()
+}
+
+function isPrivateOrReservedIpv4Parts(o0: number, o1: number, o2: number, o3: number): boolean {
+  if (o0 === 0) return true // 0.0.0.0/8 "this network"
+  if (o0 === 10) return true // 10.0.0.0/8 RFC1918
+  if (o0 === 100 && o1 >= 64 && o1 <= 127) return true // 100.64.0.0/10 CGNAT RFC6598
+  if (o0 === 127) return true // 127.0.0.0/8 loopback
+  if (o0 === 169 && o1 === 254) return true // 169.254.0.0/16 link-local & cloud metadata
+  if (o0 === 172 && o1 >= 16 && o1 <= 31) return true // 172.16.0.0/12 RFC1918
+  if (o0 === 192 && o1 === 0 && o2 === 0) return true // 192.0.0.0/24 IETF protocol
+  if (o0 === 192 && o1 === 168) return true // 192.168.0.0/16 RFC1918
+  if (o0 === 198 && (o1 === 18 || o1 === 19)) return true // 198.18.0.0/15 benchmarking
+  if (o0 >= 224) return true // 224.0.0.0/4 multicast + 240.0.0.0/4 reserved/broadcast
+  void o3
+  return false
+}
+
+function parseIpv6Groups(ip: string): number[] | null {
+  const lower = ip.toLowerCase()
+  const halves = lower.split('::')
+  if (halves.length > 2) return null
+
+  const expandHalf = (part: string): number[] | null => {
+    if (!part) return []
+    const tokens = part.split(':')
+    const out: number[] = []
+    for (let i = 0; i < tokens.length; i += 1) {
+      const tok = tokens[i]!
+      if (tok.includes('.')) {
+        if (i !== tokens.length - 1 || isIP(tok) !== 4) return null
+        const octets = tok.split('.').map(Number)
+        out.push((octets[0]! << 8) | octets[1]!, (octets[2]! << 8) | octets[3]!)
+      } else {
+        if (!/^[0-9a-f]{1,4}$/i.test(tok)) return null
+        out.push(Number.parseInt(tok, 16))
+      }
+    }
+    return out
+  }
+
+  const left = expandHalf(halves[0]!)
+  if (!left) return null
+  if (halves.length === 1) return left.length === 8 ? left : null
+  const right = expandHalf(halves[1]!)
+  if (!right) return null
+  const missing = 8 - left.length - right.length
+  if (missing < 1) return null
+  return [...left, ...Array.from({ length: missing }, () => 0), ...right]
+}
+
+/** Return true if `ip` is loopback, RFC1918 private, CGNAT, link-local, metadata, multicast, or ULA. */
+export function isPrivateOrReservedIp(ip: string): boolean {
+  const normalized = normalizeIpLiteral(ip)
+  const family = isIP(normalized)
+  if (family === 4) {
+    const [o0, o1, o2, o3] = normalized.split('.').map(Number)
+    return isPrivateOrReservedIpv4Parts(o0!, o1!, o2!, o3!)
+  }
+  if (family !== 6) return true
+
+  const groups = parseIpv6Groups(normalized)
+  if (!groups) return true
+
+  const allZeroExceptLast = groups.slice(0, 7).every((g) => g === 0)
+  if (allZeroExceptLast && (groups[7] === 0 || groups[7] === 1)) return true // :: or ::1
+
+  // IPv4-mapped (::ffff:0:0/96), IPv4-compatible (::/96), or NAT64 (64:ff9b::/96)
+  const isV4Mapped = groups[0] === 0 && groups[1] === 0 && groups[2] === 0 && groups[3] === 0 && groups[4] === 0 && groups[5] === 0xffff
+  const isV4Compatible = groups[0] === 0 && groups[1] === 0 && groups[2] === 0 && groups[3] === 0 && groups[4] === 0 && groups[5] === 0
+  const isNat64 = groups[0] === 0x0064 && groups[1] === 0xff9b && groups[2] === 0 && groups[3] === 0 && groups[4] === 0 && groups[5] === 0
+  if (isV4Mapped || isV4Compatible || isNat64) {
+    const o0 = (groups[6]! >> 8) & 0xff
+    const o1 = groups[6]! & 0xff
+    const o2 = (groups[7]! >> 8) & 0xff
+    const o3 = groups[7]! & 0xff
+    return isPrivateOrReservedIpv4Parts(o0, o1, o2, o3)
+  }
+
+  const g0 = groups[0]!
+  if ((g0 & 0xfe00) === 0xfc00) return true // fc00::/7 Unique Local Address
+  if ((g0 & 0xffc0) === 0xfe80) return true // fe80::/10 Link-local
+  if ((g0 & 0xffc0) === 0xfec0) return true // fec0::/10 Deprecated site-local
+  if ((g0 & 0xff00) === 0xff00) return true // ff00::/8 Multicast
+  return false
+}
+
+/** Validate a federation peer `relayUrl` against HTTPS-only and SSRF hostname/IP policies. */
+export function validateRelayUrl(rawUrl: string, options: ValidateRelayUrlOptions = {}): URL {
+  let parsed: URL
+  try {
+    parsed = new URL(rawUrl)
+  } catch {
+    throw new Error('invalid_relay_url')
+  }
+
+  if (parsed.username || parsed.password) {
+    throw new Error('invalid_relay_url: credentials disallowed')
+  }
+
+  if (options.allowInsecureDev) {
+    if (parsed.protocol !== 'https:' && parsed.protocol !== 'http:') {
+      throw new Error('invalid_relay_url: unsupported protocol')
+    }
+    return parsed
+  }
+
+  if (parsed.protocol !== 'https:') {
+    throw new Error('insecure_relay_url: HTTPS is required unless allowInsecureDev is enabled')
+  }
+
+  const host = normalizeIpLiteral(parsed.hostname.replace(/\.$/, ''))
+  if (
+    !host ||
+    host === 'localhost' ||
+    host.endsWith('.localhost') ||
+    host.endsWith('.local') ||
+    host.endsWith('.internal') ||
+    host.endsWith('.arpa') ||
+    host === 'metadata.google.internal'
+  ) {
+    throw new Error(`ssrf_blocked_relay_target: forbidden host ${parsed.hostname}`)
+  }
+
+  if (isIP(host) !== 0 && isPrivateOrReservedIp(host)) {
+    throw new Error(`ssrf_blocked_relay_target: private or reserved IP ${parsed.hostname}`)
+  }
+
+  return parsed
+}
+
+/** Validate `relayUrl` and resolve DNS to block private/loopback/metadata IP rebinding (SSRF). */
+export async function assertSafeRelayTarget(
+  rawUrl: string,
+  options: AssertSafeRelayTargetOptions = {}
+): Promise<URL> {
+  const parsed = validateRelayUrl(rawUrl, options)
+  if (options.allowInsecureDev) return parsed
+
+  const host = normalizeIpLiteral(parsed.hostname.replace(/\.$/, ''))
+  if (isIP(host) !== 0) {
+    if (isPrivateOrReservedIp(host)) {
+      throw new Error(`ssrf_blocked_relay_target: private or reserved IP ${host}`)
+    }
+    return parsed
+  }
+
+  const resolveHost: RelayDnsLookup =
+    options.lookup ?? ((hostname) => dnsLookup(hostname, { all: true }))
+  let records: Array<{ address: string }>
+  try {
+    records = await resolveHost(host)
+  } catch {
+    throw new Error(`relay_dns_resolution_failed: ${host}`)
+  }
+  if (!records || records.length === 0) {
+    throw new Error(`relay_dns_resolution_failed: ${host}`)
+  }
+  for (const record of records) {
+    if (isPrivateOrReservedIp(record.address)) {
+      throw new Error(`ssrf_blocked_relay_target: ${host} resolved to private/reserved IP ${record.address}`)
+    }
+  }
+  return parsed
 }
 
 /**
  * HTTP RelayTransport helper for delivering sealed envelopes to a peer's `/api/v1/federation/relay` endpoint.
  */
-export function createHttpRelayTransport(options: { bearerToken?: string; fetchImpl?: typeof fetch } = {}): RelayTransport {
+export function createHttpRelayTransport(
+  options: {
+    relayToken?: string
+    /** @deprecated Prefer relayToken; caller session bearer tokens must never be forwarded. */
+    bearerToken?: string
+    fetchImpl?: typeof fetch
+    allowInsecureDev?: boolean
+    lookup?: RelayDnsLookup
+  } = {}
+): RelayTransport {
   const fetchFn = options.fetchImpl ?? fetch
+  const token = options.relayToken ?? options.bearerToken
   return async (peer, envelope) => {
     if (!peer.relayUrl) throw new Error(`peer ${peer.peerId} has no relayUrl`)
-    const url = `${peer.relayUrl.replace(/\/+$/, '')}/api/v1/federation/relay`
+    const safeUrl = await assertSafeRelayTarget(peer.relayUrl, {
+      allowInsecureDev: options.allowInsecureDev,
+      lookup: options.lookup
+    })
+    const url = `${safeUrl.toString().replace(/\/+$/, '')}/api/v1/federation/relay`
     const headers: Record<string, string> = { 'content-type': 'application/json' }
-    if (options.bearerToken) headers.authorization = `Bearer ${options.bearerToken}`
+    if (token) headers.authorization = `Bearer ${token}`
 
     const res = await fetchFn(url, {
       method: 'POST',
       headers,
+      redirect: 'error',
       body: JSON.stringify({ envelope })
     })
     if (!res.ok) {

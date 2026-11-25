@@ -819,6 +819,20 @@ export const federationBundles = pgTable(
   ]
 )
 
+/** Persistent federation node keypair (0014). */
+
+export const federationNodeIdentity = pgTable('federation_node_identity', {
+  slot: text('slot').primaryKey(),
+  nodeId: text('node_id').notNull(),
+  ed25519PublicKey: text('ed25519_public_key').notNull(),
+  ed25519PrivateKey: text('ed25519_private_key').notNull(),
+  x25519PublicKey: text('x25519_public_key').notNull(),
+  x25519PrivateKey: text('x25519_private_key').notNull(),
+  encrypted: boolean('encrypted').notNull().default(false),
+  createdAt: at('created_at').notNull(),
+  updatedAt: at('updated_at').notNull()
+})
+
 /** Documents & File Management Pipeline (0013). */
 
 export const documents = pgTable(

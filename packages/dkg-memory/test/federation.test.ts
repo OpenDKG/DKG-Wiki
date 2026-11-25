@@ -11,11 +11,17 @@ import {
   FakeDkgAdapter,
   FederationSyncEngine,
   MemoryService,
+  assertSafeRelayTarget,
   createFederationNodeIdentity,
+  createHttpRelayTransport,
+  isPrivateOrReservedIp,
+  loadOrCreateFederationIdentity,
   nodeContentDigest,
   openRelayEnvelope,
   sealRelayEnvelope,
+  verifyDeltaBundleSignature,
   verifyFederationAck,
+  validateRelayUrl,
   type RelayTransport
 } from '../src/index.js'
 
@@ -436,5 +442,141 @@ describe('multi-node hybrid federation, E2EE relay, conflicts & archive recovery
 
     nodeA.handle.raw.close()
     nodeC.handle.raw.close()
+  })
+
+  it('enforces Ed25519 bundle signatures, cross-workspace isolation, SSRF relay validation, and persistent identities (#105)', async () => {
+    const scopeA = { ...scope, workspaceId: 'ws-sec-a', projectId: 'prj-sec-a', moduleId: 'mod-sec-a' }
+    const nodeA = await createClusterPeer('sec-node-a', scopeA)
+    const nodeB = await createClusterPeer('sec-node-b', scopeA)
+    await pinPeers(nodeA, nodeB, scopeA.workspaceId)
+
+    // 1. Persisted node identity survives restarts (plaintext + AES-GCM encrypted)
+    const idFirst = await loadOrCreateFederationIdentity({
+      federation: nodeA.federation,
+      nodeId: 'persisted-node-a',
+      keySecret: 'top-secret-passphrase'
+    })
+    const storedRow = await nodeA.federation.getNodeIdentity()
+    expect(storedRow?.encrypted).toBe(true)
+    expect(storedRow?.ed25519PrivateKey).toMatch(/^enc:v1:/)
+    await expect(
+      loadOrCreateFederationIdentity({ federation: nodeA.federation, nodeId: 'persisted-node-a' })
+    ).rejects.toThrow(/federation_key_secret_required/)
+
+    const idReloaded = await loadOrCreateFederationIdentity({
+      federation: nodeA.federation,
+      nodeId: 'persisted-node-a',
+      keySecret: 'top-secret-passphrase'
+    })
+    expect(idReloaded).toEqual(idFirst)
+
+    // 2. Signed bundle verification + rejection of unsigned / forged / unpinned bundles
+    const pageA = await nodeA.nodeStore.create({
+      type: 'page',
+      workspaceId: scopeA.workspaceId,
+      projectId: scopeA.projectId,
+      moduleId: scopeA.moduleId,
+      key: 'sec/page',
+      title: 'Signed Page',
+      body: 'Verified content',
+      status: 'draft',
+      createdBy: scopeA.principalId
+    })
+    const signedBundle = await nodeA.engine.buildDeltaBundle({ workspaceId: scopeA.workspaceId })
+    expect(signedBundle.bundleSignature).toBeTruthy()
+    expect(verifyDeltaBundleSignature(signedBundle, nodeA.identity.signingPublicKeyPem)).toBe(true)
+
+    const { bundleSignature: _stripped, ...unsignedBundle } = signedBundle
+    await expect(nodeB.engine.applyDeltaBundle({ bundle: unsignedBundle })).rejects.toThrow(/unsigned_delta_bundle/)
+
+    await expect(
+      nodeB.engine.applyDeltaBundle({ bundle: { ...signedBundle, bundleSignature: Buffer.from('bad').toString('base64') } })
+    ).rejects.toThrow(/invalid_bundle_signature/)
+
+    const applied = await nodeB.engine.applyDeltaBundle({ bundle: signedBundle })
+    expect(applied.status).toBe('applied')
+    expect((await nodeB.nodeStore.get(pageA.id))?.title).toBe('Signed Page')
+
+    // 3. SSRF & Relay URL checks
+    expect(isPrivateOrReservedIp('127.0.0.1')).toBe(true)
+    expect(isPrivateOrReservedIp('10.1.2.3')).toBe(true)
+    expect(isPrivateOrReservedIp('169.254.169.254')).toBe(true)
+    expect(isPrivateOrReservedIp('172.16.0.5')).toBe(true)
+    expect(isPrivateOrReservedIp('192.168.1.10')).toBe(true)
+    expect(isPrivateOrReservedIp('::1')).toBe(true)
+    expect(isPrivateOrReservedIp('::ffff:127.0.0.1')).toBe(true)
+    expect(isPrivateOrReservedIp('fc00::1')).toBe(true)
+    expect(isPrivateOrReservedIp('fe80::1')).toBe(true)
+    expect(isPrivateOrReservedIp('8.8.8.8')).toBe(false)
+
+    expect(() => validateRelayUrl('http://relay.example.com')).toThrow(/insecure_relay_url/)
+    expect(() => validateRelayUrl('https://user:pass@relay.example.com')).toThrow(/credentials/)
+    expect(() => validateRelayUrl('https://localhost:8443')).toThrow(/ssrf_blocked_relay_target/)
+    expect(() => validateRelayUrl('https://169.254.169.254/latest')).toThrow(/ssrf_blocked_relay_target/)
+    expect(() => validateRelayUrl('https://[::ffff:127.0.0.1]:3929')).toThrow(/ssrf_blocked_relay_target/)
+    expect(validateRelayUrl('https://relay.example.com:8443').toString()).toContain('https://relay.example.com:8443')
+
+    await expect(
+      assertSafeRelayTarget('https://rebind.example.com', {
+        lookup: async () => [{ address: '10.0.0.5', family: 4 }]
+      })
+    ).rejects.toThrow(/ssrf_blocked_relay_target/)
+
+    const fetchMock = async () => {
+      throw new Error('fetch should not be called on SSRF URL')
+    }
+    const safeTransport = createHttpRelayTransport({
+      relayToken: 'dedicated-relay-token',
+      fetchImpl: fetchMock as unknown as typeof fetch,
+      lookup: async () => [{ address: '192.168.10.20', family: 4 }]
+    })
+    const dummyEnvelope = sealRelayEnvelope({
+      bundle: signedBundle,
+      sender: nodeA.identity,
+      recipient: { peerId: nodeB.identity.nodeId, encryptionPublicKeyPem: nodeB.identity.encryptionPublicKeyPem }
+    })
+    await expect(
+      safeTransport(
+        {
+          id: 'p1',
+          workspaceId: scopeA.workspaceId,
+          peerId: nodeB.identity.nodeId,
+          displayName: 'B',
+          publicKey: nodeB.identity.signingPublicKeyPem,
+          encryptionPublicKey: nodeB.identity.encryptionPublicKeyPem,
+          relayUrl: 'https://internal.example.com',
+          mode: 'hybrid',
+          status: 'active',
+          syncCursor: 0,
+          lastBundleDigest: null,
+          lastSyncedAt: null,
+          createdAt: '',
+          updatedAt: '',
+          rotatedAt: null
+        },
+        dummyEnvelope,
+        {
+          id: 'q1',
+          workspaceId: scopeA.workspaceId,
+          peerId: nodeB.identity.nodeId,
+          bundleId: signedBundle.bundleId,
+          bundleDigest: signedBundle.bundleDigest,
+          kind: 'delta_bundle',
+          envelope: {},
+          lamportClock: 1,
+          state: 'queued',
+          attempts: 0,
+          nextAttemptAt: null,
+          lastError: null,
+          ack: null,
+          ackedAt: null,
+          createdAt: '',
+          updatedAt: ''
+        }
+      )
+    ).rejects.toThrow(/ssrf_blocked_relay_target/)
+
+    nodeA.handle.raw.close()
+    nodeB.handle.raw.close()
   })
 })

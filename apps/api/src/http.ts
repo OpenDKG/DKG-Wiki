@@ -49,6 +49,10 @@ export interface ApiOptions {
   readonly memoryStore?: MemoryStore
   readonly federation?: FederationStore
   readonly federationEngine?: FederationSyncEngine
+  /** Dedicated node-to-node bearer token accepted by `/relay` and sent outbound by relay transport. */
+  readonly federationRelayToken?: string
+  /** Opt-in dev flag allowing plain HTTP/loopback federation relay URLs and explicit admin `allowUnverified` pushes. */
+  readonly allowInsecureFederationDev?: boolean
   readonly notebooks?: NotebookStore
   readonly whiteboards?: WhiteboardStore
   readonly whiteboardHub?: WhiteboardHub

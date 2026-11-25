@@ -21,8 +21,10 @@ import {
   FakeDkgAdapter,
   FederationSyncEngine,
   MemoryService,
+  computeBundleDigest,
   createFederationNodeIdentity,
   sealRelayEnvelope,
+  signDeltaBundle,
   verifyFederationAck,
   type FederationNodeIdentity
 } from '@opendkg/dkg-memory'
@@ -47,7 +49,8 @@ const activeServers: NodeServer[] = []
 
 async function bootNode(
   nodeId: string,
-  fixedIds?: { workspaceId: string; projectId: string; moduleId: string; adminId: string }
+  fixedIds?: { workspaceId: string; projectId: string; moduleId: string; adminId: string },
+  options?: { allowInsecureFederationDev?: boolean; federationRelayToken?: string }
 ): Promise<NodeServer> {
   const handle = openSqliteDatabase(':memory:')
   await migrate(handle)
@@ -139,7 +142,9 @@ async function bootNode(
     memory,
     memoryStore,
     federation,
-    federationEngine: engine
+    federationEngine: engine,
+    federationRelayToken: options?.federationRelayToken,
+    allowInsecureFederationDev: options?.allowInsecureFederationDev
   })
 
   await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve))
@@ -176,13 +181,23 @@ const auth = (token: string) => ({ authorization: `Bearer ${token}`, 'content-ty
 
 describe('federation HTTP routes (/api/v1/federation/*) (#49)', () => {
   it('enforces admin-gated peer registration & key pinning, E2EE relay, sync push/pull, status, and conflicts', async () => {
-    const nodeA = await bootNode('api-node-a')
-    const nodeB = await bootNode('api-node-b', {
-      workspaceId: nodeA.workspaceId,
-      projectId: nodeA.projectId,
-      moduleId: nodeA.moduleId,
-      adminId: 'admin-fixed'
+    const nodeA = await bootNode('api-node-a', undefined, {
+      allowInsecureFederationDev: true,
+      federationRelayToken: 'shared-relay-secret'
     })
+    const nodeB = await bootNode(
+      'api-node-b',
+      {
+        workspaceId: nodeA.workspaceId,
+        projectId: nodeA.projectId,
+        moduleId: nodeA.moduleId,
+        adminId: 'admin-fixed'
+      },
+      {
+        allowInsecureFederationDev: true,
+        federationRelayToken: 'shared-relay-secret'
+      }
+    )
 
     // Unauthenticated & non-admin blocked on POST/GET /peers
     expect(
@@ -384,5 +399,224 @@ describe('federation HTTP routes (/api/v1/federation/*) (#49)', () => {
     )
     expect(resolveRes.status).toBe(200)
     expect(((await resolveRes.json()) as { conflict: { status: string } }).conflict.status).toBe('resolved')
+
+    // Verify outbound /sync/push delivers using shared relay token WITHOUT caller bearer token
+    const secondPageRes = await fetch(`${nodeA.base}/api/v1/nodes`, {
+      method: 'POST',
+      headers: auth(nodeA.tokens.member),
+      body: JSON.stringify({
+        type: 'page',
+        workspaceId: nodeA.workspaceId,
+        projectId: nodeA.projectId,
+        moduleId: nodeA.moduleId,
+        key: 'page/relay-token-sync',
+        title: 'Relay Token Sync',
+        body: 'Delivered via federationRelayToken',
+        status: 'draft'
+      })
+    })
+    expect(secondPageRes.status).toBe(201)
+    const secondPage = (await secondPageRes.json()) as { id: string }
+
+    // Note: nodeA.tokens.member is NOT a valid token on nodeB, so success proves shared federationRelayToken was used!
+    const outboundRes = await fetch(`${nodeA.base}/api/v1/federation/sync/push`, {
+      method: 'POST',
+      headers: auth(nodeA.tokens.member),
+      body: JSON.stringify({ workspaceId: nodeA.workspaceId, peerId: nodeB.identity.nodeId })
+    })
+    expect(outboundRes.status).toBe(200)
+    const outboundBody = (await outboundRes.json()) as { replay?: { delivered: number } }
+    expect(outboundBody.replay?.delivered).toBe(1)
+    const fetchedOnB = await fetch(`${nodeB.base}/api/v1/nodes/${secondPage.id}`, {
+      headers: auth(nodeB.tokens.viewer)
+    })
+    expect(fetchedOnB.status).toBe(200)
+  })
+
+  it('rejects unsigned/unpinned sync/push, cross-workspace collisions, SSRF relayUrls, and never leaks caller auth (#105)', async () => {
+    // Default config (allowInsecureFederationDev omitted/false)
+    const nodeA = await bootNode('sec-api-a')
+    const nodeB = await bootNode('sec-api-b', {
+      workspaceId: nodeA.workspaceId,
+      projectId: nodeA.projectId,
+      moduleId: nodeA.moduleId,
+      adminId: 'admin-sec-fixed'
+    })
+    const rogue = createFederationNodeIdentity('rogue-peer')
+
+    // 1. SSRF / insecure relayUrl rejected at registration
+    for (const unsafeUrl of [
+      'http://relay.example.com',
+      'https://127.0.0.1:8443',
+      'https://169.254.169.254/latest/meta-data',
+      'https://localhost:3929',
+      'https://user:secret@relay.example.com'
+    ]) {
+      const badPeer = await fetch(`${nodeB.base}/api/v1/federation/peers`, {
+        method: 'POST',
+        headers: auth(nodeB.tokens.admin),
+        body: JSON.stringify({
+          workspaceId: nodeB.workspaceId,
+          peerId: nodeA.identity.nodeId,
+          publicKey: nodeA.identity.signingPublicKeyPem,
+          encryptionPublicKey: nodeA.identity.encryptionPublicKeyPem,
+          relayUrl: unsafeUrl
+        })
+      })
+      expect(badPeer.status).toBe(400)
+    }
+
+    // Valid HTTPS relayUrl succeeds
+    const validPeer = await fetch(`${nodeB.base}/api/v1/federation/peers`, {
+      method: 'POST',
+      headers: auth(nodeB.tokens.admin),
+      body: JSON.stringify({
+        workspaceId: nodeB.workspaceId,
+        peerId: nodeA.identity.nodeId,
+        publicKey: nodeA.identity.signingPublicKeyPem,
+        encryptionPublicKey: nodeA.identity.encryptionPublicKeyPem,
+        relayUrl: 'https://relay.example.com'
+      })
+    })
+    expect(validPeer.status).toBe(201)
+
+    // Create node on A and build signed bundle
+    const createdA = await fetch(`${nodeA.base}/api/v1/nodes`, {
+      method: 'POST',
+      headers: auth(nodeA.tokens.member),
+      body: JSON.stringify({
+        type: 'page',
+        workspaceId: nodeA.workspaceId,
+        projectId: nodeA.projectId,
+        moduleId: nodeA.moduleId,
+        key: 'signed/doc',
+        title: 'Signed Doc',
+        body: 'Auth body',
+        status: 'draft'
+      })
+    })
+    expect(createdA.status).toBe(201)
+    const createdNode = (await createdA.json()) as { id: string }
+
+    const bundle = await nodeA.engine.buildDeltaBundle({ workspaceId: nodeA.workspaceId })
+    const { bundleSignature: _sig, ...unsignedBundle } = bundle
+
+    // Unsigned bundle -> 401
+    expect(
+      (
+        await fetch(`${nodeB.base}/api/v1/federation/sync/push`, {
+          method: 'POST',
+          headers: auth(nodeB.tokens.member),
+          body: JSON.stringify({ bundle: unsignedBundle })
+        })
+      ).status
+    ).toBe(401)
+
+    // allowUnverified ignored / blocked in strict mode -> 403
+    expect(
+      (
+        await fetch(`${nodeB.base}/api/v1/federation/sync/push`, {
+          method: 'POST',
+          headers: auth(nodeB.tokens.admin),
+          body: JSON.stringify({ bundle: unsignedBundle, allowUnverified: true })
+        })
+      ).status
+    ).toBe(403)
+
+    // Tampered signature -> 403
+    expect(
+      (
+        await fetch(`${nodeB.base}/api/v1/federation/sync/push`, {
+          method: 'POST',
+          headers: auth(nodeB.tokens.member),
+          body: JSON.stringify({
+            bundle: { ...bundle, bundleSignature: Buffer.from('forged-sig').toString('base64') }
+          })
+        })
+      ).status
+    ).toBe(403)
+
+    // Unpinned peer with valid self-signed bundle -> 403 untrusted_peer
+    const { bundleDigest: _rd, ...rogueWithout } = { ...unsignedBundle, sourcePeerId: rogue.nodeId }
+    const rogueBase = { ...rogueWithout, bundleDigest: computeBundleDigest(rogueWithout) }
+    const rogueSigned = { ...rogueBase, bundleSignature: signDeltaBundle(rogueBase, rogue.signingPrivateKeyPem) }
+    expect(
+      (
+        await fetch(`${nodeB.base}/api/v1/federation/sync/push`, {
+          method: 'POST',
+          headers: auth(nodeB.tokens.member),
+          body: JSON.stringify({ bundle: rogueSigned })
+        })
+      ).status
+    ).toBe(403)
+
+    // Cross-workspace payload inside a bundle -> 403
+    const crossNodeRes = await fetch(`${nodeA.base}/api/v1/nodes`, {
+      method: 'POST',
+      headers: auth(nodeA.tokens.member),
+      body: JSON.stringify({
+        type: 'page',
+        workspaceId: nodeA.workspaceId,
+        projectId: nodeA.projectId,
+        moduleId: nodeA.moduleId,
+        key: 'signed/cross',
+        title: 'Clean Local Node',
+        body: 'Stay in A',
+        status: 'published'
+      })
+    })
+    const targetId = ((await crossNodeRes.json()) as { id: string }).id
+
+    // Pin peer A on nodeC in a DIFFERENT workspace C and attempt to overwrite/tamper with cross-workspace data
+    const nodeC = await bootNode('sec-api-c')
+    await fetch(`${nodeC.base}/api/v1/federation/peers`, {
+      method: 'POST',
+      headers: auth(nodeC.tokens.admin),
+      body: JSON.stringify({
+        workspaceId: nodeC.workspaceId,
+        peerId: nodeA.identity.nodeId,
+        publicKey: nodeA.identity.signingPublicKeyPem,
+        encryptionPublicKey: nodeA.identity.encryptionPublicKeyPem,
+        relayUrl: 'https://peer-a.example.com'
+      })
+    })
+    // Validly signed bundle from A targeting nodeA's workspace pushed into nodeC where signer isn't authorized for nodeA's workspace fails at auth (403),
+    // and forged bundle targeting nodeC's workspace with nodeA's mismatched node fails cross-workspace guard (403):
+    const mismatchedBundle = await nodeA.engine.buildDeltaBundle({
+      workspaceId: nodeA.workspaceId,
+      nodeIds: [targetId]
+    })
+    const { bundleDigest: _d, bundleSignature: _s, ...crossWithoutDigest } = {
+      ...mismatchedBundle,
+      workspaceId: nodeC.workspaceId
+    }
+    const forgedCrossBase = {
+      ...crossWithoutDigest,
+      bundleDigest: computeBundleDigest(crossWithoutDigest)
+    }
+    const forgedCrossBundle = {
+      ...forgedCrossBase,
+      bundleSignature: signDeltaBundle(forgedCrossBase, nodeA.identity.signingPrivateKeyPem)
+    }
+    const crossRes = await fetch(`${nodeC.base}/api/v1/federation/sync/push`, {
+      method: 'POST',
+      headers: auth(nodeC.tokens.member),
+      body: JSON.stringify({ bundle: forgedCrossBundle })
+    })
+    expect(crossRes.status).toBe(403)
+    const crossErr = (await crossRes.json()) as { code: string }
+    expect(crossErr.code).toBe('cross_workspace_bundle_rejected')
+
+    // Valid signed bundle from pinned peer A accepted -> 200
+    const validPush = await fetch(`${nodeB.base}/api/v1/federation/sync/push`, {
+      method: 'POST',
+      headers: auth(nodeB.tokens.member),
+      body: JSON.stringify({ bundle })
+    })
+    expect(validPush.status).toBe(200)
+    expect(((await validPush.json()) as { appliedCount: number }).appliedCount).toBeGreaterThanOrEqual(1)
+    expect(
+      (await fetch(`${nodeB.base}/api/v1/nodes/${createdNode.id}`, { headers: auth(nodeB.tokens.viewer) })).status
+    ).toBe(200)
   })
 })

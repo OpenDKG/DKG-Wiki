@@ -275,6 +275,31 @@ describe('opendkg setup, join, and serve (#47)', () => {
     } finally {
       await running.close()
     }
+
+    // Restarting serve against the same DB must preserve the federation node keypair
+    const firstStatusRes = await (async () => {
+      const s1 = await serve({ databaseUrl: path, host: '127.0.0.1', port: 0, webDir })
+      try {
+        const res = await fetch(`${s1.url}/api/v1/federation/status?workspaceId=${setupResult.workspace.id}`, {
+          headers: { authorization: `Bearer ${setupResult.token}` }
+        })
+        return (await res.json()) as { nodeId: string; publicKey: string; encryptionPublicKey: string }
+      } finally {
+        await s1.close()
+      }
+    })()
+    const s2 = await serve({ databaseUrl: path, host: '127.0.0.1', port: 0, webDir })
+    try {
+      const res2 = await fetch(`${s2.url}/api/v1/federation/status?workspaceId=${setupResult.workspace.id}`, {
+        headers: { authorization: `Bearer ${setupResult.token}` }
+      })
+      const secondStatus = (await res2.json()) as { nodeId: string; publicKey: string; encryptionPublicKey: string }
+      expect(secondStatus.nodeId).toBe(firstStatusRes.nodeId)
+      expect(secondStatus.publicKey).toBe(firstStatusRes.publicKey)
+      expect(secondStatus.encryptionPublicKey).toBe(firstStatusRes.encryptionPublicKey)
+    } finally {
+      await s2.close()
+    }
   })
 
   it('generates and writes systemd unit and Windows PowerShell startup service wrappers', () => {
