@@ -59,6 +59,18 @@ importers:
         specifier: ^8.23.1
         version: 8.23.1
 
+  packages/dkg-memory:
+    dependencies:
+      '@opendkg/core':
+        specifier: workspace:*
+        version: link:../core
+      '@opendkg/db':
+        specifier: workspace:*
+        version: link:../db
+      '@opendkg/shared':
+        specifier: workspace:*
+        version: link:../shared
+
   packages/shared: {}
 
 packages:
