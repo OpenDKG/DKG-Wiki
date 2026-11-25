@@ -538,6 +538,20 @@ export interface DocumentPreviewResponse {
   trust: string
 }
 
+export interface AnnotationMeta {
+  threadNodeId: string
+  kind: 'annotation'
+  anchorQuote: string | null
+  lineStart: number | null
+  lineEnd: number | null
+  resolved: boolean
+}
+
+export interface AnnotationItem extends NodeEnvelope {
+  type: 'message'
+  meta: Readonly<Record<string, unknown>> & Partial<AnnotationMeta>
+}
+
 export interface ProblemDetail {
   type?: string
   title: string

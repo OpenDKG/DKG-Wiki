@@ -37,6 +37,7 @@ import { PresenceTracker } from './presence.js'
 import { ExtractionSecurityError } from './extractors.js'
 import { FileTooLargeError, StorageBackendError, StoragePathError } from './storage.js'
 import { handleAgentsExtra } from './routes/agents-extra.js'
+import { handleAnnotationRoutes } from './routes/annotations.js'
 import { handleDocumentRoutes } from './routes/documents.js'
 import { handleFederationRoutes } from './routes/federation.js'
 import { handleGithubExtra } from './routes/github-extra.js'
@@ -729,6 +730,8 @@ export function createApiServer(options: ApiOptions): Server {
         sendJson(response, 201, node, { etag: `"${node.version}"`, location: `/api/v1/nodes/${node.id}` })
         return
       }
+
+      if (await handleAnnotationRoutes(routeCtx)) return
 
       if (isNodes && segments.length >= 4) {
         const id = segments[3]!

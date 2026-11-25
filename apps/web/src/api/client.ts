@@ -1,5 +1,6 @@
 import type {
   AgentRow,
+  AnnotationItem,
   BacklinkItem,
   DocumentDetailResponse,
   DocumentExtractionRow,
@@ -364,6 +365,34 @@ export class ApiClient {
       method: 'POST',
       body: JSON.stringify({ body })
     })
+  }
+
+  listAnnotations(nodeId: string): Promise<{ items: AnnotationItem[] }> {
+    return this.request(`/api/v1/nodes/${encodeURIComponent(nodeId)}/annotations`)
+  }
+
+  createAnnotation(
+    nodeId: string,
+    input: { body: string; anchorQuote?: string; lineStart?: number; lineEnd?: number }
+  ): Promise<AnnotationItem> {
+    return this.request(`/api/v1/nodes/${encodeURIComponent(nodeId)}/annotations`, {
+      method: 'POST',
+      body: JSON.stringify(input)
+    })
+  }
+
+  updateAnnotation(
+    nodeId: string,
+    annotationId: string,
+    patch: { body?: string; resolved?: boolean }
+  ): Promise<AnnotationItem> {
+    return this.request(
+      `/api/v1/nodes/${encodeURIComponent(nodeId)}/annotations/${encodeURIComponent(annotationId)}`,
+      {
+        method: 'PATCH',
+        body: JSON.stringify(patch)
+      }
+    )
   }
 
   getTree(workspaceId: string): Promise<{ items: TreeNode[] }> {
