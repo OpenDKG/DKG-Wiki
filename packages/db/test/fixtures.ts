@@ -24,6 +24,10 @@ export interface Fixture {
 }
 
 const TABLES = [
+  'federation_bundles',
+  'federation_conflicts',
+  'federation_queue',
+  'federation_peers',
   'whiteboard_cards',
   'whiteboard_updates',
   'whiteboard_snapshots',

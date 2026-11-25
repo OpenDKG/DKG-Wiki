@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import {
+  createFederationStore,
   createIdentityStore,
   createMemoryStore,
   createNodeStore,
@@ -250,5 +251,88 @@ describe('cross-dialect export and restore (#47)', () => {
     expect(noteProfileInsert!.sql).toContain('::jsonb')
     expect(noteProfileInsert!.params).toContain(true)
     expect(noteProfileInsert!.params).toContain('{"auto_tags":["sqlite"]}')
+  })
+
+  it('round-trips federation tables with archive_resync boolean and JSON columns across dialects', async () => {
+    const source = openSqliteDatabase(':memory:')
+    await migrate(source)
+    const identity = createIdentityStore(source)
+    const nodes = createNodeStore(source)
+    const fed = createFederationStore(source)
+
+    const ws = await identity.createWorkspace({ slug: 'fed-exp', name: 'Fed Exp' })
+    const pr = await identity.createPrincipal({ kind: 'human', displayName: 'Ada' })
+    const prj = await identity.createProject({ workspaceId: ws.id, slug: 'core', name: 'Core' })
+    const node = await nodes.create({
+      type: 'page',
+      workspaceId: ws.id,
+      projectId: prj.id,
+      key: 'fed/1',
+      title: 'Fed Page',
+      body: 'Body',
+      status: 'active',
+      createdBy: pr.id
+    })
+
+    await fed.savePeer({
+      workspaceId: ws.id,
+      peerId: 'peer-hub',
+      publicKey: 'ed-pub',
+      encryptionPublicKey: 'x-pub',
+      relayUrl: 'https://hub.test',
+      mode: 'hybrid'
+    })
+    await fed.enqueueBundle({
+      workspaceId: ws.id,
+      peerId: 'peer-hub',
+      bundleId: 'bnd-1',
+      bundleDigest: 'sha256:b1',
+      kind: 'archive_resync',
+      envelope: { envelopeVersion: 1, ciphertext: 'abc' },
+      lamportClock: 2
+    })
+    await fed.recordConflict({
+      workspaceId: ws.id,
+      nodeId: node.id,
+      localRevisionId: 'r1',
+      remoteRevisionId: 'r2',
+      winningRevisionId: 'r1',
+      losingRevisionId: 'r2',
+      localLamport: 2,
+      remoteLamport: 2,
+      localDigest: 'sha256:ff',
+      remoteDigest: 'sha256:11',
+      sourcePeerId: 'peer-hub',
+      resolutionPolicy: 'sha256_tiebreak',
+      losingSnapshot: { title: 'Old' }
+    })
+    await fed.recordBundle({
+      workspaceId: ws.id,
+      bundleId: 'bnd-1',
+      bundleDigest: 'sha256:b1',
+      direction: 'outbound',
+      peerId: 'peer-hub',
+      lamportClock: 2,
+      itemCount: 1,
+      archiveResync: true,
+      summary: { resync: true }
+    })
+
+    const dump = await dumpDatabase(source)
+    source.raw.close()
+
+    const pgBundleRow = normalizeRowForDialect(dump.tables.federation_bundles![0]!, 'postgres')
+    expect(pgBundleRow.archive_resync).toBe(true)
+    expect(pgBundleRow.summary_json).toEqual({ resync: true })
+
+    const target = openSqliteDatabase(':memory:')
+    await migrate(target)
+    await restoreDatabase(target, dump)
+    const restoredFed = createFederationStore(target)
+    expect((await restoredFed.listPeers(ws.id))[0]?.peerId).toBe('peer-hub')
+    expect((await restoredFed.listQueue(ws.id))[0]?.envelope).toEqual({ envelopeVersion: 1, ciphertext: 'abc' })
+    expect((await restoredFed.listConflicts(ws.id))[0]?.losingSnapshot).toEqual({ title: 'Old' })
+    expect((await restoredFed.listBundles(ws.id))[0]?.archiveResync).toBe(true)
+    target.raw.close()
   })
 })

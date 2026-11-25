@@ -690,3 +690,131 @@ export const whiteboardCards = pgTable(
     index('whiteboard_cards_ref').on(table.refNodeId)
   ]
 )
+
+/** Multi-node hybrid federation, relay queue, conflicts & bundles (0012). */
+
+export const federationPeers = pgTable(
+  'federation_peers',
+  {
+    id: text('id').primaryKey(),
+    workspaceId: text('workspace_id')
+      .notNull()
+      .references(() => workspaces.id),
+    peerId: text('peer_id').notNull(),
+    displayName: text('display_name').notNull().default(''),
+    publicKey: text('public_key').notNull(),
+    encryptionPublicKey: text('encryption_public_key'),
+    relayUrl: text('relay_url').notNull().default(''),
+    mode: text('mode', { enum: ['local', 'self_hosted', 'hybrid'] })
+      .notNull()
+      .default('hybrid'),
+    status: text('status', { enum: ['active', 'paused', 'revoked'] })
+      .notNull()
+      .default('active'),
+    syncCursor: integer('sync_cursor').notNull().default(0),
+    lastBundleDigest: text('last_bundle_digest'),
+    lastSyncedAt: at('last_synced_at'),
+    createdAt: at('created_at').notNull(),
+    updatedAt: at('updated_at').notNull(),
+    rotatedAt: at('rotated_at')
+  },
+  (table) => [
+    uniqueIndex('federation_peers_workspace_id_peer_id_unique').on(table.workspaceId, table.peerId),
+    index('federation_peers_ws').on(table.workspaceId, table.status)
+  ]
+)
+
+export const federationQueue = pgTable(
+  'federation_queue',
+  {
+    id: text('id').primaryKey(),
+    workspaceId: text('workspace_id')
+      .notNull()
+      .references(() => workspaces.id),
+    peerId: text('peer_id').notNull(),
+    bundleId: text('bundle_id').notNull(),
+    bundleDigest: text('bundle_digest').notNull(),
+    kind: text('kind', { enum: ['delta_bundle', 'swm_handoff', 'archive_resync'] })
+      .notNull()
+      .default('delta_bundle'),
+    envelopeJson: jsonb('envelope_json').$type<Record<string, unknown>>().notNull(),
+    lamportClock: integer('lamport_clock').notNull().default(0),
+    state: text('state', { enum: ['queued', 'in_flight', 'acked', 'failed'] })
+      .notNull()
+      .default('queued'),
+    attempts: integer('attempts').notNull().default(0),
+    nextAttemptAt: at('next_attempt_at'),
+    lastError: text('last_error'),
+    ackJson: jsonb('ack_json').$type<Record<string, unknown> | null>(),
+    ackedAt: at('acked_at'),
+    createdAt: at('created_at').notNull(),
+    updatedAt: at('updated_at').notNull()
+  },
+  (table) => [
+    uniqueIndex('federation_queue_workspace_id_peer_id_bundle_digest_unique').on(
+      table.workspaceId,
+      table.peerId,
+      table.bundleDigest
+    ),
+    index('federation_queue_ws_state').on(table.workspaceId, table.peerId, table.state, table.nextAttemptAt)
+  ]
+)
+
+export const federationConflicts = pgTable(
+  'federation_conflicts',
+  {
+    id: text('id').primaryKey(),
+    workspaceId: text('workspace_id')
+      .notNull()
+      .references(() => workspaces.id),
+    nodeId: text('node_id')
+      .notNull()
+      .references(() => nodes.id),
+    localRevisionId: text('local_revision_id').notNull(),
+    remoteRevisionId: text('remote_revision_id').notNull(),
+    winningRevisionId: text('winning_revision_id').notNull(),
+    losingRevisionId: text('losing_revision_id').notNull(),
+    localLamport: integer('local_lamport').notNull(),
+    remoteLamport: integer('remote_lamport').notNull(),
+    localDigest: text('local_digest').notNull(),
+    remoteDigest: text('remote_digest').notNull(),
+    sourcePeerId: text('source_peer_id').notNull(),
+    resolutionPolicy: text('resolution_policy').notNull(),
+    losingSnapshotJson: jsonb('losing_snapshot_json').$type<Record<string, unknown>>().notNull(),
+    status: text('status', { enum: ['open', 'resolved'] })
+      .notNull()
+      .default('open'),
+    createdAt: at('created_at').notNull(),
+    resolvedAt: at('resolved_at')
+  },
+  (table) => [index('federation_conflicts_ws').on(table.workspaceId, table.nodeId, table.createdAt)]
+)
+
+export const federationBundles = pgTable(
+  'federation_bundles',
+  {
+    id: text('id').primaryKey(),
+    workspaceId: text('workspace_id')
+      .notNull()
+      .references(() => workspaces.id),
+    bundleId: text('bundle_id').notNull(),
+    bundleDigest: text('bundle_digest').notNull(),
+    direction: text('direction', { enum: ['outbound', 'inbound'] }).notNull(),
+    peerId: text('peer_id').notNull(),
+    lamportClock: integer('lamport_clock').notNull().default(0),
+    itemCount: integer('item_count').notNull().default(0),
+    archiveResync: boolean('archive_resync').notNull().default(false),
+    summaryJson: jsonb('summary_json').$type<Record<string, unknown>>().notNull().default({}),
+    createdAt: at('created_at').notNull(),
+    appliedAt: at('applied_at')
+  },
+  (table) => [
+    uniqueIndex('federation_bundles_ws_dir_peer_digest_unique').on(
+      table.workspaceId,
+      table.direction,
+      table.peerId,
+      table.bundleDigest
+    ),
+    index('federation_bundles_ws').on(table.workspaceId, table.direction, table.createdAt)
+  ]
+)

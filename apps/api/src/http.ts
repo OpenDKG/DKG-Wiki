@@ -1,5 +1,6 @@
 import type { IncomingMessage, ServerResponse } from 'node:http'
 import type {
+  FederationStore,
   GithubRepositoryRow,
   GithubStore,
   IdentityStore,
@@ -14,7 +15,7 @@ import type {
   TeamStore,
   WhiteboardStore
 } from '@opendkg/db'
-import type { MemoryService } from '@opendkg/dkg-memory'
+import type { FederationSyncEngine, MemoryService } from '@opendkg/dkg-memory'
 import type { GithubAction, ProjectedObject } from '@opendkg/github'
 import type { Action } from '@opendkg/identity'
 import type { PresenceTracker } from './presence.js'
@@ -41,6 +42,8 @@ export interface ApiOptions {
   readonly notes?: NoteStore
   readonly memory?: MemoryService
   readonly memoryStore?: MemoryStore
+  readonly federation?: FederationStore
+  readonly federationEngine?: FederationSyncEngine
   readonly notebooks?: NotebookStore
   readonly whiteboards?: WhiteboardStore
   readonly whiteboardHub?: WhiteboardHub

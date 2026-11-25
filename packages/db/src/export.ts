@@ -33,7 +33,11 @@ export const EXPORT_TABLES = [
   'whiteboards',
   'whiteboard_snapshots',
   'whiteboard_updates',
-  'whiteboard_cards'
+  'whiteboard_cards',
+  'federation_peers',
+  'federation_queue',
+  'federation_conflicts',
+  'federation_bundles'
 ] as const
 
 export interface Dump {
@@ -43,7 +47,7 @@ export interface Dump {
   tables: Record<string, Record<string, unknown>[]>
 }
 
-const BOOLEAN_COLUMNS = new Set(['verified', 'is_pinned', 'is_selected'])
+const BOOLEAN_COLUMNS = new Set(['verified', 'is_pinned', 'is_selected', 'archive_resync'])
 const JSON_COLUMNS = new Set(['snapshot', 'diff', 'meta'])
 
 export function isBooleanColumn(column: string): boolean {

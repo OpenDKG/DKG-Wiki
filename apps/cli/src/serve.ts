@@ -5,6 +5,7 @@ import { dirname, extname, join, resolve, sep } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { attachWebSocket, createApiServer, createEventBus, createMemoryOutboxHandlers, startOutboxWorker } from '@opendkg/api'
 import {
+  createFederationStore,
   createGithubStore,
   createIdentityStore,
   createLedgerStore,
@@ -18,7 +19,15 @@ import {
   createWhiteboardStore,
   migrate
 } from '@opendkg/db'
-import { FakeDkgAdapter, HttpDkgV10Adapter, MemoryService, type DkgAdapter } from '@opendkg/dkg-memory'
+import {
+  FakeDkgAdapter,
+  FederationSyncEngine,
+  HttpDkgV10Adapter,
+  MemoryService,
+  createFederationNodeIdentity,
+  type DkgAdapter,
+  type FederationNodeIdentity
+} from '@opendkg/dkg-memory'
 import { openFromUrl } from './init.js'
 
 export interface ServeOptions {
@@ -32,6 +41,7 @@ export interface ServeOptions {
   dkgApiKey?: string
   dkgAdapter?: DkgAdapter
   workerIntervalMs?: number
+  federationIdentity?: FederationNodeIdentity
 }
 
 export interface ServeHandle {
@@ -126,6 +136,7 @@ export async function serve(options: ServeOptions = {}): Promise<ServeHandle> {
   const ledger = createLedgerStore(handle)
   const notes = createNoteStore(handle)
   const memoryStore = createMemoryStore(handle)
+  const federation = createFederationStore(handle)
   const notebooks = createNotebookStore(handle)
   const whiteboards = createWhiteboardStore(handle)
   const dkgUrl = options.dkgUrl ?? process.env.DKG_URL
@@ -138,6 +149,16 @@ export async function serve(options: ServeOptions = {}): Promise<ServeHandle> {
         })
       : new FakeDkgAdapter())
   const memory = new MemoryService(memoryStore, adapter)
+  const federationIdentity =
+    options.federationIdentity ??
+    createFederationNodeIdentity(process.env.FEDERATION_NODE_ID ?? `node-${host}:${port}`)
+  const federationEngine = new FederationSyncEngine({
+    identity: federationIdentity,
+    federation,
+    nodeStore: store,
+    memoryStore,
+    memoryService: memory
+  })
   const bus = createEventBus()
 
   const server = createApiServer({
@@ -152,6 +173,8 @@ export async function serve(options: ServeOptions = {}): Promise<ServeHandle> {
     notes,
     memory,
     memoryStore,
+    federation,
+    federationEngine,
     notebooks,
     whiteboards,
     githubSecret: options.githubSecret ?? process.env.GITHUB_WEBHOOK_SECRET,
