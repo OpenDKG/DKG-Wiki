@@ -26,7 +26,12 @@ export interface PgHandle {
 export type DbHandle = SqliteHandle | PgHandle
 
 const migrationsDir = join(dirname(fileURLToPath(import.meta.url)), '..', 'migrations')
-const MIGRATIONS = ['0001_init.sql', '0002_search_outbox.sql', '0003_memory.sql']
+const MIGRATIONS = [
+  '0001_init.sql',
+  '0002_search_outbox.sql',
+  '0003_memory.sql',
+  '0004_identity.sql'
+]
 
 /** Local mode: one file, WAL, foreign keys enforced. */
 export function openSqliteDatabase(path = ':memory:'): SqliteHandle {

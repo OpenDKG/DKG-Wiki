@@ -1,4 +1,5 @@
 import {
+  createIdentityStore,
   createNodeStore,
   migrate,
   openPgDatabase,
@@ -19,12 +20,14 @@ const handle: DbHandle = databaseUrl.startsWith('postgres')
 
 await migrate(handle)
 const store = createNodeStore(handle)
+const identity = createIdentityStore(handle)
 
 const bus = createEventBus()
 
 const server = createApiServer({
   version: '0.0.0',
   store,
+  identity,
   isReady: async () => true,
   bus
 })

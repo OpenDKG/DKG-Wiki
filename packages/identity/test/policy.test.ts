@@ -1,0 +1,125 @@
+import { beforeAll, beforeEach, describe, expect, it } from 'vitest'
+import {
+  createIdentityStore,
+  migrate,
+  openSqliteDatabase,
+  type IdentityStore,
+  type PrincipalRow
+} from '@opendkg/db'
+import {
+  authorize,
+  effectiveRank,
+  generateToken,
+  hashToken,
+  principalForToken
+} from '../src/index.js'
+
+const handle = openSqliteDatabase(':memory:')
+let store: IdentityStore
+let workspaceId: string
+let moduleA: string
+let moduleB: string
+let admin: PrincipalRow
+let member: PrincipalRow
+let viewer: PrincipalRow
+let scoped: PrincipalRow
+let agentOfMember: PrincipalRow
+let agentOfViewer: PrincipalRow
+
+beforeAll(async () => {
+  await migrate(handle)
+})
+
+beforeEach(async () => {
+  handle.raw.exec(
+    'DELETE FROM principal_tokens; DELETE FROM memberships; DELETE FROM principals; DELETE FROM modules; DELETE FROM projects; DELETE FROM workspaces;'
+  )
+  store = createIdentityStore(handle)
+
+  const workspace = await store.createWorkspace({ slug: 'team', name: 'Team' })
+  workspaceId = workspace.id
+  const project = await store.createProject({ workspaceId, slug: 'core', name: 'Core' })
+  moduleA = (await store.createModule({ projectId: project.id, slug: 'api', name: 'API' })).id
+  moduleB = (await store.createModule({ projectId: project.id, slug: 'web', name: 'Web' })).id
+
+  admin = await store.createPrincipal({ kind: 'human', displayName: 'Admin' })
+  member = await store.createPrincipal({ kind: 'human', displayName: 'Member' })
+  viewer = await store.createPrincipal({ kind: 'human', displayName: 'Viewer' })
+  scoped = await store.createPrincipal({ kind: 'human', displayName: 'Scoped' })
+  agentOfMember = await store.createPrincipal({
+    kind: 'agent',
+    displayName: 'Agent of member',
+    ownerPrincipalId: member.id
+  })
+  agentOfViewer = await store.createPrincipal({
+    kind: 'agent',
+    displayName: 'Agent of viewer',
+    ownerPrincipalId: viewer.id
+  })
+
+  await store.createMembership({ workspaceId, principalId: admin.id, role: 'admin' })
+  await store.createMembership({ workspaceId, principalId: member.id, role: 'member' })
+  await store.createMembership({ workspaceId, principalId: viewer.id, role: 'viewer' })
+  await store.createMembership({ workspaceId, principalId: scoped.id, role: 'member', moduleId: moduleA })
+  await store.createMembership({ workspaceId, principalId: agentOfMember.id, role: 'member' })
+  await store.createMembership({ workspaceId, principalId: agentOfViewer.id, role: 'member' })
+})
+
+const resource = (moduleId?: string) => ({ workspaceId, moduleId })
+
+describe('authorize', () => {
+  it('grants by role and denies by default', async () => {
+    expect(await authorize(store, admin.id, 'admin', resource())).toBe(true)
+    expect(await authorize(store, member.id, 'write', resource())).toBe(true)
+    expect(await authorize(store, member.id, 'admin', resource())).toBe(false)
+    expect(await authorize(store, viewer.id, 'read', resource())).toBe(true)
+    expect(await authorize(store, viewer.id, 'write', resource())).toBe(false)
+    expect(await authorize(store, 'unknown', 'read', resource())).toBe(false)
+  })
+
+  it('applies a module grant only inside that module', async () => {
+    expect(await authorize(store, scoped.id, 'write', resource(moduleA))).toBe(true)
+    expect(await authorize(store, scoped.id, 'read', resource(moduleB))).toBe(false)
+    expect(await authorize(store, scoped.id, 'read', resource())).toBe(false)
+  })
+
+  it('intersects an agent with its owner', async () => {
+    expect(await effectiveRank(store, agentOfMember.id, resource())).toBe(2)
+    expect(await authorize(store, agentOfMember.id, 'write', resource())).toBe(true)
+
+    expect(await effectiveRank(store, agentOfViewer.id, resource())).toBe(1)
+    expect(await authorize(store, agentOfViewer.id, 'write', resource())).toBe(false)
+  })
+
+  it('fails closed when the agent or its owner is not active', async () => {
+    handle.raw.prepare("UPDATE principals SET status = 'suspended' WHERE id = ?").run(agentOfMember.id)
+    expect(await authorize(store, agentOfMember.id, 'read', resource())).toBe(false)
+
+    handle.raw.prepare("UPDATE principals SET status = 'active' WHERE id = ?").run(agentOfMember.id)
+    handle.raw.prepare("UPDATE principals SET status = 'revoked' WHERE id = ?").run(member.id)
+    expect(await authorize(store, agentOfMember.id, 'read', resource())).toBe(false)
+  })
+})
+
+describe('principalForToken', () => {
+  it('resolves a valid token and refuses expired, revoked and unknown ones', async () => {
+    const token = generateToken()
+    await store.createToken({ principalId: member.id, tokenHash: hashToken(token), label: 'cli' })
+    expect((await principalForToken(store, hashToken(token)))!.id).toBe(member.id)
+
+    const expired = generateToken()
+    await store.createToken({
+      principalId: member.id,
+      tokenHash: hashToken(expired),
+      expiresAt: new Date(Date.now() - 1000).toISOString()
+    })
+    expect(await principalForToken(store, hashToken(expired))).toBeNull()
+
+    const revoked = generateToken()
+    const created = await store.createToken({ principalId: member.id, tokenHash: hashToken(revoked) })
+    await store.revokeToken(created.id)
+    expect(await principalForToken(store, hashToken(revoked))).toBeNull()
+
+    expect(await principalForToken(store, hashToken('opd_nope'))).toBeNull()
+  })
+})

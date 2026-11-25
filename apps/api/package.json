@@ -12,6 +12,7 @@
   },
   "dependencies": {
     "@opendkg/db": "workspace:*",
+    "@opendkg/identity": "workspace:*",
     "@opendkg/shared": "workspace:*",
     "ws": "^8.23.0"
   }

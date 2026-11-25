@@ -20,6 +20,7 @@ Repository: `OpenDKG/DKG-Wiki` · Organization: OpenDKG · License: Apache-2.0
 | **Release 2 — Whiteboard, federation, rich docs** | Visual and hybrid layers | Planned ([#48](https://github.com/OpenDKG/DKG-Wiki/issues/48)–[#50](https://github.com/OpenDKG/DKG-Wiki/issues/50)) |
 | **Repository foundation** | `pnpm` workspace, entity model, core primitives, dual-dialect store, audit chain, outbox worker, keyword search, node API, CI with PostgreSQL | Merged ([#39](https://github.com/OpenDKG/DKG-Wiki/issues/39)) |
 | **Memory engine** | `packages/dkg-memory`: WM/SWM/archive, signed ACK, delivery states, rehydration | In progress ([#40](https://github.com/OpenDKG/DKG-Wiki/issues/40)) |
+| **Identity & authorization** | Bearer sessions, roles, module-scoped grants, `authorize()`, zero-escalation for agents | In progress ([#41](https://github.com/OpenDKG/DKG-Wiki/issues/41)) |
 
 The gate is deliberate: schemas, memory contracts and permission boundaries are specified and reviewed before any production code is written.
 
@@ -191,15 +192,18 @@ Nothing is lost: the full history is in git (`08425b9` and earlier), including t
 The tree is now being rebuilt from the specifications:
 
 ```
-apps/api            Node API (nodes, links, revisions, search) + outbox worker + WS bus
+apps/api            Node API + outbox worker + WS bus, bearer-token sessions and authorize()
 packages/shared     Unified Entity types, principals, links, delivery states
 packages/core       RFC 8785 canonical JSON, content hashing, MUTF-8 chunking, UUIDv7
-packages/db         Drizzle schema for SQLite and PostgreSQL, node store, audit chain, outbox, FTS
+packages/db         Drizzle schema for SQLite and PostgreSQL, node/identity/memory stores, audit, FTS
 packages/dkg-memory MemoryService: WM/SWM/archive, Ed25519 ACK, delivery states, rehydration
+packages/identity   Roles, effective-rank intersection, authorize(), token hashing
 docs/architecture   00-12 specifications, including the founder sign-off
 ```
 
-Next at [#39](https://github.com/OpenDKG/DKG-Wiki/issues/39): search indexes (FTS5 and `tsvector`), workspace/module endpoints, and replacing the temporary `x-principal-id` header with the real authorization gate from #41.
+Every request now carries `Authorization: Bearer <token>`; tokens are stored as SHA-256 hashes and resolve to a principal. The first-token bootstrap (`opendkg init`) lands with packaging at [#47](https://github.com/OpenDKG/DKG-Wiki/issues/47).
+
+Next: teams and module management endpoints, invitations and the module radar at [#41](https://github.com/OpenDKG/DKG-Wiki/issues/41), then page bodies at [#42](https://github.com/OpenDKG/DKG-Wiki/issues/42).
 
 ---
 

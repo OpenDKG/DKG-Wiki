@@ -32,6 +32,9 @@ importers:
       '@opendkg/db':
         specifier: workspace:*
         version: link:../../packages/db
+      '@opendkg/identity':
+        specifier: workspace:*
+        version: link:../../packages/identity
       '@opendkg/shared':
         specifier: workspace:*
         version: link:../../packages/shared
@@ -70,6 +73,12 @@ importers:
       '@opendkg/shared':
         specifier: workspace:*
         version: link:../shared
+
+  packages/identity:
+    dependencies:
+      '@opendkg/db':
+        specifier: workspace:*
+        version: link:../db
 
   packages/shared: {}
 
