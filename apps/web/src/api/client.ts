@@ -58,6 +58,7 @@ import type {
   SmartCardLabel,
   StructuredNoteMeta,
   StudioArtifactKind,
+  SynthesisMode,
   TreeNode,
   VerificationStatus,
   WasmKernelMetadata,
@@ -821,7 +822,14 @@ export class ApiClient {
   askNotebook(
     notebookId: string,
     question: string
-  ): Promise<{ userMessage: NotebookMessageRow; assistantMessage: NotebookMessageRow; citations: NotebookCitation[] }> {
+  ): Promise<{
+    userMessage: NotebookMessageRow
+    assistantMessage: NotebookMessageRow
+    citations: NotebookCitation[]
+    mode?: SynthesisMode
+    provider?: string | null
+    model?: string | null
+  }> {
     return this.request(`/api/v1/notebooks/${encodeURIComponent(notebookId)}/chat`, {
       method: 'POST',
       body: JSON.stringify({ question })
@@ -846,6 +854,9 @@ export class ApiClient {
     title: string
     body: string
     citations: NotebookCitation[]
+    mode?: SynthesisMode
+    provider?: string | null
+    model?: string | null
     notebookNote?: NotebookNoteRow
     node?: NodeEnvelope
   }> {

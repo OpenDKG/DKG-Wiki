@@ -24,6 +24,7 @@ import type { PresenceTracker } from './presence.js'
 import type { NoteEnricher } from './enrichment.js'
 import type { ObjectStorage } from './storage.js'
 import type { WhiteboardHub } from './whiteboard-hub.js'
+import type { EmbeddingProvider, LlmProvider } from './ai-provider.js'
 
 export interface GithubActionExecutionInput {
   workspaceId: string
@@ -45,6 +46,8 @@ export interface ApiOptions {
   readonly ledger: LedgerStore
   readonly notes?: NoteStore
   readonly noteEnricher?: NoteEnricher
+  readonly llmProvider?: LlmProvider | null
+  readonly embeddingProvider?: EmbeddingProvider | null
   readonly memory?: MemoryService
   readonly memoryStore?: MemoryStore
   readonly federation?: FederationStore

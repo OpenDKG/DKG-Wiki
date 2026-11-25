@@ -1,6 +1,12 @@
 import { randomUUID } from 'node:crypto'
 import type { IncomingMessage, ServerResponse } from 'node:http'
 import { sha256Hex } from '@opendkg/core'
+import type { EmbeddingProvider, LlmProvider, SynthesisMode } from '../ai-provider.js'
+import {
+  chunkSourceMarkdownWithEmbeddings,
+  generateStudioArtifactWithLlm,
+  synthesizeGroundedAnswerWithLlm
+} from '../notebook-engine.js'
 import type {
   NodeStore,
   NotebookCitation,
@@ -60,6 +66,8 @@ export interface NotebookRouteContext {
     store: NodeStore,
     workspaceId: string
   ) => Promise<void>
+  readonly llmProvider?: LlmProvider | null
+  readonly embeddingProvider?: EmbeddingProvider | null
 }
 
 function asObject(body: unknown): Record<string, unknown> {
@@ -111,7 +119,8 @@ async function indexSourceContent(
     rawContent: string
     isSelected: boolean
     createdBy: string
-  }
+  },
+  embeddingProvider?: EmbeddingProvider | null
 ) {
   const source = await notebooks.addSource({
     notebookId: input.notebookId,
@@ -127,7 +136,7 @@ async function indexSourceContent(
   })
 
   try {
-    const chunks = chunkSourceMarkdown(input.rawContent)
+    const { chunks } = await chunkSourceMarkdownWithEmbeddings(input.rawContent, { embeddingProvider })
     const storedChunks = await notebooks.replaceChunks(source.id, input.notebookId, chunks)
     const indexed = await notebooks.updateSourceSync(source.id, {
       syncStatus: 'indexed',
@@ -155,6 +164,9 @@ async function persistNotebookNote(
     title: string
     body: string
     citations: NotebookCitation[]
+    synthesisMode?: SynthesisMode
+    synthesisProvider?: string | null
+    synthesisModel?: string | null
   }
 ): Promise<{ notebookNote: NotebookNoteRow; node: NodeEnvelope }> {
   const node = await ctx.store.create({
@@ -172,7 +184,14 @@ async function persistNotebookNote(
       originType: input.originType,
       sourceType: input.originType,
       citations: input.citations,
-      tags: ['notebook']
+      tags: ['notebook'],
+      ...(input.synthesisMode
+        ? {
+            synthesisMode: input.synthesisMode,
+            synthesisProvider: input.synthesisProvider ?? null,
+            synthesisModel: input.synthesisModel ?? null
+          }
+        : {})
     }
   })
 
@@ -266,7 +285,18 @@ export async function handleNotebookRoutes(ctx: NotebookRouteContext): Promise<b
       notebooks.listMessages(notebook.id),
       notebooks.listNotes(notebook.id)
     ])
-    sendJson(response, 200, { notebook, sources, messages, notes: nbNotes })
+    sendJson(response, 200, {
+      notebook,
+      sources,
+      messages,
+      notes: nbNotes,
+      aiStatus: {
+        configured: Boolean(ctx.llmProvider),
+        mode: ctx.llmProvider ? ('llm_synthesized' as const) : ('extractive_fallback' as const),
+        provider: ctx.llmProvider?.kind ?? null,
+        model: ctx.llmProvider?.model ?? null
+      }
+    })
     return true
   }
 
@@ -332,17 +362,21 @@ export async function handleNotebookRoutes(ctx: NotebookRouteContext): Promise<b
       dkgUal = optString(body, 'dkgUal') ?? null
     }
 
-    const indexed = await indexSourceContent(notebooks, {
-      notebookId: notebook.id,
-      workspaceId: notebook.workspaceId,
-      sourceNodeId,
-      sourceType,
-      title,
-      dkgUal,
-      rawContent,
-      isSelected: body.isSelected !== false,
-      createdBy: principal!.id
-    })
+    const indexed = await indexSourceContent(
+      notebooks,
+      {
+        notebookId: notebook.id,
+        workspaceId: notebook.workspaceId,
+        sourceNodeId,
+        sourceType,
+        title,
+        dkgUal,
+        rawContent,
+        isSelected: body.isSelected !== false,
+        createdBy: principal!.id
+      },
+      ctx.embeddingProvider
+    )
     sendJson(response, 201, indexed)
     return true
   }
@@ -413,10 +447,12 @@ export async function handleNotebookRoutes(ctx: NotebookRouteContext): Promise<b
       notebooks.listNotes(notebook.id)
     ])
 
-    const synthesis = synthesizeGroundedAnswer({
+    const synthesis = await synthesizeGroundedAnswerWithLlm({
       question,
       selectedChunks,
-      linkedNotes
+      linkedNotes,
+      llmProvider: ctx.llmProvider,
+      embeddingProvider: ctx.embeddingProvider
     })
 
     const assistantMessage = await notebooks.addMessage({
@@ -448,7 +484,10 @@ export async function handleNotebookRoutes(ctx: NotebookRouteContext): Promise<b
     sendJson(response, 201, {
       userMessage,
       assistantMessage,
-      citations: synthesis.citations
+      citations: synthesis.citations,
+      mode: synthesis.mode,
+      provider: synthesis.provider ?? null,
+      model: synthesis.model ?? null
     })
     return true
   }
@@ -492,7 +531,12 @@ export async function handleNotebookRoutes(ctx: NotebookRouteContext): Promise<b
       notebooks.listChunksForSelectedSources(notebook.id)
     ])
     const selectedSources = allSources.filter((src) => src.isSelected)
-    const artifact = generateStudioArtifact({ kind, selectedSources, selectedChunks })
+    const artifact = await generateStudioArtifactWithLlm({
+      kind,
+      selectedSources,
+      selectedChunks,
+      llmProvider: ctx.llmProvider
+    })
 
     if (body.saveAsNote === false) {
       sendJson(response, 200, artifact)
@@ -508,7 +552,10 @@ export async function handleNotebookRoutes(ctx: NotebookRouteContext): Promise<b
       originType: `studio_${kind}`,
       title: artifact.title,
       body: artifact.body,
-      citations: artifact.citations
+      citations: artifact.citations,
+      synthesisMode: artifact.mode,
+      synthesisProvider: artifact.provider ?? null,
+      synthesisModel: artifact.model ?? null
     })
     sendJson(response, 201, { ...artifact, ...saved })
     return true
