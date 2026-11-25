@@ -39,6 +39,88 @@ export interface Dump {
   tables: Record<string, Record<string, unknown>[]>
 }
 
+const BOOLEAN_COLUMNS = new Set(['verified', 'is_pinned', 'is_selected'])
+const JSON_COLUMNS = new Set(['snapshot', 'diff', 'meta'])
+
+export function isBooleanColumn(column: string): boolean {
+  return BOOLEAN_COLUMNS.has(column)
+}
+
+export function isJsonColumn(column: string): boolean {
+  return column.endsWith('_json') || JSON_COLUMNS.has(column)
+}
+
+function isPlainObjectOrArray(value: unknown): value is Record<string, unknown> | unknown[] {
+  if (value === null || typeof value !== 'object') return false
+  if (Array.isArray(value)) return true
+  const proto = Object.getPrototypeOf(value)
+  return proto === Object.prototype || proto === null
+}
+
+function coerceBoolean(value: unknown): boolean {
+  if (typeof value === 'boolean') return value
+  if (typeof value === 'number') return value !== 0
+  if (typeof value === 'string') return value === 'true' || value === '1'
+  return Boolean(value)
+}
+
+/**
+ * Normalize a single exported row for insertion into `targetDialect`.
+ * Handles both same-dialect and cross-dialect (`sqlite <-> postgres`) shapes:
+ * - Date instances -> ISO-8601 strings
+ * - `verified` / `is_pinned` -> `0|1` (SQLite) or `boolean` (Postgres)
+ * - `*_json`, `snapshot`, `diff`, `meta` -> JSON text (SQLite) or parsed JSON values (Postgres)
+ */
+export function normalizeRowForDialect(
+  row: Record<string, unknown>,
+  targetDialect: 'sqlite' | 'postgres'
+): Record<string, unknown> {
+  const normalized: Record<string, unknown> = {}
+
+  for (const [column, raw] of Object.entries(row)) {
+    if (raw === null || raw === undefined) {
+      normalized[column] = null
+      continue
+    }
+
+    if (raw instanceof Date) {
+      normalized[column] = raw.toISOString()
+      continue
+    }
+
+    if (isBooleanColumn(column)) {
+      const bool = coerceBoolean(raw)
+      normalized[column] = targetDialect === 'sqlite' ? (bool ? 1 : 0) : bool
+      continue
+    }
+
+    if (targetDialect === 'sqlite') {
+      if (isJsonColumn(column) || isPlainObjectOrArray(raw)) {
+        normalized[column] = typeof raw === 'string' ? raw : JSON.stringify(raw)
+      } else {
+        normalized[column] = raw
+      }
+      continue
+    }
+
+    if (isJsonColumn(column)) {
+      normalized[column] = typeof raw === 'string' ? (JSON.parse(raw) as unknown) : raw
+    } else {
+      normalized[column] = raw
+    }
+  }
+
+  return normalized
+}
+
+function toPgParam(column: string, value: unknown): unknown {
+  if (value === null || value === undefined) return null
+  if (isJsonColumn(column)) {
+    return typeof value === 'string' ? value : JSON.stringify(value)
+  }
+  return value
+}
+
 /** Full logical export: rows only, so it is readable and diffable. */
 export async function dumpDatabase(handle: DbHandle): Promise<Dump> {
   const tables: Record<string, Record<string, unknown>[]> = {}
@@ -63,18 +145,15 @@ export async function dumpDatabase(handle: DbHandle): Promise<Dump> {
 export class ImportError extends Error {}
 
 /**
- * Restore a dump into an empty database of the same dialect.
- *
- * Cross-dialect import (Local -> Self-hosted) is deliberately not pretended:
- * JSON columns and booleans are typed differently, and a half-converted import
- * is worse than a refusal.
+ * Restore a dump into an empty database, supporting both same-dialect and
+ * cross-dialect (`sqlite <-> postgres`) imports.
  */
 export async function restoreDatabase(handle: DbHandle, dump: Dump): Promise<{ rows: number }> {
-  if (dump.format !== 'opendkg-export/1') throw new ImportError(`unsupported export format ${dump.format}`)
-  if (dump.dialect !== handle.dialect) {
-    throw new ImportError(
-      `cross-dialect import is not implemented yet (dump is ${dump.dialect}, target is ${handle.dialect})`
-    )
+  if (dump.format !== 'opendkg-export/1') {
+    throw new ImportError(`unsupported export format ${String(dump.format)}`)
+  }
+  if (dump.dialect !== 'sqlite' && dump.dialect !== 'postgres') {
+    throw new ImportError(`unsupported export dialect ${String(dump.dialect)}`)
   }
 
   let rows = 0
@@ -82,8 +161,10 @@ export async function restoreDatabase(handle: DbHandle, dump: Dump): Promise<{ r
   if (handle.dialect === 'sqlite') {
     handle.raw.transaction(() => {
       for (const table of EXPORT_TABLES) {
-        for (const row of dump.tables[table] ?? []) {
+        for (const rawRow of dump.tables[table] ?? []) {
+          const row = normalizeRowForDialect(rawRow, 'sqlite')
           const columns = Object.keys(row)
+          if (columns.length === 0) continue
           const placeholders = columns.map(() => '?').join(',')
           handle.raw
             .prepare(`INSERT INTO ${table} (${columns.join(',')}) VALUES (${placeholders})`)
@@ -103,10 +184,17 @@ export async function restoreDatabase(handle: DbHandle, dump: Dump): Promise<{ r
   try {
     await client.query('BEGIN')
     for (const table of EXPORT_TABLES) {
-      for (const row of dump.tables[table] ?? []) {
+      for (const rawRow of dump.tables[table] ?? []) {
+        const row = normalizeRowForDialect(rawRow, 'postgres')
         const columns = Object.keys(row)
-        const placeholders = columns.map((_, index) => `$${index + 1}`).join(',')
-        await client.query(`INSERT INTO ${table} (${columns.join(',')}) VALUES (${placeholders})`, columns.map((column) => row[column]))
+        if (columns.length === 0) continue
+        const placeholders = columns
+          .map((column, index) => (isJsonColumn(column) ? `$${index + 1}::jsonb` : `$${index + 1}`))
+          .join(',')
+        await client.query(
+          `INSERT INTO ${table} (${columns.join(',')}) VALUES (${placeholders})`,
+          columns.map((column) => toPgParam(column, row[column]))
+        )
         rows += 1
       }
     }

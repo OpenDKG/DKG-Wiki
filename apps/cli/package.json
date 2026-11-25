@@ -3,18 +3,26 @@
   "version": "0.0.0",
   "private": true,
   "type": "module",
-  "main": "./src/main.ts",
+  "main": "./src/index.ts",
+  "types": "./src/index.ts",
+  "exports": {
+    ".": "./src/index.ts"
+  },
   "bin": {
     "opendkg": "./src/main.ts"
   },
   "scripts": {
+    "build": "tsc --noEmit",
+    "lint": "tsc --noEmit",
     "typecheck": "tsc --noEmit",
     "test": "vitest run",
     "start": "tsx src/main.ts"
   },
   "dependencies": {
+    "@opendkg/api": "workspace:*",
     "@opendkg/core": "workspace:*",
     "@opendkg/db": "workspace:*",
+    "@opendkg/dkg-memory": "workspace:*",
     "@opendkg/identity": "workspace:*"
   }
 }

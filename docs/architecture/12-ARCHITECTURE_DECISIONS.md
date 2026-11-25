@@ -148,3 +148,13 @@ An ADR is written before the code that depends on it, and is never edited to mat
 1. Write the ADR first, in the pull request that needs it.
 2. Link it from the document that depends on it.
 3. If a later decision contradicts it, write a new ADR that supersedes it and update the index — never edit the old text.
+
+---
+
+### ADR-0018 — Zero-dependency `node:http` + `ws` with strict edge validation (supersedes ADR-0002)
+**Status:** Accepted (supersedes ADR-0002; requested as ADR-0017 in #78, numbered ADR-0018 because ADR-0017 is already assigned to Permissive licences above)
+**Context:** Release 1 runs as a single modular-monolith process with strict zero-dependency discipline (`node:http`, `ws`) and requires schema-style boundary validation at HTTP edges without adding Fastify 5 or external runtime framework packages.
+**Decision:** Keep `node:http` + `ws` as the HTTP/WebSocket runtime and enforce strict boundary validation via typed `ValidationError` helpers in `apps/api/src/validation.ts` returning RFC 9457 `400 invalid_request` responses.
+**Alternatives:** Adopting Fastify 5 + `@fastify/websocket` (adds external runtime dependencies and framework coupling without changing our REST + WS contract).
+**Consequences:** Zero external HTTP framework dependencies, full control over raw body webhook verification and RFC 9457 error formatting, and explicit edge validators kept alongside route handlers.
+**Revisit when:** Route middleware composition, OpenAPI schema generation, or plugin isolation outgrows `node:http` + `apps/api/src/validation.ts`.
