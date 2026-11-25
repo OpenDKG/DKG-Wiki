@@ -560,6 +560,7 @@ export async function handleNotebookRoutes(ctx: NotebookRouteContext): Promise<b
         sendProblem(response, 409, 'node_deleted', 'Target note node is missing or deleted')
         return true
       }
+      if (await ctx.denied('write', noteNode.workspaceId, noteNode.moduleId)) return true
       const revisions = await ctx.store.revisions(noteNode.id)
       const latest = revisions[0]
       if (!latest) {

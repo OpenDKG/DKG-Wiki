@@ -218,6 +218,7 @@ export interface DocumentStore {
     decisionNote?: string | null
     promotedNodeId?: string | null
   }): Promise<DocumentExtractionRow | null>
+  setExtractionPromotedNode(id: string, promotedNodeId: string): Promise<DocumentExtractionRow | null>
 }
 
 let lastIsoMs = 0
@@ -956,6 +957,14 @@ function createSqliteDocumentStore(handle: Extract<DbHandle, { dialect: 'sqlite'
         )
       if (info.changes === 0) return null
       return this.getExtraction(input.id)
+    },
+
+    async setExtractionPromotedNode(id, promotedNodeId) {
+      const info = raw
+        .prepare('UPDATE document_extractions SET promoted_node_id = ? WHERE id = ?')
+        .run(promotedNodeId, id)
+      if (info.changes === 0) return null
+      return this.getExtraction(id)
     }
   }
 }
@@ -1481,6 +1490,14 @@ function createPgDocumentStore(handle: Extract<DbHandle, { dialect: 'postgres' }
           input.promotedNodeId ?? null,
           input.id
         ]
+      )
+      return rows[0] ? mapExtraction(rows[0] as Record<string, unknown>) : null
+    },
+
+    async setExtractionPromotedNode(id, promotedNodeId) {
+      const { rows } = await pool.query(
+        'UPDATE document_extractions SET promoted_node_id = $1 WHERE id = $2 RETURNING *',
+        [promotedNodeId, id]
       )
       return rows[0] ? mapExtraction(rows[0] as Record<string, unknown>) : null
     }

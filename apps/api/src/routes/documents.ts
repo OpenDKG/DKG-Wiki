@@ -1,10 +1,13 @@
 import { randomUUID } from 'node:crypto'
 import type { IncomingMessage, ServerResponse } from 'node:http'
+import { canonicalJson } from '@opendkg/core'
 import {
   DuplicateDocumentError,
   normalizeFolderPath,
+  type ArchiveManifestRow,
   type DocumentSearchMode,
   type DocumentStore,
+  type MemoryStore,
   type NodeStore,
   type PrincipalRow,
   type ProposalRow,
@@ -40,6 +43,7 @@ export interface DocumentRouteContext {
   readonly documents?: DocumentStore
   readonly storage?: ObjectStorage
   readonly memory?: MemoryService
+  readonly memoryStore?: MemoryStore
   readonly bus?: { publish(event: unknown): void }
   readonly denied: (action: Action, workspaceId: string, moduleId?: string | null) => Promise<boolean>
   readonly verifyHierarchy: (
@@ -71,6 +75,8 @@ export interface DocumentRouteContext {
     workspaceId: string
   ) => Promise<void>
 }
+
+const inFlightExtractionApprovals = new Set<string>()
 
 interface ParsedUploadPayload {
   workspaceId?: string
@@ -333,229 +339,299 @@ export async function handleDocumentRoutes(ctx: DocumentRouteContext): Promise<b
       )
       return true
     }
-    if (extraction.status !== 'pending') {
+    if (extraction.status !== 'pending' || inFlightExtractionApprovals.has(extraction.id)) {
       sendProblem(response, 409, 'extraction_closed', 'Extraction has already been decided')
       return true
     }
 
-    const body = asObject(await ctx.readJsonBody(request))
-    const note = typeof body.note === 'string' ? body.note : null
+    inFlightExtractionApprovals.add(extraction.id)
+    try {
+      const body = asObject(await ctx.readJsonBody(request))
+      const note = typeof body.note === 'string' ? body.note : null
 
-    if (segments[5] === 'reject') {
-      const updated = await documents.decideExtraction({
-        id: extraction.id,
-        status: 'rejected',
-        decidedBy: principal.id,
-        decisionNote: note
-      })
-      let decidedProposal: ProposalRow | null = null
-      if (extraction.proposalId) {
-        decidedProposal = await proposals.decide(extraction.proposalId, 'rejected', principal.id, note)
-      }
-      sendJson(response, 200, { extraction: updated, proposal: decidedProposal })
-      return true
-    }
-
-    // Approve path: promote to knowledge node + SWM (optional Archive if publishToArchive=true)
-    const doc = await documents.getDocument(extraction.documentId)
-    if (!doc) {
-      sendProblem(response, 404, 'not_found', 'Source document not found')
-      return true
-    }
-
-    const approvedTitle =
-      typeof body.title === 'string' && body.title.trim().length > 0 ? body.title.trim() : extraction.proposedTitle
-    const approvedBody = typeof body.body === 'string' ? body.body : extraction.proposedBody
-
-    const rawTargetType = body.targetType !== undefined ? body.targetType : extraction.targetType
-    if (typeof rawTargetType !== 'string' || !ALLOWED_EXTRACTION_TARGET_TYPES.has(rawTargetType)) {
-      sendProblem(response, 400, 'invalid_target_type', 'targetType must be one of page, note, decision')
-      return true
-    }
-    const targetType = rawTargetType as 'page' | 'note' | 'decision'
-    const publishToArchive = body.publishToArchive === true
-    if (publishToArchive && !ctx.memory) {
-      sendProblem(response, 503, 'memory_unavailable', 'DKG memory service is not configured')
-      return true
-    }
-
-    const explicitTargetNodeId =
-      typeof body.targetNodeId === 'string' && body.targetNodeId.length > 0
-        ? body.targetNodeId
-        : extraction.targetNodeId
-
-    let linkedProposal: ProposalRow | null = null
-    if (extraction.proposalId) {
-      linkedProposal = await proposals.get(extraction.proposalId)
-      if (!linkedProposal || linkedProposal.status !== 'open') {
-        sendProblem(response, 409, 'proposal_closed', 'Linked proposal is no longer open')
-        return true
-      }
-      if (explicitTargetNodeId && linkedProposal.nodeId !== explicitTargetNodeId) {
-        sendProblem(
-          response,
-          409,
-          'proposal_target_mismatch',
-          'Approval targetNodeId does not match the staged proposal target'
-        )
-        return true
-      }
-      const anchorNode = await store.get(linkedProposal.nodeId)
-      if (!anchorNode || anchorNode.deletedAt !== null || anchorNode.workspaceId !== doc.workspaceId) {
-        sendProblem(response, 404, 'not_found', 'Proposal target node not found')
-        return true
-      }
-      if (anchorNode.version !== linkedProposal.baseVersion) {
-        sendProblem(
-          response,
-          409,
-          'stale_proposal',
-          'Target node changed since this extraction proposal was staged'
-        )
-        return true
-      }
-    }
-
-    let targetNode: NodeEnvelope | null = null
-    if (explicitTargetNodeId) {
-      targetNode = await store.get(explicitTargetNodeId)
-      if (!targetNode || targetNode.deletedAt !== null) {
-        sendProblem(response, 404, 'not_found', 'Target node not found')
-        return true
-      }
-      if (targetNode.workspaceId !== doc.workspaceId) {
-        sendProblem(response, 403, 'cross_workspace_target', 'Cannot promote into another workspace')
-        return true
-      }
-      if (await ctx.denied('write', targetNode.workspaceId, targetNode.moduleId)) return true
-      if (!ALLOWED_EXTRACTION_TARGET_TYPES.has(targetNode.type) || targetNode.status === 'archived') {
-        sendProblem(
-          response,
-          409,
-          'proposal_target_mismatch',
-          'Extraction target node type or archived status cannot be updated'
-        )
-        return true
-      }
-      if (body.targetType !== undefined && body.targetType !== targetNode.type) {
-        sendProblem(response, 409, 'proposal_target_mismatch', 'targetType does not match existing target node type')
-        return true
-      }
-      if (!linkedProposal && PUBLISHED_STATUSES.has(targetNode.status)) {
-        sendProblem(
-          response,
-          409,
-          'proposal_target_mismatch',
-          'Published target nodes require an open proposal bound to baseVersion'
-        )
-        return true
-      }
-      if (typeof body.baseVersion === 'number' && body.baseVersion !== targetNode.version) {
-        sendProblem(response, 409, 'version_conflict', 'Target node version changed since review started')
-        return true
-      }
-    }
-
-    let promotedNode: NodeEnvelope
-    if (targetNode) {
-      const expectedVersion = linkedProposal ? linkedProposal.baseVersion : targetNode.version
-      promotedNode = await store.update({
-        id: targetNode.id,
-        expectedVersion,
-        authorPrincipalId: principal.id,
-        patch: {
-          title: approvedTitle,
-          body: approvedBody
-        }
-      })
-    } else {
-      promotedNode = await store.create({
-        type: targetType,
-        workspaceId: doc.workspaceId,
-        projectId: doc.projectId,
-        moduleId: doc.moduleId,
-        key: `${targetType}/doc-${doc.id.slice(0, 8)}-${randomUUID().slice(0, 8)}`,
-        title: approvedTitle,
-        body: approvedBody,
-        status: targetType === 'note' ? 'active' : 'draft',
-        createdBy: principal.id,
-        meta: {
-          documentId: doc.id,
-          extractionId: extraction.id,
-          versionNumber: extraction.versionNumber,
-          trust: 'human_approved'
-        }
-      })
-      if (doc.fileNodeId) {
-        await store.link({
-          fromNodeId: doc.fileNodeId,
-          toNodeId: promotedNode.id,
-          relation: 'produced',
-          createdBy: principal.id
+      if (segments[5] === 'reject') {
+        const updated = await documents.decideExtraction({
+          id: extraction.id,
+          status: 'rejected',
+          decidedBy: principal.id,
+          decisionNote: note
         })
+        if (!updated) {
+          sendProblem(response, 409, 'extraction_closed', 'Extraction has already been decided')
+          return true
+        }
+        let decidedProposal: ProposalRow | null = null
+        if (extraction.proposalId) {
+          decidedProposal = await proposals.decide(extraction.proposalId, 'rejected', principal.id, note)
+        }
+        sendJson(response, 200, { extraction: updated, proposal: decidedProposal })
+        return true
       }
-    }
 
-    let swmPromoted = false
-    let archivePromoted = false
-    if (ctx.memory) {
-      const revisions = await store.revisions(promotedNode.id)
-      const latest = revisions[0]
-      if (latest) {
-        const ref = revisionRefForNode(promotedNode, latest)
-        await ctx.memory.putWM(ref)
-        const peers = await ctx.memory.listActivePeers(promotedNode.workspaceId)
-        await ctx.memory.promoteToSWM(
-          ref,
-          peers.map((p) => p.id)
-        )
-        swmPromoted = true
+      // Approve path: fail-closed validation & optional Archive publish BEFORE mutating DB/SWM
+      const doc = await documents.getDocument(extraction.documentId)
+      if (!doc) {
+        sendProblem(response, 404, 'not_found', 'Source document not found')
+        return true
+      }
 
-        if (publishToArchive) {
-          const manifest = await ctx.memory.promoteToArchive(ref)
-          if (manifest.state !== 'CONFIRMED' || !manifest.dkgRef) {
-            sendJson(response, 502, {
-              type: 'about:blank',
-              title: 'Archive promotion failed',
-              status: 502,
-              code: 'archive_failed',
-              manifest
-            })
+      const approvedTitle =
+        typeof body.title === 'string' && body.title.trim().length > 0 ? body.title.trim() : extraction.proposedTitle
+      const approvedBody = typeof body.body === 'string' ? body.body : extraction.proposedBody
+
+      const rawTargetType = body.targetType !== undefined ? body.targetType : extraction.targetType
+      if (typeof rawTargetType !== 'string' || !ALLOWED_EXTRACTION_TARGET_TYPES.has(rawTargetType)) {
+        sendProblem(response, 400, 'invalid_target_type', 'targetType must be one of page, note, decision')
+        return true
+      }
+      const targetType = rawTargetType as 'page' | 'note' | 'decision'
+      const publishToArchive = body.publishToArchive === true
+      if (publishToArchive && !ctx.memory) {
+        sendProblem(response, 503, 'memory_unavailable', 'DKG memory service is not configured')
+        return true
+      }
+
+      const explicitTargetNodeId =
+        typeof body.targetNodeId === 'string' && body.targetNodeId.length > 0
+          ? body.targetNodeId
+          : extraction.targetNodeId
+
+      let linkedProposal: ProposalRow | null = null
+      if (extraction.proposalId) {
+        linkedProposal = await proposals.get(extraction.proposalId)
+        if (!linkedProposal || linkedProposal.status !== 'open') {
+          sendProblem(response, 409, 'proposal_closed', 'Linked proposal is no longer open')
+          return true
+        }
+        if (explicitTargetNodeId && linkedProposal.nodeId !== explicitTargetNodeId) {
+          sendProblem(
+            response,
+            409,
+            'proposal_target_mismatch',
+            'Approval targetNodeId does not match the staged proposal target'
+          )
+          return true
+        }
+        const anchorNode = await store.get(linkedProposal.nodeId)
+        if (!anchorNode || anchorNode.deletedAt !== null || anchorNode.workspaceId !== doc.workspaceId) {
+          sendProblem(response, 404, 'not_found', 'Proposal target node not found')
+          return true
+        }
+        if (anchorNode.version !== linkedProposal.baseVersion) {
+          sendProblem(
+            response,
+            409,
+            'stale_proposal',
+            'Target node changed since this extraction proposal was staged'
+          )
+          return true
+        }
+      }
+
+      let targetNode: NodeEnvelope | null = null
+      if (explicitTargetNodeId) {
+        targetNode = await store.get(explicitTargetNodeId)
+        if (!targetNode || targetNode.deletedAt !== null) {
+          sendProblem(response, 404, 'not_found', 'Target node not found')
+          return true
+        }
+        if (targetNode.workspaceId !== doc.workspaceId) {
+          sendProblem(response, 403, 'cross_workspace_target', 'Cannot promote into another workspace')
+          return true
+        }
+        if (await ctx.denied('write', targetNode.workspaceId, targetNode.moduleId)) return true
+        if (!ALLOWED_EXTRACTION_TARGET_TYPES.has(targetNode.type) || targetNode.status === 'archived') {
+          sendProblem(
+            response,
+            409,
+            'proposal_target_mismatch',
+            'Extraction target node type or archived status cannot be updated'
+          )
+          return true
+        }
+        if (body.targetType !== undefined && body.targetType !== targetNode.type) {
+          sendProblem(response, 409, 'proposal_target_mismatch', 'targetType does not match existing target node type')
+          return true
+        }
+        if (!linkedProposal && PUBLISHED_STATUSES.has(targetNode.status)) {
+          sendProblem(
+            response,
+            409,
+            'proposal_target_mismatch',
+            'Published target nodes require an open proposal bound to baseVersion'
+          )
+          return true
+        }
+        if (typeof body.baseVersion === 'number' && body.baseVersion !== targetNode.version) {
+          sendProblem(response, 409, 'version_conflict', 'Target node version changed since review started')
+          return true
+        }
+      }
+
+      // 1. Fail-closed Archive publication BEFORE claiming proposals/extractions or mutating nodes/SWM
+      let confirmedManifest: ArchiveManifestRow | null = null
+      if (publishToArchive && ctx.memory) {
+        const preRevisionId = `extraction-archive:${extraction.id}:${randomUUID()}`
+        const preTargetNodeId = targetNode?.id ?? `pending-node:${extraction.id}`
+        const subgraph = doc.moduleId ? `module/${doc.moduleId}` : `workspace/${doc.workspaceId}`
+        const manifest = await ctx.memory.promoteToArchive({
+          revisionId: preRevisionId,
+          nodeId: preTargetNodeId,
+          workspaceId: doc.workspaceId,
+          subgraph,
+          content: canonicalJson({
+            title: approvedTitle,
+            body: approvedBody,
+            documentId: doc.id,
+            extractionId: extraction.id
+          })
+        })
+        if (manifest.state !== 'CONFIRMED' || !manifest.dkgRef) {
+          sendJson(response, 502, {
+            type: 'about:blank',
+            title: 'Archive promotion failed',
+            status: 502,
+            code: 'archive_failed',
+            manifest
+          })
+          return true
+        }
+        confirmedManifest = manifest
+
+        if (targetNode) {
+          const freshTarget = await store.get(targetNode.id)
+          const expectedVer = linkedProposal ? linkedProposal.baseVersion : targetNode.version
+          if (!freshTarget || freshTarget.deletedAt !== null || freshTarget.version !== expectedVer) {
+            sendProblem(
+              response,
+              409,
+              'stale_proposal',
+              'Target node changed while publishing extraction to archive'
+            )
             return true
           }
+        }
+      }
+
+      // 2. Atomically claim proposal & extraction BEFORE mutating nodes
+      let decidedProposal: ProposalRow | null = null
+      if (extraction.proposalId) {
+        decidedProposal = await proposals.decide(extraction.proposalId, 'accepted', principal.id, note)
+        if (!decidedProposal) {
+          sendProblem(response, 409, 'proposal_closed', 'Linked proposal is no longer open')
+          return true
+        }
+      }
+
+      let updatedExtraction = await documents.decideExtraction({
+        id: extraction.id,
+        status: 'approved',
+        decidedBy: principal.id,
+        decisionNote: note,
+        promotedNodeId: targetNode?.id ?? null
+      })
+      if (!updatedExtraction) {
+        sendProblem(response, 409, 'extraction_closed', 'Extraction has already been decided')
+        return true
+      }
+
+      // 3. Apply node creation or update
+      let promotedNode: NodeEnvelope
+      if (targetNode) {
+        const expectedVersion = linkedProposal ? linkedProposal.baseVersion : targetNode.version
+        promotedNode = await store.update({
+          id: targetNode.id,
+          expectedVersion,
+          authorPrincipalId: principal.id,
+          patch: {
+            title: approvedTitle,
+            body: approvedBody,
+            ...(confirmedManifest?.dkgRef
+              ? { status: 'published', dkgRef: confirmedManifest.dkgRef }
+              : {})
+          }
+        })
+      } else {
+        promotedNode = await store.create({
+          type: targetType,
+          workspaceId: doc.workspaceId,
+          projectId: doc.projectId,
+          moduleId: doc.moduleId,
+          key: `${targetType}/doc-${doc.id.slice(0, 8)}-${randomUUID().slice(0, 8)}`,
+          title: approvedTitle,
+          body: approvedBody,
+          status: confirmedManifest?.dkgRef ? 'published' : targetType === 'note' ? 'active' : 'draft',
+          createdBy: principal.id,
+          meta: {
+            documentId: doc.id,
+            extractionId: extraction.id,
+            versionNumber: extraction.versionNumber,
+            trust: 'human_approved'
+          }
+        })
+        if (confirmedManifest?.dkgRef) {
           promotedNode = await store.update({
             id: promotedNode.id,
             expectedVersion: promotedNode.version,
             authorPrincipalId: principal.id,
-            patch: { status: 'published', dkgRef: manifest.dkgRef }
+            patch: { status: 'published', dkgRef: confirmedManifest.dkgRef }
           })
-          archivePromoted = true
+        }
+        if (doc.fileNodeId) {
+          await store.link({
+            fromNodeId: doc.fileNodeId,
+            toNodeId: promotedNode.id,
+            relation: 'produced',
+            createdBy: principal.id
+          })
+        }
+        updatedExtraction =
+          (await documents.setExtractionPromotedNode(extraction.id, promotedNode.id)) ?? updatedExtraction
+      }
+
+      // 4. Promote revision into WM/SWM & bind Archive manifest receipt if published
+      let swmPromoted = false
+      const archivePromoted = Boolean(confirmedManifest?.dkgRef)
+      if (ctx.memory) {
+        const revisions = await store.revisions(promotedNode.id)
+        const latest = revisions[0]
+        if (latest) {
+          const ref = revisionRefForNode(promotedNode, latest)
+          const wmReceipt = await ctx.memory.putWM(ref)
+          const peers = await ctx.memory.listActivePeers(promotedNode.workspaceId)
+          await ctx.memory.promoteToSWM(
+            ref,
+            peers.map((p) => p.id)
+          )
+          swmPromoted = true
+
+          if (confirmedManifest?.dkgRef && ctx.memoryStore) {
+            await ctx.memoryStore.saveManifest({
+              revisionId: latest.id,
+              nodeId: promotedNode.id,
+              workspaceId: promotedNode.workspaceId,
+              contentHash: wmReceipt.contentHash,
+              state: 'CONFIRMED',
+              dkgRef: confirmedManifest.dkgRef,
+              createdAt: confirmedManifest.createdAt,
+              confirmedAt: confirmedManifest.confirmedAt ?? new Date().toISOString()
+            })
+          }
         }
       }
+
+      await ctx.publishLatest(ctx.bus, store, doc.workspaceId)
+      sendJson(response, 200, {
+        extraction: updatedExtraction,
+        node: promotedNode,
+        proposal: decidedProposal,
+        swmPromoted,
+        archivePromoted
+      })
+      return true
+    } finally {
+      inFlightExtractionApprovals.delete(extraction.id)
     }
-
-    let decidedProposal: ProposalRow | null = null
-    if (extraction.proposalId) {
-      decidedProposal = await proposals.decide(extraction.proposalId, 'accepted', principal.id, note)
-    }
-
-    const updatedExtraction = await documents.decideExtraction({
-      id: extraction.id,
-      status: 'approved',
-      decidedBy: principal.id,
-      decisionNote: note,
-      promotedNodeId: promotedNode.id
-    })
-
-    await ctx.publishLatest(ctx.bus, store, doc.workspaceId)
-    sendJson(response, 200, {
-      extraction: updatedExtraction,
-      node: promotedNode,
-      proposal: decidedProposal,
-      swmPromoted,
-      archivePromoted
-    })
-    return true
   }
 
   // GET /api/v1/documents
@@ -959,16 +1035,16 @@ export async function handleDocumentRoutes(ctx: DocumentRouteContext): Promise<b
         ? body.summary.trim()
         : `Extracted content from ${doc.filename} (v${version.versionNumber}) awaiting human review`
 
-    const proposalTargetNodeId = targetNodeId ?? doc.fileNodeId
+    // Only create a formal proposal when targeting an existing knowledge node (never anchor on doc.fileNodeId).
     let proposal: ProposalRow | null = null
-    if (proposalTargetNodeId) {
-      const anchorNode = await store.get(proposalTargetNodeId)
+    if (targetNodeId) {
+      const anchorNode = await store.get(targetNodeId)
       if (anchorNode) {
         proposal = await proposals.create({
           nodeId: anchorNode.id,
           workspaceId: doc.workspaceId,
           baseVersion: anchorNode.version,
-          body: framedContent,
+          body: proposedBody,
           summary,
           authorPrincipalId: principal!.id
         })

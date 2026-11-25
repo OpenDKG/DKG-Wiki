@@ -1271,6 +1271,7 @@ export function createApiServer(options: ApiOptions): Server {
           documents: options.documents,
           storage: options.storage,
           memory: options.memory,
+          memoryStore: options.memoryStore,
           bus: options.bus,
           denied,
           verifyHierarchy,
