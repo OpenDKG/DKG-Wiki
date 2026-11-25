@@ -17,6 +17,7 @@ import {
   type LedgerStore,
   type MemoryStore,
   type NodeStore,
+  type NotebookStore,
   type NoteSortMode,
   type NoteStore,
   type PrincipalRow,
@@ -29,6 +30,7 @@ import type { MemoryService } from '@opendkg/dkg-memory'
 import { createNoteEnrichmentWorker } from './enrichment.js'
 import { reconcileMentions } from './mentions.js'
 import { handleMemoryRoutes, resolveNodeProvenance } from './routes/memory.js'
+import { handleNotebookRoutes } from './routes/notebooks.js'
 import { ROLES, authorize, generateToken, hashToken, principalForToken, type Action, type Role } from '@opendkg/identity'
 import { capabilitiesFor, mapEvent, verifySignature } from '@opendkg/github'
 import {
@@ -52,6 +54,7 @@ export interface ApiOptions {
   readonly notes?: NoteStore
   readonly memory?: MemoryService
   readonly memoryStore?: MemoryStore
+  readonly notebooks?: NotebookStore
   /** Webhook secret; without it the endpoint refuses rather than trusting a payload. */
   readonly githubSecret?: string
   readonly corsOrigin?: string
@@ -1258,6 +1261,29 @@ export function createApiServer(options: ApiOptions): Server {
         const structuredMeta = await enrichment.enrichNow(note.id)
         sendJson(response, 200, { nodeId: note.id, structuredMeta })
         return
+      }
+
+      if (isV1 && segments[2] === 'notebooks') {
+        const handled = await handleNotebookRoutes({
+          request,
+          response,
+          url,
+          segments,
+          principal,
+          store,
+          notes,
+          notebooks: options.notebooks,
+          enrichment,
+          bus: options.bus,
+          denied,
+          verifyHierarchy,
+          resolveReadableScope,
+          sendJson,
+          sendProblem,
+          readJsonBody,
+          publishLatest
+        })
+        if (handled) return
       }
 
       if (isV1 && segments[2] === 'agents') {

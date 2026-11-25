@@ -7,6 +7,7 @@ import {
   createIdentityStore,
   createLedgerStore,
   createNodeStore,
+  createNotebookStore,
   createNoteStore,
   createProposalStore,
   createTaskStore,
@@ -16,6 +17,7 @@ import {
   type DbHandle,
   type IdentityStore,
   type NodeStore,
+  type NotebookStore,
   type NoteStore,
   type TeamStore,
   type TaskStore,
@@ -38,6 +40,7 @@ interface Ctx {
   github: GithubStore
   ledger: LedgerStore
   notes: NoteStore
+  notebooks: NotebookStore
   tokens: Record<'admin' | 'member' | 'viewer' | 'agent' | 'stranger' | 'invitee', string>
   ids: {
     workspaceId: string
@@ -61,6 +64,7 @@ async function startApi(): Promise<Ctx> {
   const github = createGithubStore(handle)
   const ledger = createLedgerStore(handle)
   const notes = createNoteStore(handle)
+  const notebooks = createNotebookStore(handle)
 
   const workspace = await identity.createWorkspace({ slug: 'team', name: 'Team' })
   const project = await identity.createProject({ workspaceId: workspace.id, slug: 'core', name: 'Core' })
@@ -95,7 +99,7 @@ async function startApi(): Promise<Ctx> {
     expiresAt: new Date(Date.now() - 60_000).toISOString()
   })
 
-  const server: Server = createApiServer({ version: '0.0.0', store, identity, teams, proposals, tasks, github, githubSecret: 'test-secret', ledger, notes })
+  const server: Server = createApiServer({ version: '0.0.0', store, identity, teams, proposals, tasks, github, githubSecret: 'test-secret', ledger, notes, notebooks })
   await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve))
   const { port } = server.address() as AddressInfo
 
@@ -110,6 +114,7 @@ async function startApi(): Promise<Ctx> {
     github,
     ledger,
     notes,
+    notebooks,
     tokens,
     ids: {
       workspaceId: workspace.id,

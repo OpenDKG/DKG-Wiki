@@ -4,6 +4,7 @@ import {
   createLedgerStore,
   createMemoryStore,
   createNodeStore,
+  createNotebookStore,
   createNoteStore,
   createProposalStore,
   createTaskStore,
@@ -37,6 +38,7 @@ const github = createGithubStore(handle)
 const ledger = createLedgerStore(handle)
 const notes = createNoteStore(handle)
 const memoryStore = createMemoryStore(handle)
+const notebooks = createNotebookStore(handle)
 
 const adapter = process.env.DKG_URL
   ? new HttpDkgV10Adapter({
@@ -60,6 +62,7 @@ const server = createApiServer({
   notes,
   memory,
   memoryStore,
+  notebooks,
   githubSecret: process.env.GITHUB_WEBHOOK_SECRET,
   corsOrigin: process.env.CORS_ORIGIN,
   isReady: async () => true,

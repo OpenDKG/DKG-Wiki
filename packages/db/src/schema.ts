@@ -449,3 +449,121 @@ export const githubDeliveries = sqliteTable('github_deliveries', {
   deliveryId: text('delivery_id').primaryKey(),
   receivedAt: text('received_at').notNull()
 })
+
+/** AI Notebook Workspace (0010). */
+
+export const notebooks = sqliteTable(
+  'notebooks',
+  {
+    id: text('id').primaryKey(),
+    workspaceId: text('workspace_id')
+      .notNull()
+      .references(() => workspaces.id),
+    projectId: text('project_id')
+      .notNull()
+      .references(() => projects.id),
+    moduleId: text('module_id').references(() => modules.id),
+    title: text('title').notNull(),
+    editorDraft: text('editor_draft').notNull().default(''),
+    createdBy: text('created_by')
+      .notNull()
+      .references(() => principals.id),
+    createdAt: text('created_at').notNull(),
+    updatedAt: text('updated_at').notNull()
+  },
+  (table) => [index('notebooks_ws').on(table.workspaceId, table.moduleId, table.updatedAt)]
+)
+
+export const notebookSources = sqliteTable(
+  'notebook_sources',
+  {
+    id: text('id').primaryKey(),
+    notebookId: text('notebook_id')
+      .notNull()
+      .references(() => notebooks.id, { onDelete: 'cascade' }),
+    workspaceId: text('workspace_id')
+      .notNull()
+      .references(() => workspaces.id),
+    sourceNodeId: text('source_node_id').references(() => nodes.id),
+    sourceType: text('source_type').notNull(),
+    title: text('title').notNull(),
+    dkgUal: text('dkg_ual'),
+    contentHash: text('content_hash').notNull(),
+    isSelected: integer('is_selected').notNull().default(1),
+    syncStatus: text('sync_status', { enum: ['pending', 'indexed', 'error'] })
+      .notNull()
+      .default('pending'),
+    syncError: text('sync_error'),
+    createdBy: text('created_by')
+      .notNull()
+      .references(() => principals.id),
+    createdAt: text('created_at').notNull(),
+    updatedAt: text('updated_at').notNull()
+  },
+  (table) => [index('notebook_sources_nb').on(table.notebookId, table.isSelected)]
+)
+
+export const sourceChunks = sqliteTable(
+  'source_chunks',
+  {
+    id: text('id').primaryKey(),
+    sourceId: text('source_id')
+      .notNull()
+      .references(() => notebookSources.id, { onDelete: 'cascade' }),
+    notebookId: text('notebook_id')
+      .notNull()
+      .references(() => notebooks.id, { onDelete: 'cascade' }),
+    chunkIndex: integer('chunk_index').notNull(),
+    headingPath: text('heading_path').notNull().default(''),
+    content: text('content').notNull(),
+    contentHash: text('content_hash').notNull(),
+    embeddingJson: text('embedding_json').notNull().default('[]'),
+    createdAt: text('created_at').notNull()
+  },
+  (table) => [
+    index('source_chunks_source').on(table.sourceId, table.chunkIndex),
+    index('source_chunks_nb').on(table.notebookId)
+  ]
+)
+
+export const notebookNotes = sqliteTable(
+  'notebook_notes',
+  {
+    id: text('id').primaryKey(),
+    notebookId: text('notebook_id')
+      .notNull()
+      .references(() => notebooks.id, { onDelete: 'cascade' }),
+    workspaceId: text('workspace_id')
+      .notNull()
+      .references(() => workspaces.id),
+    noteNodeId: text('note_node_id').references(() => nodes.id),
+    originType: text('origin_type').notNull(),
+    title: text('title').notNull(),
+    body: text('body').notNull(),
+    citationsJson: text('citations_json').notNull().default('[]'),
+    promotedSourceId: text('promoted_source_id'),
+    createdBy: text('created_by')
+      .notNull()
+      .references(() => principals.id),
+    createdAt: text('created_at').notNull()
+  },
+  (table) => [index('notebook_notes_nb').on(table.notebookId, table.createdAt)]
+)
+
+export const notebookMessages = sqliteTable(
+  'notebook_messages',
+  {
+    id: text('id').primaryKey(),
+    notebookId: text('notebook_id')
+      .notNull()
+      .references(() => notebooks.id, { onDelete: 'cascade' }),
+    role: text('role', { enum: ['user', 'assistant'] }).notNull(),
+    body: text('body').notNull(),
+    citationsJson: text('citations_json').notNull().default('[]'),
+    createdBy: text('created_by')
+      .notNull()
+      .references(() => principals.id),
+    createdAt: text('created_at').notNull()
+  },
+  (table) => [index('notebook_messages_nb').on(table.notebookId, table.createdAt)]
+)
