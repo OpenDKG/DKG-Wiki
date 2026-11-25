@@ -85,30 +85,36 @@ function migrateSqlite(handle: SqliteHandle): void {
   }
 }
 
-async function migratePg(handle: PgHandle): Promise<void> {
-  await handle.pool.query(
-    'CREATE TABLE IF NOT EXISTS schema_migrations (name TEXT PRIMARY KEY, applied_at TIMESTAMPTZ NOT NULL)'
-  )
-  const { rows } = await handle.pool.query<{ name: string }>('SELECT name FROM schema_migrations')
-  const applied = new Set(rows.map((row) => row.name))
+const MIGRATION_ADVISORY_LOCK_KEY = 70646767
 
-  for (const name of MIGRATIONS) {
-    if (applied.has(name)) continue
-    const sql = readFileSync(join(migrationsDir, 'pg', name), 'utf8')
-    const client = await handle.pool.connect()
-    try {
-      await client.query('BEGIN')
-      await client.query(sql)
-      await client.query('INSERT INTO schema_migrations (name, applied_at) VALUES ($1, $2)', [
-        name,
-        new Date().toISOString()
-      ])
-      await client.query('COMMIT')
-    } catch (error) {
-      await client.query('ROLLBACK')
-      throw error
-    } finally {
-      client.release()
+async function migratePg(handle: PgHandle): Promise<void> {
+  const client = await handle.pool.connect()
+  try {
+    await client.query('SELECT pg_advisory_lock($1)', [MIGRATION_ADVISORY_LOCK_KEY])
+    await client.query(
+      'CREATE TABLE IF NOT EXISTS schema_migrations (name TEXT PRIMARY KEY, applied_at TIMESTAMPTZ NOT NULL)'
+    )
+    const { rows } = await client.query<{ name: string }>('SELECT name FROM schema_migrations')
+    const applied = new Set(rows.map((row) => row.name))
+
+    for (const name of MIGRATIONS) {
+      if (applied.has(name)) continue
+      const sql = readFileSync(join(migrationsDir, 'pg', name), 'utf8')
+      try {
+        await client.query('BEGIN')
+        await client.query(sql)
+        await client.query('INSERT INTO schema_migrations (name, applied_at) VALUES ($1, $2)', [
+          name,
+          new Date().toISOString()
+        ])
+        await client.query('COMMIT')
+      } catch (error) {
+        await client.query('ROLLBACK')
+        throw error
+      }
     }
+  } finally {
+    await client.query('SELECT pg_advisory_unlock($1)', [MIGRATION_ADVISORY_LOCK_KEY]).catch(() => {})
+    client.release()
   }
 }
