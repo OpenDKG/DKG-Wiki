@@ -56,7 +56,8 @@ export function buildGithubHeaders(authorization: string, extra: Record<string, 
 export function signAppJwt(input: SignAppJwtInput): string {
   const appId = String(input.appId).trim()
   if (!appId) throw new Error('missing_app_id')
-  if (!input.privateKeyPem.trim()) throw new Error('missing_private_key')
+  const normalizedPem = input.privateKeyPem.replace(/\\n/g, '\n')
+  if (!normalizedPem.trim()) throw new Error('missing_private_key')
 
   const now = input.nowSec ?? Math.floor(Date.now() / 1000)
   const header = toBase64Url(JSON.stringify({ alg: 'RS256', typ: 'JWT' }))
@@ -68,7 +69,7 @@ export function signAppJwt(input: SignAppJwtInput): string {
     })
   )
   const signingInput = `${header}.${payload}`
-  const signature = toBase64Url(createSign('RSA-SHA256').update(signingInput).sign(input.privateKeyPem))
+  const signature = toBase64Url(createSign('RSA-SHA256').update(signingInput).sign(normalizedPem))
   return `${signingInput}.${signature}`
 }
 

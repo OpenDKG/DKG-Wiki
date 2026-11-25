@@ -197,7 +197,18 @@ export async function serve(options: ServeOptions = {}): Promise<ServeHandle> {
     graphComputer,
     githubSecret: options.githubSecret ?? process.env.GITHUB_WEBHOOK_SECRET,
     corsOrigin: options.corsOrigin ?? process.env.CORS_ORIGIN,
-    isReady: async () => true,
+    isReady: async () => {
+      try {
+        if (handle.dialect === 'sqlite') {
+          handle.raw.prepare('SELECT 1').get()
+        } else {
+          await handle.pool.query('SELECT 1')
+        }
+        return true
+      } catch {
+        return false
+      }
+    },
     bus
   })
 

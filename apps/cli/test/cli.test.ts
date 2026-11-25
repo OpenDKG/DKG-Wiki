@@ -254,6 +254,10 @@ describe('opendkg setup, join, and serve (#47)', () => {
       expect(health.status).toBe(200)
       expect(await health.json()).toEqual({ status: 'ok', version: '0.0.0' })
 
+      const ready = await fetch(`${running.url}/readyz`)
+      expect(ready.status).toBe(200)
+      expect(await ready.json()).toEqual({ status: 'ready' })
+
       const workspacesRes = await fetch(`${running.url}/api/v1/workspaces`, {
         headers: { authorization: `Bearer ${setupResult.token}` }
       })
