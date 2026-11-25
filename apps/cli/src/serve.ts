@@ -30,6 +30,7 @@ import {
 import {
   FakeDkgAdapter,
   FederationSyncEngine,
+  GraphComputerClient,
   HttpDkgV10Adapter,
   MemoryService,
   createFederationNodeIdentity,
@@ -159,6 +160,10 @@ export async function serve(options: ServeOptions = {}): Promise<ServeHandle> {
         })
       : new FakeDkgAdapter())
   const memory = new MemoryService(memoryStore, adapter)
+  const graphComputer = new GraphComputerClient({
+    baseUrl: dkgUrl,
+    authToken: options.dkgApiKey ?? process.env.DKG_API_KEY ?? process.env.DKG_TOKEN
+  })
   const federationIdentity =
     options.federationIdentity ??
     createFederationNodeIdentity(process.env.FEDERATION_NODE_ID ?? `node-${host}:${port}`)
@@ -189,6 +194,7 @@ export async function serve(options: ServeOptions = {}): Promise<ServeHandle> {
     whiteboards,
     documents,
     storage,
+    graphComputer,
     githubSecret: options.githubSecret ?? process.env.GITHUB_WEBHOOK_SECRET,
     corsOrigin: options.corsOrigin ?? process.env.CORS_ORIGIN,
     isReady: async () => true,

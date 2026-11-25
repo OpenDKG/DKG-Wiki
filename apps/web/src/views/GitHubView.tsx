@@ -6,6 +6,7 @@ import type {
   GithubObjectRow,
   GithubReconcilerStatus,
   GithubRepositoryRow,
+  GithubWebhookStatus,
   NodeEnvelope
 } from '../api/types'
 
@@ -34,6 +35,10 @@ export function GitHubView(props: GitHubViewProps) {
   const [detailsByObj, setDetailsByObj] = useState<Record<string, GithubObjectDetailsEnvelope>>({})
   const [loadingDetailsByObj, setLoadingDetailsByObj] = useState<Record<string, boolean>>({})
   const [detailsErrorByObj, setDetailsErrorByObj] = useState<Record<string, string>>({})
+  const [webhookStatus, setWebhookStatus] = useState<GithubWebhookStatus | null>(null)
+  const [simEvent, setSimEvent] = useState<'issues' | 'pull_request' | 'pull_request_review' | 'check_run' | 'ping'>('issues')
+  const [simRepo, setSimRepo] = useState('')
+  const [simNumber, setSimNumber] = useState('28')
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState<string | null>(null)
   const [notice, setNotice] = useState<string | null>(null)
@@ -43,18 +48,28 @@ export function GitHubView(props: GitHubViewProps) {
 
   const load = async () => {
     try {
-      const [repoRes, objRes, capRes, statusRes, agentsRes] = await Promise.all([
+      const [repoRes, objRes, capRes, statusRes, agentsRes, whRes] = await Promise.all([
         props.api.listGithubRepos(props.workspaceId),
         props.api.listGithubObjects(props.workspaceId),
         props.api.getGithubCapabilities(),
         props.api.getGithubReconcilerStatus(props.workspaceId),
-        props.api.listAgents(props.workspaceId).catch(() => ({ items: [] as AgentRow[] }))
+        props.api.listAgents(props.workspaceId).catch(() => ({ items: [] as AgentRow[] })),
+        props.api.getGithubWebhookStatus(props.workspaceId).catch(() => null)
       ])
-      setRepos(repoRes.items)
+      const loadedRepos = repoRes.items
+      setRepos(loadedRepos)
+      setSimRepo((prev) => prev || loadedRepos[0]?.fullName || '')
       setObjects(objRes.items)
       setCapabilities(capRes.items)
       setReconcilerStatus(statusRes)
       setAgents(agentsRes.items.filter((a) => a.status === 'active'))
+      if (whRes && typeof whRes.endpointPath === 'string') {
+        setWebhookStatus({
+          ...whRes,
+          recentDeliveries: Array.isArray(whRes.recentDeliveries) ? whRes.recentDeliveries : [],
+          recentEvents: Array.isArray(whRes.recentEvents) ? whRes.recentEvents : []
+        })
+      }
     } catch (err) {
       setError(formatErrorSentence(err))
     }
@@ -207,6 +222,33 @@ export function GitHubView(props: GitHubViewProps) {
     }
   }
 
+  const simulateWebhook = async () => {
+    const repoName = simRepo || repos[0]?.fullName
+    if (!repoName) return
+    setBusy(true)
+    setError(null)
+    setNotice(null)
+    try {
+      const num = Number.parseInt(simNumber, 10)
+      const res = await props.api.simulateGithubWebhook({
+        workspaceId: props.workspaceId,
+        repoFullName: repoName,
+        event: simEvent,
+        number: Number.isInteger(num) && num > 0 ? num : 101,
+        reviewState: simEvent === 'pull_request_review' ? 'approved' : undefined,
+        conclusion: simEvent === 'check_run' ? 'success' : undefined
+      })
+      setNotice(
+        `Verified signed ${res.event} webhook (${res.signatureMode}, delivery ${res.deliveryId.slice(0, 12)}).`
+      )
+      await load()
+    } catch (err) {
+      setError(formatErrorSentence(err))
+    } finally {
+      setBusy(false)
+    }
+  }
+
   const budget = reconcilerStatus?.budget
 
   return (
@@ -327,6 +369,86 @@ export function GitHubView(props: GitHubViewProps) {
               </li>
             ))}
           </ul>
+        )}
+      </div>
+
+      {/* Webhook Pipeline & Live Signature Check */}
+      <div className="rounded-[10px] border p-4 space-y-3" style={{ backgroundColor: 'var(--surface-1)', borderColor: 'var(--border)' }}>
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <div>
+            <h2 className="text-xs uppercase tracking-wider font-semibold" style={{ color: 'var(--text-secondary)' }}>
+              Webhook Pipeline
+            </h2>
+            <p className="text-[11px] mt-0.5 font-mono" style={{ color: 'var(--text-disabled)' }}>
+              POST {webhookStatus?.endpointPath ?? '/api/v1/webhooks/github'}
+            </p>
+          </div>
+          <span
+            className="px-2 py-0.5 rounded-[6px] border text-[11px] font-medium"
+            style={{
+              backgroundColor: 'var(--surface-2)',
+              borderColor: webhookStatus?.configured ? 'var(--success)' : 'var(--warning)',
+              color: webhookStatus?.configured ? 'var(--success)' : 'var(--warning)'
+            }}
+          >
+            {webhookStatus?.configured ? 'Secret configured' : 'Self-test mode (no GITHUB_WEBHOOK_SECRET)'}
+          </span>
+        </div>
+
+        {repos.length > 0 && (
+          <div className="flex flex-wrap items-center gap-2 text-xs">
+            <select
+              aria-label="Webhook target repository"
+              value={simRepo}
+              onChange={(e) => setSimRepo(e.target.value)}
+              className="rounded-[6px] border px-2 py-1"
+              style={{ backgroundColor: 'var(--surface-2)', borderColor: 'var(--border)', color: 'var(--text-primary)' }}
+            >
+              {repos.map((r) => (
+                <option key={r.id} value={r.fullName}>
+                  {r.fullName}
+                </option>
+              ))}
+            </select>
+            <select
+              aria-label="Webhook event type"
+              value={simEvent}
+              onChange={(e) => setSimEvent(e.target.value as typeof simEvent)}
+              className="rounded-[6px] border px-2 py-1"
+              style={{ backgroundColor: 'var(--surface-2)', borderColor: 'var(--border)', color: 'var(--text-primary)' }}
+            >
+              <option value="issues">issues</option>
+              <option value="pull_request">pull_request</option>
+              <option value="pull_request_review">pull_request_review (approved)</option>
+              <option value="check_run">check_run (passing)</option>
+              <option value="ping">ping</option>
+            </select>
+            <input
+              type="number"
+              min={1}
+              aria-label="Webhook issue or PR number"
+              value={simNumber}
+              onChange={(e) => setSimNumber(e.target.value)}
+              className="w-20 rounded-[6px] border px-2 py-1 font-mono"
+              style={{ backgroundColor: 'var(--surface-2)', borderColor: 'var(--border)', color: 'var(--text-primary)' }}
+            />
+            <button
+              type="button"
+              disabled={busy}
+              onClick={() => void simulateWebhook()}
+              className="px-2.5 py-1 rounded-[6px] text-xs font-medium text-white cursor-pointer disabled:opacity-50"
+              style={{ backgroundColor: 'var(--accent)' }}
+            >
+              Simulate signed webhook
+            </button>
+          </div>
+        )}
+
+        {webhookStatus && (webhookStatus.recentDeliveries.length > 0 || webhookStatus.recentEvents.length > 0) && (
+          <div className="text-[11px] flex flex-wrap gap-3" style={{ color: 'var(--text-secondary)' }}>
+            <span>Recent deliveries: <strong>{webhookStatus.recentDeliveries.length}</strong></span>
+            <span>Webhook audit events: <strong>{webhookStatus.recentEvents.length}</strong></span>
+          </div>
         )}
       </div>
 

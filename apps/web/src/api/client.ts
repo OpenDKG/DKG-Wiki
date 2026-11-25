@@ -16,6 +16,10 @@ import type {
   GithubReconcileResult,
   GithubReconcilerStatus,
   GithubRepositoryRow,
+  GithubWebhookSimulateResult,
+  GithubWebhookStatus,
+  GraphComputerExecutionRecord,
+  GraphComputerProgramInfo,
   HeatmapCell,
   LedgerEventRow,
   LedgerVerifyResult,
@@ -38,11 +42,15 @@ import type {
   NoteSortMode,
   ProblemDetail,
   ProjectRow,
+  ProjectionIngestResponse,
   ProposalRow,
   ProvenanceInfo,
+  PublicationBoundaryDecision,
+  PublicationBoundaryPolicy,
   PublicInvitationRow,
   RadarEntry,
   ResolvedWhiteboardCard,
+  RevisionVerificationReport,
   Role,
   RollbackGroupResponse,
   RollbackGroupTarget,
@@ -52,11 +60,14 @@ import type {
   StudioArtifactKind,
   TreeNode,
   VerificationStatus,
+  WasmKernelMetadata,
   WhiteboardDetailResponse,
   WhiteboardExportFormat,
   WhiteboardExportResponse,
   WhiteboardRow,
   WhiteboardSnapshotRow,
+  WorkspaceAnalytics,
+  WorkspaceProgramVerifyResponse,
   WorkspaceRow
 } from './types'
 
@@ -1112,5 +1123,85 @@ export class ApiClient {
 
   deleteDocument(documentId: string): Promise<{ removed: boolean }> {
     return this.request(`/api/v1/documents/${encodeURIComponent(documentId)}`, { method: 'DELETE' })
+  }
+
+  getWorkspaceAnalytics(workspaceId: string, days = 30, moduleId?: string | null): Promise<WorkspaceAnalytics> {
+    const params = new URLSearchParams({ workspaceId, days: String(days) })
+    if (moduleId) params.set('moduleId', moduleId)
+    return this.request(`/api/v1/analytics/workspace?${params.toString()}`)
+  }
+
+  listPrograms(workspaceId: string): Promise<{
+    workspaceId: string
+    programs: GraphComputerProgramInfo[]
+    kernel: WasmKernelMetadata
+    executions: GraphComputerExecutionRecord[]
+  }> {
+    return this.request(`/api/v1/programs?workspaceId=${encodeURIComponent(workspaceId)}`)
+  }
+
+  verifyNodeProgram(nodeId: string): Promise<{
+    execution: GraphComputerExecutionRecord
+    report: RevisionVerificationReport
+  }> {
+    return this.request('/api/v1/programs/verify-node', {
+      method: 'POST',
+      body: JSON.stringify({ nodeId })
+    })
+  }
+
+  verifyWorkspacePrograms(workspaceId: string): Promise<WorkspaceProgramVerifyResponse> {
+    return this.request('/api/v1/programs/verify-workspace', {
+      method: 'POST',
+      body: JSON.stringify({ workspaceId })
+    })
+  }
+
+  getPrivacyPolicy(): Promise<PublicationBoundaryPolicy> {
+    return this.request('/api/v1/privacy-policy')
+  }
+
+  checkPrivacyPolicy(path: string, content?: string): Promise<PublicationBoundaryDecision> {
+    return this.request('/api/v1/privacy-policy/check', {
+      method: 'POST',
+      body: JSON.stringify({ path, content })
+    })
+  }
+
+  ingestProjection(input: {
+    workspaceId: string
+    projectId: string
+    moduleId?: string | null
+    graphSlug: string
+    kaName: string
+    nquads: string
+    layer?: 'wm' | 'swm' | 'archive'
+    dryRun?: boolean
+    enforcePublic?: boolean
+  }): Promise<ProjectionIngestResponse> {
+    return this.request('/api/v1/projections/ingest', {
+      method: 'POST',
+      body: JSON.stringify(input)
+    })
+  }
+
+  getGithubWebhookStatus(workspaceId: string): Promise<GithubWebhookStatus> {
+    return this.request(`/api/v1/github/webhooks/status?workspaceId=${encodeURIComponent(workspaceId)}`)
+  }
+
+  simulateGithubWebhook(input: {
+    workspaceId: string
+    repoFullName: string
+    event: 'ping' | 'issues' | 'pull_request' | 'pull_request_review' | 'check_run' | 'check_suite'
+    number?: number
+    title?: string
+    state?: 'open' | 'closed' | 'merged'
+    reviewState?: 'approved' | 'changes_requested' | 'commented'
+    conclusion?: 'success' | 'failure' | 'pending'
+  }): Promise<GithubWebhookSimulateResult> {
+    return this.request('/api/v1/github/webhooks/simulate', {
+      method: 'POST',
+      body: JSON.stringify(input)
+    })
   }
 }

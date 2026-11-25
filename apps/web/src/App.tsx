@@ -18,6 +18,7 @@ import { Topbar } from './components/Topbar'
 import { useKeyboardShortcuts } from './hooks/useKeyboardShortcuts'
 import { parseRoute, routeToPath, type AppRoute } from './lib/routes'
 import { DocumentsView } from './views/DocumentsView'
+import { DkgGraphView } from './views/DkgGraphView'
 import { GitHubView } from './views/GitHubView'
 import { InboxView } from './views/InboxView'
 import { LedgerView } from './views/LedgerView'
@@ -372,6 +373,7 @@ export function App() {
               nodes={nodes}
               inbox={inbox}
               radar={radar}
+              members={members}
               onOpenNode={openNode}
               onNavigate={navigate}
               onNewPage={() => setNewPageOpen(true)}
@@ -495,6 +497,20 @@ export function App() {
               projectId={selectedProjectId}
               nodes={nodes}
               onLinked={refreshWorkspace}
+            />
+          )}
+
+          {route.view === 'graph' && (
+            <DkgGraphView
+              api={api}
+              workspaceId={selectedWorkspaceId}
+              projectId={selectedProjectId}
+              moduleId={selectedModuleId}
+              nodes={nodes}
+              members={members}
+              modules={modules}
+              onOpenNode={openNode}
+              onChanged={refreshWorkspace}
             />
           )}
 

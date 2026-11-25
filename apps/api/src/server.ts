@@ -17,6 +17,7 @@ import {
   type PrincipalRow,
   type VerificationStatus
 } from '@opendkg/db'
+import { GraphComputerClient } from '@opendkg/dkg-memory'
 import { createNoteEnrichmentWorker } from './enrichment.js'
 import {
   asRecord,
@@ -37,10 +38,12 @@ import { PresenceTracker } from './presence.js'
 import { ExtractionSecurityError } from './extractors.js'
 import { FileTooLargeError, StorageBackendError, StoragePathError } from './storage.js'
 import { handleAgentsExtra } from './routes/agents-extra.js'
+import { handleAnalyticsRoutes } from './routes/analytics.js'
 import { handleAnnotationRoutes } from './routes/annotations.js'
 import { handleDocumentRoutes } from './routes/documents.js'
 import { handleFederationRoutes } from './routes/federation.js'
 import { handleGithubExtra } from './routes/github-extra.js'
+import { handleGraphComputerRoutes } from './routes/graph-computer.js'
 import { handleLedgerRollbackGroup } from './routes/ledger-rollback-group.js'
 import { handleLedgerVerify } from './routes/ledger-verify.js'
 import { handleMemoryRoutes, resolveNodeProvenance } from './routes/memory.js'
@@ -136,6 +139,28 @@ export function createApiServer(options: ApiOptions): Server {
     }
     return defaultGithubReconciler
   }
+  let defaultGraphComputer: GraphComputerClient | undefined = options.graphComputer
+  const getGraphComputer = (): GraphComputerClient => {
+    if (!defaultGraphComputer) {
+      defaultGraphComputer = new GraphComputerClient({
+        baseUrl: process.env.DKG_URL,
+        authToken: process.env.DKG_API_KEY ?? process.env.DKG_TOKEN
+      })
+    }
+    return defaultGraphComputer
+  }
+  let webhookSystemPrincipalId: string | null = null
+  const ensureWebhookSystemPrincipalId = async (): Promise<string> => {
+    if (!webhookSystemPrincipalId) {
+      const created = await identity.createPrincipal({
+        kind: 'system',
+        displayName: 'GitHub Webhook',
+        capabilities: []
+      })
+      webhookSystemPrincipalId = created.id
+    }
+    return webhookSystemPrincipalId
+  }
 
   const server = createServer((request, response) => {
     if (options.corsOrigin) {
@@ -179,7 +204,8 @@ export function createApiServer(options: ApiOptions): Server {
         presence,
         denied,
         publishLatest: (workspaceId) => publishLatest(options.bus, store, workspaceId),
-        getGithubReconciler
+        getGithubReconciler,
+        getGraphComputer
       }
 
       const verifyHierarchy = async (
@@ -1602,6 +1628,16 @@ export function createApiServer(options: ApiOptions): Server {
           return
         }
 
+        if (mapped.eventKind === 'ping') {
+          sendJson(response, 200, {
+            accepted: true,
+            pong: true,
+            zen: mapped.summary ?? 'pong',
+            deliveryId: deliveryId || null
+          })
+          return
+        }
+
         const repo = await github.getRepositoryByFullName(mapped.repoFullName)
         if (!repo) {
           sendJson(response, 202, { ignored: true, reason: 'repository_not_linked' })
@@ -1609,6 +1645,24 @@ export function createApiServer(options: ApiOptions): Server {
         }
 
         const object = mapped.object ? await github.upsertObject(repo.id, mapped.object) : null
+        const webhookActorId = await ensureWebhookSystemPrincipalId()
+        await store.recordEvent({
+          workspaceId: repo.workspaceId,
+          type: 'github.webhook_received',
+          principalId: webhookActorId,
+          nodeId: null,
+          payload: {
+            event,
+            deliveryId: deliveryId || null,
+            repoFullName: repo.fullName,
+            objectKind: object?.kind ?? null,
+            number: object?.number ?? null,
+            state: object?.state ?? null,
+            checks: object?.checks ?? null,
+            reviewState: object?.reviewState ?? null
+          }
+        })
+        await publishLatest(options.bus, store, repo.workspaceId)
         sendJson(response, 202, { accepted: true, object })
         return
       }
@@ -1711,6 +1765,8 @@ export function createApiServer(options: ApiOptions): Server {
       if (await handleLedgerVerify(routeCtx)) return
       if (await handleLedgerRollbackGroup(routeCtx)) return
       if (await handleFederationRoutes(routeCtx)) return
+      if (await handleGraphComputerRoutes(routeCtx)) return
+      if (await handleAnalyticsRoutes(routeCtx)) return
 
       if (isV1 && segments[2] === 'ledger' && segments[3] === 'heatmap' && request.method === 'GET') {
         const workspaceId = url.searchParams.get('workspaceId')

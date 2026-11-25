@@ -466,6 +466,36 @@ export function createPgStore(handle: PgHandle): NodeStore {
       return { outgoing: outgoing.map(toLink), incoming: incoming.map(toLink) }
     },
 
+    async workspaceLinks(workspaceId, limit = 500) {
+      const { rows } = await pool.query(
+        `SELECT DISTINCT l.id, l.from_node_id, l.to_node_id, l.relation, l.created_by, l.created_at, l.meta_json
+           FROM node_links l
+           JOIN nodes nf ON nf.id = l.from_node_id
+           JOIN nodes nt ON nt.id = l.to_node_id
+          WHERE nf.workspace_id = $1
+            AND nt.workspace_id = $1
+            AND nf.deleted_at IS NULL
+            AND nt.deleted_at IS NULL
+          ORDER BY l.created_at DESC
+          LIMIT $2`,
+        [workspaceId, limit]
+      )
+      return rows.map((row) => {
+        const record = row as Record<string, unknown>
+        return {
+          id: String(record.id),
+          fromNodeId: String(record.from_node_id),
+          toNodeId: String(record.to_node_id),
+          relation: String(record.relation) as NodeLink['relation'],
+          createdBy: String(record.created_by),
+          createdAt: normalizeTimestamp(
+            record.created_at instanceof Date ? record.created_at.toISOString() : String(record.created_at)
+          )!,
+          meta: readJson<Record<string, unknown>>(record.meta_json, {})
+        }
+      })
+    },
+
     async revisions(nodeId) {
       const rows = await db
         .select()

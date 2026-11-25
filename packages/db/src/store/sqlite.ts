@@ -452,6 +452,32 @@ export function createSqliteStore(handle: SqliteHandle): NodeStore {
       }
     },
 
+    async workspaceLinks(workspaceId, limit = 500) {
+      const rows = handle.raw
+        .prepare(
+          `SELECT DISTINCT l.id, l.from_node_id, l.to_node_id, l.relation, l.created_by, l.created_at, l.meta_json
+             FROM node_links l
+             JOIN nodes nf ON nf.id = l.from_node_id
+             JOIN nodes nt ON nt.id = l.to_node_id
+            WHERE nf.workspace_id = ?
+              AND nt.workspace_id = ?
+              AND nf.deleted_at IS NULL
+              AND nt.deleted_at IS NULL
+            ORDER BY l.created_at DESC
+            LIMIT ?`
+        )
+        .all(workspaceId, workspaceId, limit) as Record<string, unknown>[]
+      return rows.map((row) => ({
+        id: String(row.id),
+        fromNodeId: String(row.from_node_id),
+        toNodeId: String(row.to_node_id),
+        relation: String(row.relation) as NodeLink['relation'],
+        createdBy: String(row.created_by),
+        createdAt: normalizeTimestamp(String(row.created_at))!,
+        meta: readJson<Record<string, unknown>>(row.meta_json, {})
+      }))
+    },
+
     async revisions(nodeId) {
       return db
         .select()

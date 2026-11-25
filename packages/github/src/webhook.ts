@@ -1,6 +1,11 @@
 import { createHmac, timingSafeEqual } from 'node:crypto'
 import { sha256Hex } from '@opendkg/core'
 
+/** HMAC-SHA256 signature helper formatted for `x-hub-signature-256`. */
+export function signWebhookPayload(secret: string, rawBody: string): string {
+  return `sha256=${createHmac('sha256', secret).update(rawBody, 'utf8').digest('hex')}`
+}
+
 /** HMAC-SHA256 over the raw body, as GitHub sends it in `x-hub-signature-256`. */
 export function verifySignature(secret: string, rawBody: string, header: string | undefined): boolean {
   if (!header || !header.startsWith('sha256=')) return false
@@ -29,6 +34,8 @@ export interface ProjectedObject {
 export interface MappedEvent {
   repoFullName: string
   object: ProjectedObject | null
+  eventKind?: string
+  summary?: string
 }
 
 type Json = Record<string, unknown>
@@ -65,6 +72,16 @@ function pullNumber(payload: Json): number | null {
 export function mapEvent(event: string, payload: Json): MappedEvent | null {
   const repository = asObject(payload['repository'])
   const repoFullName = str(repository?.['full_name'])
+
+  if (event === 'ping') {
+    return {
+      repoFullName: repoFullName || 'github/ping',
+      object: null,
+      eventKind: 'ping',
+      summary: str(payload['zen'], 'pong')
+    }
+  }
+
   if (!repoFullName) return null
 
   if (event === 'issues') {
@@ -120,6 +137,7 @@ export function mapEvent(event: string, payload: Json): MappedEvent | null {
       status !== 'completed' ? 'pending' : conclusion === 'success' ? 'passing' : 'failing'
     return {
       repoFullName,
+      eventKind: event,
       object: {
         kind: 'pull_request',
         number,
@@ -130,6 +148,37 @@ export function mapEvent(event: string, payload: Json): MappedEvent | null {
         reviewState: 'none',
         bodyDigest: '',
         updatedAt: new Date().toISOString()
+      }
+    }
+  }
+
+  if (event === 'pull_request_review') {
+    const pull = asObject(payload['pull_request'])
+    const review = asObject(payload['review'])
+    const number = num(pull?.['number'])
+    if (!pull || number === null || !review) return null
+    const rawReviewState = str(review['state']).toLowerCase()
+    const reviewState: ProjectedObject['reviewState'] =
+      rawReviewState === 'approved'
+        ? 'approved'
+        : rawReviewState === 'changes_requested'
+          ? 'changes_requested'
+          : 'pending'
+    const merged = pull['merged'] === true
+    const closed = str(pull['state']) === 'closed'
+    return {
+      repoFullName,
+      eventKind: 'pull_request_review',
+      object: {
+        kind: 'pull_request',
+        number,
+        state: merged ? 'merged' : closed ? 'closed' : 'open',
+        title: str(pull['title']),
+        authorLogin: str(asObject(pull['user'])?.['login']),
+        checks: 'unknown',
+        reviewState,
+        bodyDigest: sha256Hex(str(pull['body'])),
+        updatedAt: str(review['submitted_at'], str(pull['updated_at'], new Date().toISOString()))
       }
     }
   }

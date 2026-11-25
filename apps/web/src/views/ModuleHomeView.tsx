@@ -1,4 +1,4 @@
-import type { ModuleRow, NodeEnvelope, RadarEntry } from '../api/types'
+import type { MemberRow, ModuleRow, NodeEnvelope, RadarEntry } from '../api/types'
 import type { AppRoute } from '../lib/routes'
 
 interface ModuleHomeViewProps {
@@ -8,6 +8,7 @@ interface ModuleHomeViewProps {
   nodes: NodeEnvelope[]
   inbox: NodeEnvelope[]
   radar: RadarEntry[]
+  members?: MemberRow[]
   onOpenNode: (node: NodeEnvelope) => void
   onNavigate: (route: AppRoute) => void
   onNewPage: () => void
@@ -30,6 +31,15 @@ export function ModuleHomeView(props: ModuleHomeViewProps) {
   const activeRadar = props.selectedModule
     ? props.radar.filter((entry) => entry.module.id === props.selectedModule!.id && entry.summary)
     : props.radar.filter((entry) => entry.summary)
+
+  const pagesCount = scopedNodes.filter((n) => n.type === 'page').length
+  const decisionsCount = scopedNodes.filter((n) => n.type === 'decision').length
+  const notesCount = scopedNodes.filter((n) => n.type === 'note').length
+  const tasksCount = scopedNodes.filter((n) => n.type === 'task').length
+  const verifiedCount = scopedNodes.filter((n) => Boolean(n.dkgRef)).length
+  const totalTyped = Math.max(1, pagesCount + decisionsCount + notesCount + tasksCount)
+  const memberList = props.members ?? []
+  const actorMap = new Map(memberList.map((m) => [m.principalId, m]))
 
   if (scopedNodes.length === 0 && props.inbox.length === 0) {
     return (
@@ -83,12 +93,80 @@ export function ModuleHomeView(props: ModuleHomeViewProps) {
           </button>
           <button
             type="button"
+            onClick={() => props.onNavigate({ view: 'graph' })}
+            className="px-3 py-1.5 rounded-[6px] border text-xs cursor-pointer"
+            style={{ borderColor: 'var(--border)', color: 'var(--text-primary)' }}
+          >
+            Open DKG Graph
+          </button>
+          <button
+            type="button"
             onClick={() => props.onNavigate({ view: 'board' })}
             className="px-3 py-1.5 rounded-[6px] border text-xs cursor-pointer"
             style={{ borderColor: 'var(--border)', color: 'var(--text-primary)' }}
           >
             Open board
           </button>
+        </div>
+      </div>
+
+      {/* Workspace Pulse strip (zero jargon) */}
+      <div className="grid grid-cols-2 md:grid-cols-4 gap-3">
+        <div className="rounded-[10px] border p-3.5 space-y-2" style={{ backgroundColor: 'var(--surface-1)', borderColor: 'var(--border)' }}>
+          <div className="text-[11px] uppercase tracking-wider font-semibold" style={{ color: 'var(--text-secondary)' }}>
+            Total Items
+          </div>
+          <div className="text-2xl font-semibold tabular-nums">{scopedNodes.length}</div>
+          <div className="h-1.5 rounded-full overflow-hidden flex" style={{ backgroundColor: 'var(--surface-2)' }}>
+            <div style={{ width: `${(pagesCount / totalTyped) * 100}%`, backgroundColor: 'var(--chart-page)' }} />
+            <div style={{ width: `${(decisionsCount / totalTyped) * 100}%`, backgroundColor: 'var(--chart-decision)' }} />
+            <div style={{ width: `${(tasksCount / totalTyped) * 100}%`, backgroundColor: 'var(--chart-task)' }} />
+            <div style={{ width: `${(notesCount / totalTyped) * 100}%`, backgroundColor: 'var(--chart-note)' }} />
+          </div>
+        </div>
+
+        <div className="rounded-[10px] border p-3.5 space-y-1" style={{ backgroundColor: 'var(--surface-1)', borderColor: 'var(--border)' }}>
+          <div className="text-[11px] uppercase tracking-wider font-semibold" style={{ color: 'var(--text-secondary)' }}>
+            Verified Provenance
+          </div>
+          <div className="text-2xl font-semibold tabular-nums" style={{ color: 'var(--chart-dkg-archive)' }}>
+            {verifiedCount}
+          </div>
+          <div className="text-[11px]" style={{ color: 'var(--text-disabled)' }}>
+            {pagesCount} pages · {decisionsCount} decisions
+          </div>
+        </div>
+
+        <div className="rounded-[10px] border p-3.5 space-y-1" style={{ backgroundColor: 'var(--surface-1)', borderColor: 'var(--border)' }}>
+          <div className="text-[11px] uppercase tracking-wider font-semibold" style={{ color: 'var(--text-secondary)' }}>
+            Open Tasks
+          </div>
+          <div className="text-2xl font-semibold tabular-nums" style={{ color: 'var(--chart-task)' }}>
+            {openWork.length}
+          </div>
+          <div className="text-[11px]" style={{ color: 'var(--text-disabled)' }}>
+            {notesCount} cards in Notes
+          </div>
+        </div>
+
+        <div className="rounded-[10px] border p-3.5 space-y-1.5" style={{ backgroundColor: 'var(--surface-1)', borderColor: 'var(--border)' }}>
+          <div className="text-[11px] uppercase tracking-wider font-semibold" style={{ color: 'var(--text-secondary)' }}>
+            Contributors
+          </div>
+          <div className="text-2xl font-semibold tabular-nums">{memberList.length || 1}</div>
+          {memberList.length > 0 && (
+            <div className="flex flex-wrap gap-1">
+              {memberList.slice(0, 4).map((m) => (
+                <span
+                  key={m.membershipId}
+                  className="px-1.5 py-0.5 rounded text-[10px] border"
+                  style={{ borderColor: 'var(--border)', backgroundColor: 'var(--surface-2)', color: 'var(--text-secondary)' }}
+                >
+                  {m.displayName}
+                </span>
+              ))}
+            </div>
+          )}
         </div>
       </div>
 
@@ -118,7 +196,7 @@ export function ModuleHomeView(props: ModuleHomeViewProps) {
                 </button>
                 <div className="flex items-center gap-3 text-xs shrink-0" style={{ color: 'var(--text-secondary)' }}>
                   <span>v{item.version}</span>
-                  <span>{item.updatedBy.slice(0, 8)}</span>
+                  <span>{actorMap.get(item.updatedBy)?.displayName ?? item.updatedBy.slice(0, 8)}</span>
                   <span>{new Date(item.updatedAt).toLocaleDateString()}</span>
                 </div>
               </li>

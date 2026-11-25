@@ -5,6 +5,7 @@ import {
   DocIcon,
   FilesIcon,
   GitBranchIcon,
+  GraphIcon,
   HomeIcon,
   InboxIcon,
   LedgerIcon,
@@ -109,6 +110,13 @@ export function Sidebar(props: SidebarProps) {
       active: props.route.view === 'github',
       icon: <GitBranchIcon size={15} />,
       onClick: () => props.onNavigate({ view: 'github' })
+    },
+    {
+      id: 'graph',
+      label: 'DKG Graph',
+      active: props.route.view === 'graph',
+      icon: <GraphIcon size={15} />,
+      onClick: () => props.onNavigate({ view: 'graph' })
     },
     {
       id: 'ledger',
