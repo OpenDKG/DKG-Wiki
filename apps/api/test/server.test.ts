@@ -5,6 +5,7 @@ import type { Server } from 'node:http'
 import {
   createGithubStore,
   createIdentityStore,
+  createLedgerStore,
   createNodeStore,
   createProposalStore,
   createTaskStore,
@@ -17,6 +18,7 @@ import {
   type TeamStore,
   type TaskStore,
   type GithubStore,
+  type LedgerStore,
   type ProposalStore
 } from '@opendkg/db'
 import { generateToken, hashToken } from '@opendkg/identity'
@@ -32,6 +34,7 @@ interface Ctx {
   proposals: ProposalStore
   tasks: TaskStore
   github: GithubStore
+  ledger: LedgerStore
   tokens: Record<'admin' | 'member' | 'viewer' | 'agent' | 'stranger' | 'invitee', string>
   ids: {
     workspaceId: string
@@ -53,6 +56,7 @@ async function startApi(): Promise<Ctx> {
   const proposals = createProposalStore(handle)
   const tasks = createTaskStore(handle)
   const github = createGithubStore(handle)
+  const ledger = createLedgerStore(handle)
 
   const workspace = await identity.createWorkspace({ slug: 'team', name: 'Team' })
   const project = await identity.createProject({ workspaceId: workspace.id, slug: 'core', name: 'Core' })
@@ -87,7 +91,7 @@ async function startApi(): Promise<Ctx> {
     expiresAt: new Date(Date.now() - 60_000).toISOString()
   })
 
-  const server: Server = createApiServer({ version: '0.0.0', store, identity, teams, proposals, tasks, github, githubSecret: 'test-secret' })
+  const server: Server = createApiServer({ version: '0.0.0', store, identity, teams, proposals, tasks, github, githubSecret: 'test-secret', ledger })
   await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve))
   const { port } = server.address() as AddressInfo
 
@@ -100,6 +104,7 @@ async function startApi(): Promise<Ctx> {
     proposals,
     tasks,
     github,
+    ledger,
     tokens,
     ids: {
       workspaceId: workspace.id,
@@ -959,5 +964,118 @@ describe('github integration', () => {
       await fetch(`${ctx.base}/api/v1/github/capabilities`, { headers: auth(ctx.tokens.agent) })
     ).json()) as { items: string[] }
     expect(agent.items).not.toContain('github.merge_pr')
+  })
+})
+
+describe('ledger and rollback', () => {
+  async function seedPage(token: string) {
+    const created = await fetch(`${ctx.base}/api/v1/nodes`, {
+      method: 'POST',
+      headers: auth(token),
+      body: nodeBody({ key: 'ledger/page', body: 'v1', title: 'Ledger page' })
+    })
+    return (await created.json()) as NodeEnvelope
+  }
+
+  it('lists the timeline with node context and filters', async () => {
+    const page = await seedPage(ctx.tokens.member)
+    await fetch(`${ctx.base}/api/v1/nodes/${page.id}`, {
+      method: 'PATCH',
+      headers: { ...auth(ctx.tokens.member), 'if-match': '"1"' },
+      body: JSON.stringify({ body: 'v2' })
+    })
+
+    const timeline = (await (
+      await fetch(`${ctx.base}/api/v1/ledger?workspaceId=${ctx.ids.workspaceId}`, { headers: auth(ctx.tokens.viewer) })
+    ).json()) as { items: { type: string; nodeTitle: string | null; moduleId: string | null }[] }
+
+    const created = timeline.items.filter((event) => event.type === 'node.created')
+    expect(created.length).toBeGreaterThan(0)
+    expect(created[0]!.nodeTitle).toBe('Ledger page')
+
+    const onlyCreated = (await (
+      await fetch(`${ctx.base}/api/v1/ledger?workspaceId=${ctx.ids.workspaceId}&type=node.created`, {
+        headers: auth(ctx.tokens.member)
+      })
+    ).json()) as { items: { type: string }[] }
+    expect(onlyCreated.items.every((event) => event.type === 'node.created')).toBe(true)
+
+    const byModule = (await (
+      await fetch(
+        `${ctx.base}/api/v1/ledger?workspaceId=${ctx.ids.workspaceId}&moduleId=${ctx.ids.moduleId}`,
+        { headers: auth(ctx.tokens.member) }
+      )
+    ).json()) as { items: { moduleId: string | null }[] }
+    expect(byModule.items.every((event) => event.moduleId === ctx.ids.moduleId)).toBe(true)
+  })
+
+  it('aggregates a heatmap per principal and per module', async () => {
+    await seedPage(ctx.tokens.member)
+
+    const byPrincipal = (await (
+      await fetch(`${ctx.base}/api/v1/ledger/heatmap?workspaceId=${ctx.ids.workspaceId}&groupBy=principal`, {
+        headers: auth(ctx.tokens.viewer)
+      })
+    ).json()) as { items: { day: string; bucket: string; count: number }[] }
+
+    expect(byPrincipal.items.length).toBeGreaterThan(0)
+    expect(byPrincipal.items.every((cell) => /^\d{4}-\d{2}-\d{2}$/.test(cell.day))).toBe(true)
+    expect(byPrincipal.items.some((cell) => cell.bucket === ctx.ids.memberId)).toBe(true)
+
+    const byModule = (await (
+      await fetch(`${ctx.base}/api/v1/ledger/heatmap?workspaceId=${ctx.ids.workspaceId}&groupBy=module`, {
+        headers: auth(ctx.tokens.viewer)
+      })
+    ).json()) as { items: { bucket: string }[] }
+    expect(byModule.items.some((cell) => cell.bucket === ctx.ids.moduleId)).toBe(true)
+  })
+
+  it('rolls a page back to an earlier revision and records it as a revert', async () => {
+    const page = await seedPage(ctx.tokens.member)
+    await fetch(`${ctx.base}/api/v1/nodes/${page.id}`, {
+      method: 'PATCH',
+      headers: { ...auth(ctx.tokens.member), 'if-match': '"1"' },
+      body: JSON.stringify({ body: 'v2', title: 'Second' })
+    })
+
+    const denied = await fetch(`${ctx.base}/api/v1/nodes/${page.id}/rollback`, {
+      method: 'POST',
+      headers: auth(ctx.tokens.viewer),
+      body: JSON.stringify({ version: 1 })
+    })
+    expect(denied.status).toBe(403)
+
+    const rolled = await fetch(`${ctx.base}/api/v1/nodes/${page.id}/rollback`, {
+      method: 'POST',
+      headers: auth(ctx.tokens.member),
+      body: JSON.stringify({ version: 1 })
+    })
+    expect(rolled.status).toBe(200)
+    const restored = (await rolled.json()) as NodeEnvelope
+    expect(restored.body).toBe('v1')
+    expect(restored.title).toBe('Ledger page')
+    expect(restored.version).toBe(3)
+
+    const events = (await (
+      await fetch(`${ctx.base}/api/v1/ledger?workspaceId=${ctx.ids.workspaceId}&type=node.reverted`, {
+        headers: auth(ctx.tokens.member)
+      })
+    ).json()) as { items: { type: string; payload: { version: number } }[] }
+    expect(events.items).toHaveLength(1)
+    expect(events.items[0]!.payload.version).toBe(3)
+
+    const same = await fetch(`${ctx.base}/api/v1/nodes/${page.id}/rollback`, {
+      method: 'POST',
+      headers: auth(ctx.tokens.member),
+      body: JSON.stringify({ version: 3 })
+    })
+    expect(same.status).toBe(409)
+
+    const missing = await fetch(`${ctx.base}/api/v1/nodes/${page.id}/rollback`, {
+      method: 'POST',
+      headers: auth(ctx.tokens.member),
+      body: JSON.stringify({ version: 99 })
+    })
+    expect(missing.status).toBe(404)
   })
 })
