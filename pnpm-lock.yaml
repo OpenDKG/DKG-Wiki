@@ -41,6 +41,9 @@ importers:
       '@opendkg/db':
         specifier: workspace:*
         version: link:../../packages/db
+      '@opendkg/dkg-memory':
+        specifier: workspace:*
+        version: link:../../packages/dkg-memory
       '@opendkg/github':
         specifier: workspace:*
         version: link:../../packages/github

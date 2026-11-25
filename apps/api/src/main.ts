@@ -2,6 +2,7 @@ import {
   createGithubStore,
   createIdentityStore,
   createLedgerStore,
+  createMemoryStore,
   createNodeStore,
   createNoteStore,
   createProposalStore,
@@ -12,6 +13,8 @@ import {
   openSqliteDatabase,
   type DbHandle
 } from '@opendkg/db'
+import { FakeDkgAdapter, HttpDkgV10Adapter, MemoryService } from '@opendkg/dkg-memory'
+import { createMemoryOutboxHandlers } from './routes/memory.js'
 import { createApiServer } from './server.js'
 import { startOutboxWorker } from './worker.js'
 import { attachWebSocket, createEventBus } from './ws.js'
@@ -33,6 +36,15 @@ const tasks = createTaskStore(handle)
 const github = createGithubStore(handle)
 const ledger = createLedgerStore(handle)
 const notes = createNoteStore(handle)
+const memoryStore = createMemoryStore(handle)
+
+const adapter = process.env.DKG_URL
+  ? new HttpDkgV10Adapter({
+      baseUrl: process.env.DKG_URL,
+      apiKey: process.env.DKG_API_KEY
+    })
+  : new FakeDkgAdapter()
+const memory = new MemoryService(memoryStore, adapter)
 
 const bus = createEventBus()
 
@@ -46,6 +58,8 @@ const server = createApiServer({
   github,
   ledger,
   notes,
+  memory,
+  memoryStore,
   githubSecret: process.env.GITHUB_WEBHOOK_SECRET,
   corsOrigin: process.env.CORS_ORIGIN,
   isReady: async () => true,
@@ -53,7 +67,16 @@ const server = createApiServer({
 })
 
 const ws = attachWebSocket({ server, store, identity, bus })
-const worker = startOutboxWorker({ store, intervalMs: 2_000 })
+const worker = startOutboxWorker({
+  store,
+  intervalMs: 2_000,
+  handlers: createMemoryOutboxHandlers({ store, memory }),
+  strictConsumers: ['memory.publish'],
+  onTick: async () => {
+    await memory.retryPendingDeliveries()
+    await memory.recoverExpiredSwm()
+  }
+})
 
 server.listen(port, host, () => {
   console.log(`opendkg api listening on http://${host}:${port}`)

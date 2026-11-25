@@ -15,6 +15,7 @@ import {
   type GithubStore,
   type IdentityStore,
   type LedgerStore,
+  type MemoryStore,
   type NodeStore,
   type NoteSortMode,
   type NoteStore,
@@ -24,8 +25,10 @@ import {
   type TeamStore,
   type VerificationStatus
 } from '@opendkg/db'
+import type { MemoryService } from '@opendkg/dkg-memory'
 import { createNoteEnrichmentWorker } from './enrichment.js'
 import { reconcileMentions } from './mentions.js'
+import { handleMemoryRoutes, resolveNodeProvenance } from './routes/memory.js'
 import { ROLES, authorize, generateToken, hashToken, principalForToken, type Action, type Role } from '@opendkg/identity'
 import { capabilitiesFor, mapEvent, verifySignature } from '@opendkg/github'
 import {
@@ -47,6 +50,8 @@ export interface ApiOptions {
   readonly github: GithubStore
   readonly ledger: LedgerStore
   readonly notes?: NoteStore
+  readonly memory?: MemoryService
+  readonly memoryStore?: MemoryStore
   /** Webhook secret; without it the endpoint refuses rather than trusting a payload. */
   readonly githubSecret?: string
   readonly corsOrigin?: string
@@ -347,6 +352,26 @@ export function createApiServer(options: ApiOptions): Server {
       }
 
       const isV1 = segments[0] === 'api' && segments[1] === 'v1'
+
+      if (
+        await handleMemoryRoutes({
+          request,
+          response,
+          url,
+          segments,
+          principal,
+          store,
+          memory: options.memory,
+          memoryStore: options.memoryStore,
+          denied,
+          sendJson: (status, body, headers) => sendJson(response, status, body, headers),
+          sendProblem: (status, code, title, detail) => sendProblem(response, status, code, title, detail),
+          readJsonBody: () => readJsonBody(request),
+          publishLatest: (workspaceId) => publishLatest(options.bus, store, workspaceId)
+        })
+      ) {
+        return
+      }
 
       if (request.method === 'GET' && url.pathname === '/api/v1/workspaces') {
         if (!principal) {
@@ -927,12 +952,21 @@ export function createApiServer(options: ApiOptions): Server {
           const revisions = await store.revisions(id)
           const latest = revisions[0] ?? null
           const hash = latest ? `sha256:${sha256Hex(canonicalJson(latest.snapshot))}` : null
+          const prov = await resolveNodeProvenance({
+            node,
+            revisions,
+            memory: options.memory,
+            memoryStore: options.memoryStore
+          })
           sendJson(response, 200, {
             nodeId: node.id,
             version: node.version,
-            dkgRef: node.dkgRef,
-            deliveryState: node.dkgRef ? 'CONFIRMED' : 'LOCAL_ONLY',
-            fidelity: node.dkgRef ? 'confirmed' : 'local_only',
+            dkgRef: prov.dkgRef,
+            deliveryState: prov.deliveryState,
+            fidelity: prov.fidelity,
+            tier: prov.tier,
+            archiveState: prov.archiveState,
+            lastError: prov.lastError,
             latestRevision: latest
               ? {
                   version: latest.version,

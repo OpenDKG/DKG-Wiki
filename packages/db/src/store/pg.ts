@@ -583,6 +583,23 @@ export function createPgStore(handle: PgHandle): NodeStore {
       )
     },
 
+    async getEvent(id) {
+      const [row] = await db.select().from(events).where(eq(events.id, id)).limit(1)
+      if (!row) return null
+      return {
+        id: row.id,
+        workspaceId: row.workspaceId,
+        seq: row.seq,
+        type: row.type,
+        principalId: row.principalId,
+        nodeId: row.nodeId,
+        payload: readJson<Record<string, unknown>>(row.payloadJson, {}),
+        prevHash: row.prevHash,
+        hash: row.hash,
+        createdAt: normalizeTimestamp(row.createdAt)!
+      }
+    },
+
     async outbox(workspaceId, limit = 100) {
       const rows = await db
         .select({

@@ -10,13 +10,15 @@ export interface DrainResult {
 
 /**
  * One pass over the outbox: claim under a lease, run the consumer, then either
- * complete it or hand it back with backoff. A consumer that is not registered
- * yet is a no-op, not an error — the event stays durable.
+ * complete it or hand it back with backoff. Consumers listed in
+ * `strictConsumers` fail if no handler is registered instead of being
+ * silently marked done.
  */
 export async function drainOutbox(input: {
   store: NodeStore
   leaseOwner: string
   handlers?: Record<string, OutboxHandler>
+  strictConsumers?: readonly string[]
   limit?: number
 }): Promise<DrainResult> {
   const result: DrainResult = { completed: 0, retried: 0, failed: 0 }
@@ -27,7 +29,16 @@ export async function drainOutbox(input: {
 
   for (const claim of claims) {
     try {
-      await input.handlers?.[claim.consumer]?.(claim)
+      const handler = input.handlers?.[claim.consumer]
+      if (!handler) {
+        if (input.strictConsumers?.includes(claim.consumer)) {
+          throw new Error(`missing outbox handler for strict consumer: ${claim.consumer}`)
+        }
+        await input.store.completeOutbox(claim.id)
+        result.completed += 1
+        continue
+      }
+      await handler(claim)
       await input.store.completeOutbox(claim.id)
       result.completed += 1
     } catch (error) {
@@ -49,6 +60,8 @@ export function startOutboxWorker(options: {
   leaseOwner?: string
   intervalMs?: number
   handlers?: Record<string, OutboxHandler>
+  strictConsumers?: readonly string[]
+  onTick?: () => Promise<void>
 }): { stop: () => void } {
   let stopped = false
   let timer: NodeJS.Timeout | undefined
@@ -57,7 +70,13 @@ export function startOutboxWorker(options: {
   const tick = async (): Promise<void> => {
     if (stopped) return
     try {
-      await drainOutbox({ store: options.store, leaseOwner, handlers: options.handlers })
+      await drainOutbox({
+        store: options.store,
+        leaseOwner,
+        handlers: options.handlers,
+        strictConsumers: options.strictConsumers
+      })
+      await options.onTick?.()
     } catch {
       // The next tick retries; a thrown claim (database down) must not kill the loop.
     } finally {

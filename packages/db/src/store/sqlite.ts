@@ -572,6 +572,23 @@ export function createSqliteStore(handle: SqliteHandle): NodeStore {
         )
     },
 
+    async getEvent(id) {
+      const row = db.select().from(events).where(eq(events.id, id)).all()[0]
+      if (!row) return null
+      return {
+        id: row.id,
+        workspaceId: row.workspaceId,
+        seq: row.seq,
+        type: row.type,
+        principalId: row.principalId,
+        nodeId: row.nodeId,
+        payload: readJson<Record<string, unknown>>(row.payloadJson, {}),
+        prevHash: row.prevHash,
+        hash: row.hash,
+        createdAt: normalizeTimestamp(row.createdAt)!
+      }
+    },
+
     async outbox(workspaceId, limit = 100) {
       return db
         .select({

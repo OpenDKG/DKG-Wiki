@@ -6,17 +6,27 @@
  * assume that a successful call means a peer received anything.
  */
 export interface DkgAdapter {
-  putWorking(input: { revisionId: string; content: string }): Promise<{ dkgRef: string }>
+  putWorking(input: {
+    revisionId: string
+    content: string
+    nodeId?: string
+    workspaceId?: string
+    subgraph?: string
+  }): Promise<{ dkgRef: string }>
   shareToSwm(input: {
     revisionId: string
     content: string
     subgraph: string
     peers: string[]
+    nodeId?: string
+    workspaceId?: string
   }): Promise<{ dkgRef: string }>
   archive(input: {
     revisionId: string
     content: string
     subgraph: string
+    nodeId?: string
+    workspaceId?: string
   }): Promise<{ dkgRef: string }>
   fetch(revisionId: string): Promise<{ content: string } | null>
   fetchArchive(revisionId: string): Promise<{ content: string } | null>
