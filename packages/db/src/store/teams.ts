@@ -47,9 +47,23 @@ export interface ModuleSummaryRow {
   moduleId: string
   workspaceId: string
   summary: string
+  completedInterfaces: string[]
+  activeBlockers: string[]
+  specChanges: string[]
   updatedBy: string
   updatedAt: string
 }
+
+export interface ModuleSubscriptionRow {
+  id: string
+  workspaceId: string
+  upstreamModuleId: string
+  downstreamModuleId: string
+  createdBy: string
+  createdAt: string
+}
+
+export type PublicInvitationRow = Omit<InvitationRow, 'tokenHash'>
 
 export interface TeamStore {
   listWorkspacesForPrincipal(principalId: string): Promise<WorkspaceRow[]>
@@ -70,15 +84,30 @@ export interface TeamStore {
     createdBy: string
     expiresAt: string
   }): Promise<InvitationRow>
+  listInvitations(workspaceId: string): Promise<PublicInvitationRow[]>
+  revokeInvitation(workspaceId: string, invitationId: string): Promise<boolean>
   findInvitation(tokenHash: string): Promise<InvitationRow | null>
   acceptInvitation(id: string, principalId: string): Promise<InvitationRow | null>
+  getSummary(moduleId: string): Promise<ModuleSummaryRow | null>
   upsertSummary(input: {
     moduleId: string
     workspaceId: string
     summary: string
+    completedInterfaces?: string[]
+    activeBlockers?: string[]
+    specChanges?: string[]
     updatedBy: string
   }): Promise<ModuleSummaryRow>
   listSummaries(workspaceId: string): Promise<ModuleSummaryRow[]>
+  subscribeModule(input: {
+    workspaceId: string
+    upstreamModuleId: string
+    downstreamModuleId: string
+    createdBy: string
+  }): Promise<ModuleSubscriptionRow>
+  unsubscribeModule(workspaceId: string, upstreamModuleId: string, downstreamModuleId: string): Promise<boolean>
+  listModuleSubscriptions(workspaceId: string): Promise<ModuleSubscriptionRow[]>
+  listDownstreamModules(upstreamModuleId: string): Promise<string[]>
 }
 
 type Raw = string | Date | null
@@ -129,12 +158,54 @@ const mapInvitation = (row: Record<string, unknown>): InvitationRow => ({
   revokedAt: iso((row.revoked_at ?? row.revokedAt ?? null) as Raw)
 })
 
+function parseStringList(value: unknown): string[] {
+  if (Array.isArray(value)) return value.map(String)
+  if (typeof value === 'string') {
+    try {
+      const parsed = JSON.parse(value) as unknown
+      return Array.isArray(parsed) ? parsed.map(String) : []
+    } catch {
+      return []
+    }
+  }
+  return []
+}
+
+const mapPublicInvitation = (row: Record<string, unknown>): PublicInvitationRow => {
+  const full = mapInvitation(row)
+  return {
+    id: full.id,
+    workspaceId: full.workspaceId,
+    role: full.role,
+    moduleId: full.moduleId,
+    label: full.label,
+    createdBy: full.createdBy,
+    createdAt: full.createdAt,
+    expiresAt: full.expiresAt,
+    acceptedAt: full.acceptedAt,
+    acceptedBy: full.acceptedBy,
+    revokedAt: full.revokedAt
+  }
+}
+
 const mapSummary = (row: Record<string, unknown>): ModuleSummaryRow => ({
   moduleId: String(row.module_id ?? row.moduleId),
   workspaceId: String(row.workspace_id ?? row.workspaceId),
   summary: String(row.summary),
+  completedInterfaces: parseStringList(row.completed_interfaces_json ?? row.completedInterfacesJson),
+  activeBlockers: parseStringList(row.active_blockers_json ?? row.activeBlockersJson),
+  specChanges: parseStringList(row.spec_changes_json ?? row.specChangesJson),
   updatedBy: String(row.updated_by ?? row.updatedBy),
   updatedAt: iso(row.updated_at as Raw ?? row.updatedAt as Raw)!
+})
+
+const mapSubscription = (row: Record<string, unknown>): ModuleSubscriptionRow => ({
+  id: String(row.id),
+  workspaceId: String(row.workspace_id ?? row.workspaceId),
+  upstreamModuleId: String(row.upstream_module_id ?? row.upstreamModuleId),
+  downstreamModuleId: String(row.downstream_module_id ?? row.downstreamModuleId),
+  createdBy: String(row.created_by ?? row.createdBy),
+  createdAt: iso(row.created_at as Raw ?? row.createdAt as Raw)!
 })
 
 function createPgTeamStore(handle: Extract<DbHandle, { dialect: 'postgres' }>): TeamStore {
@@ -251,6 +322,24 @@ function createPgTeamStore(handle: Extract<DbHandle, { dialect: 'postgres' }>): 
       return row
     },
 
+    async listInvitations(workspaceId) {
+      const { rows } = await pool.query(
+        `SELECT id, workspace_id, role, module_id, label, created_by, created_at, expires_at, accepted_at, accepted_by, revoked_at
+           FROM invitations WHERE workspace_id = $1 ORDER BY created_at DESC`,
+        [workspaceId]
+      )
+      return rows.map((row) => mapPublicInvitation(row as Record<string, unknown>))
+    },
+
+    async revokeInvitation(workspaceId, invitationId) {
+      const { rowCount } = await pool.query(
+        `UPDATE invitations SET revoked_at = $1
+          WHERE id = $2 AND workspace_id = $3 AND revoked_at IS NULL AND accepted_at IS NULL`,
+        [new Date().toISOString(), invitationId, workspaceId]
+      )
+      return (rowCount ?? 0) > 0
+    },
+
     async findInvitation(tokenHash) {
       const { rows } = await pool.query('SELECT * FROM invitations WHERE token_hash = $1', [tokenHash])
       return rows[0] ? mapInvitation(rows[0] as Record<string, unknown>) : null
@@ -306,20 +395,44 @@ function createPgTeamStore(handle: Extract<DbHandle, { dialect: 'postgres' }>): 
       }
     },
 
+    async getSummary(moduleId) {
+      const { rows } = await pool.query('SELECT * FROM module_summaries WHERE module_id = $1', [moduleId])
+      return rows[0] ? mapSummary(rows[0] as Record<string, unknown>) : null
+    },
+
     async upsertSummary(input) {
       const row: ModuleSummaryRow = {
         moduleId: input.moduleId,
         workspaceId: input.workspaceId,
         summary: input.summary,
+        completedInterfaces: input.completedInterfaces ?? [],
+        activeBlockers: input.activeBlockers ?? [],
+        specChanges: input.specChanges ?? [],
         updatedBy: input.updatedBy,
         updatedAt: new Date().toISOString()
       }
       await pool.query(
-        `INSERT INTO module_summaries (module_id, workspace_id, summary, updated_by, updated_at)
-         VALUES ($1,$2,$3,$4,$5)
+        `INSERT INTO module_summaries (
+           module_id, workspace_id, summary, completed_interfaces_json, active_blockers_json, spec_changes_json, updated_by, updated_at
+         )
+         VALUES ($1,$2,$3,$4::jsonb,$5::jsonb,$6::jsonb,$7,$8)
          ON CONFLICT (module_id) DO UPDATE SET
-           summary = EXCLUDED.summary, updated_by = EXCLUDED.updated_by, updated_at = EXCLUDED.updated_at`,
-        [row.moduleId, row.workspaceId, row.summary, row.updatedBy, row.updatedAt]
+           summary = EXCLUDED.summary,
+           completed_interfaces_json = EXCLUDED.completed_interfaces_json,
+           active_blockers_json = EXCLUDED.active_blockers_json,
+           spec_changes_json = EXCLUDED.spec_changes_json,
+           updated_by = EXCLUDED.updated_by,
+           updated_at = EXCLUDED.updated_at`,
+        [
+          row.moduleId,
+          row.workspaceId,
+          row.summary,
+          JSON.stringify(row.completedInterfaces),
+          JSON.stringify(row.activeBlockers),
+          JSON.stringify(row.specChanges),
+          row.updatedBy,
+          row.updatedAt
+        ]
       )
       return row
     },
@@ -329,6 +442,53 @@ function createPgTeamStore(handle: Extract<DbHandle, { dialect: 'postgres' }>): 
         workspaceId
       ])
       return rows.map((row) => mapSummary(row as Record<string, unknown>))
+    },
+
+    async subscribeModule(input) {
+      const row: ModuleSubscriptionRow = {
+        id: uuidv7(),
+        workspaceId: input.workspaceId,
+        upstreamModuleId: input.upstreamModuleId,
+        downstreamModuleId: input.downstreamModuleId,
+        createdBy: input.createdBy,
+        createdAt: new Date().toISOString()
+      }
+      await pool.query(
+        `INSERT INTO module_subscriptions (id, workspace_id, upstream_module_id, downstream_module_id, created_by, created_at)
+         VALUES ($1,$2,$3,$4,$5,$6)
+         ON CONFLICT (upstream_module_id, downstream_module_id) DO NOTHING`,
+        [row.id, row.workspaceId, row.upstreamModuleId, row.downstreamModuleId, row.createdBy, row.createdAt]
+      )
+      const { rows } = await pool.query(
+        'SELECT * FROM module_subscriptions WHERE upstream_module_id = $1 AND downstream_module_id = $2',
+        [input.upstreamModuleId, input.downstreamModuleId]
+      )
+      return mapSubscription(rows[0] as Record<string, unknown>)
+    },
+
+    async unsubscribeModule(workspaceId, upstreamModuleId, downstreamModuleId) {
+      const { rowCount } = await pool.query(
+        `DELETE FROM module_subscriptions
+          WHERE workspace_id = $1 AND upstream_module_id = $2 AND downstream_module_id = $3`,
+        [workspaceId, upstreamModuleId, downstreamModuleId]
+      )
+      return (rowCount ?? 0) > 0
+    },
+
+    async listModuleSubscriptions(workspaceId) {
+      const { rows } = await pool.query(
+        'SELECT * FROM module_subscriptions WHERE workspace_id = $1 ORDER BY created_at ASC',
+        [workspaceId]
+      )
+      return rows.map((row) => mapSubscription(row as Record<string, unknown>))
+    },
+
+    async listDownstreamModules(upstreamModuleId) {
+      const { rows } = await pool.query<{ downstream_module_id: string }>(
+        'SELECT downstream_module_id FROM module_subscriptions WHERE upstream_module_id = $1',
+        [upstreamModuleId]
+      )
+      return rows.map((r) => r.downstream_module_id)
     }
   }
 }
@@ -435,6 +595,24 @@ function createSqliteTeamStore(handle: Extract<DbHandle, { dialect: 'sqlite' }>)
       return row
     },
 
+    async listInvitations(workspaceId) {
+      return all(
+        `SELECT id, workspace_id, role, module_id, label, created_by, created_at, expires_at, accepted_at, accepted_by, revoked_at
+           FROM invitations WHERE workspace_id = ? ORDER BY created_at DESC`,
+        workspaceId
+      ).map(mapPublicInvitation)
+    },
+
+    async revokeInvitation(workspaceId, invitationId) {
+      const info = raw
+        .prepare(
+          `UPDATE invitations SET revoked_at = ?
+            WHERE id = ? AND workspace_id = ? AND revoked_at IS NULL AND accepted_at IS NULL`
+        )
+        .run(new Date().toISOString(), invitationId, workspaceId)
+      return info.changes > 0
+    },
+
     async findInvitation(tokenHash) {
       const row = raw.prepare('SELECT * FROM invitations WHERE token_hash = ?').get(tokenHash)
       return row ? mapInvitation(row as Record<string, unknown>) : null
@@ -481,27 +659,95 @@ function createSqliteTeamStore(handle: Extract<DbHandle, { dialect: 'sqlite' }>)
       return claim()
     },
 
+    async getSummary(moduleId) {
+      const row = raw.prepare('SELECT * FROM module_summaries WHERE module_id = ?').get(moduleId)
+      return row ? mapSummary(row as Record<string, unknown>) : null
+    },
+
     async upsertSummary(input) {
       const row: ModuleSummaryRow = {
         moduleId: input.moduleId,
         workspaceId: input.workspaceId,
         summary: input.summary,
+        completedInterfaces: input.completedInterfaces ?? [],
+        activeBlockers: input.activeBlockers ?? [],
+        specChanges: input.specChanges ?? [],
         updatedBy: input.updatedBy,
         updatedAt: new Date().toISOString()
       }
       raw
         .prepare(
-          `INSERT INTO module_summaries (module_id, workspace_id, summary, updated_by, updated_at)
-           VALUES (?,?,?,?,?)
+          `INSERT INTO module_summaries (
+             module_id, workspace_id, summary, completed_interfaces_json, active_blockers_json, spec_changes_json, updated_by, updated_at
+           )
+           VALUES (?,?,?,?,?,?,?,?)
            ON CONFLICT (module_id) DO UPDATE SET
-             summary = excluded.summary, updated_by = excluded.updated_by, updated_at = excluded.updated_at`
+             summary = excluded.summary,
+             completed_interfaces_json = excluded.completed_interfaces_json,
+             active_blockers_json = excluded.active_blockers_json,
+             spec_changes_json = excluded.spec_changes_json,
+             updated_by = excluded.updated_by,
+             updated_at = excluded.updated_at`
         )
-        .run(row.moduleId, row.workspaceId, row.summary, row.updatedBy, row.updatedAt)
+        .run(
+          row.moduleId,
+          row.workspaceId,
+          row.summary,
+          JSON.stringify(row.completedInterfaces),
+          JSON.stringify(row.activeBlockers),
+          JSON.stringify(row.specChanges),
+          row.updatedBy,
+          row.updatedAt
+        )
       return row
     },
 
     async listSummaries(workspaceId) {
       return all('SELECT * FROM module_summaries WHERE workspace_id = ?', workspaceId).map(mapSummary)
+    },
+
+    async subscribeModule(input) {
+      const row: ModuleSubscriptionRow = {
+        id: uuidv7(),
+        workspaceId: input.workspaceId,
+        upstreamModuleId: input.upstreamModuleId,
+        downstreamModuleId: input.downstreamModuleId,
+        createdBy: input.createdBy,
+        createdAt: new Date().toISOString()
+      }
+      raw
+        .prepare(
+          `INSERT INTO module_subscriptions (id, workspace_id, upstream_module_id, downstream_module_id, created_by, created_at)
+           VALUES (?,?,?,?,?,?)
+           ON CONFLICT (upstream_module_id, downstream_module_id) DO NOTHING`
+        )
+        .run(row.id, row.workspaceId, row.upstreamModuleId, row.downstreamModuleId, row.createdBy, row.createdAt)
+      const saved = raw
+        .prepare('SELECT * FROM module_subscriptions WHERE upstream_module_id = ? AND downstream_module_id = ?')
+        .get(input.upstreamModuleId, input.downstreamModuleId)
+      return mapSubscription(saved as Record<string, unknown>)
+    },
+
+    async unsubscribeModule(workspaceId, upstreamModuleId, downstreamModuleId) {
+      const info = raw
+        .prepare(
+          `DELETE FROM module_subscriptions
+            WHERE workspace_id = ? AND upstream_module_id = ? AND downstream_module_id = ?`
+        )
+        .run(workspaceId, upstreamModuleId, downstreamModuleId)
+      return info.changes > 0
+    },
+
+    async listModuleSubscriptions(workspaceId) {
+      return all('SELECT * FROM module_subscriptions WHERE workspace_id = ? ORDER BY created_at ASC', workspaceId).map(
+        mapSubscription
+      )
+    },
+
+    async listDownstreamModules(upstreamModuleId) {
+      return all('SELECT downstream_module_id FROM module_subscriptions WHERE upstream_module_id = ?', upstreamModuleId).map(
+        (row) => String(row.downstream_module_id)
+      )
     }
   }
 }

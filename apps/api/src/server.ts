@@ -1,6 +1,6 @@
 import { randomUUID } from 'node:crypto'
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from 'node:http'
-import { canonicalJson, sha256Hex } from '@opendkg/core'
+import { canonicalJson, fractionalMidpoint, numberToPinKey, sha256Hex } from '@opendkg/core'
 import type { LinkRelation } from '@opendkg/shared'
 import {
   DuplicateLinkError,
@@ -12,15 +12,20 @@ import {
   ProposalNotFoundError,
   StaleProposalError,
   VersionConflictError,
+  type GithubStore,
   type IdentityStore,
+  type LedgerStore,
   type NodeStore,
+  type NoteSortMode,
+  type NoteStore,
   type PrincipalRow,
   type ProposalStore,
   type TaskStore,
-  type GithubStore,
-  type LedgerStore,
-  type TeamStore
+  type TeamStore,
+  type VerificationStatus
 } from '@opendkg/db'
+import { createNoteEnrichmentWorker } from './enrichment.js'
+import { reconcileMentions } from './mentions.js'
 import { ROLES, authorize, generateToken, hashToken, principalForToken, type Action, type Role } from '@opendkg/identity'
 import { capabilitiesFor, mapEvent, verifySignature } from '@opendkg/github'
 import {
@@ -41,6 +46,7 @@ export interface ApiOptions {
   readonly tasks: TaskStore
   readonly github: GithubStore
   readonly ledger: LedgerStore
+  readonly notes?: NoteStore
   /** Webhook secret; without it the endpoint refuses rather than trusting a payload. */
   readonly githubSecret?: string
   readonly corsOrigin?: string
@@ -181,8 +187,28 @@ export function buildTree<T extends { key: string }>(items: T[]): TreeNode<T>[] 
   return roots
 }
 
+function optionalStringArray(body: Record<string, unknown>, key: string): string[] | undefined {
+  const value = body[key]
+  if (value === undefined) return undefined
+  if (!Array.isArray(value) || value.some((item) => typeof item !== 'string')) {
+    throw new Error(`invalid_${key}`)
+  }
+  return value.map((item) => item.trim()).filter(Boolean)
+}
+
+function pinKeyFromMeta(meta: Record<string, unknown>): string | null {
+  if (typeof meta.pinKey === 'string' && meta.pinKey.length > 0) return meta.pinKey
+  if (typeof meta.pinOrder === 'string' && meta.pinOrder.length > 0) return meta.pinOrder
+  if (typeof meta.pinOrder === 'number' && Number.isFinite(meta.pinOrder)) return numberToPinKey(meta.pinOrder)
+  return null
+}
+
+const VALID_VERIFICATIONS = new Set<VerificationStatus>(['local_draft', 'indexed', 'dkg_verified'])
+const VALID_NOTE_SORTS = new Set<NoteSortMode>(['pinned', 'relevance', 'updated', 'created', 'cited'])
+
 export function createApiServer(options: ApiOptions): Server {
-  const { store, identity, teams, proposals, tasks, github, ledger } = options
+  const { store, identity, teams, proposals, tasks, github, ledger, notes } = options
+  const enrichment = notes ? createNoteEnrichmentWorker({ store, notes }) : null
 
   return createServer((request, response) => {
     if (options.corsOrigin) {
@@ -421,8 +447,16 @@ export function createApiServer(options: ApiOptions): Server {
         }
       }
 
-      if (isV1 && segments[2] === 'workspaces' && segments[3] && segments[4] === 'invitations') {
+      if (isV1 && segments[2] === 'workspaces' && segments[3] && segments[4] === 'invitations' && segments.length === 5) {
         const workspaceId = segments[3]!
+        if (request.method === 'GET') {
+          if (await denied('admin', workspaceId)) return
+          if (principal!.kind !== 'human') {
+            return sendProblem(response, 403, 'human_approval_required', 'Invitations require a human admin')
+          }
+          sendJson(response, 200, { items: await teams.listInvitations(workspaceId) })
+          return
+        }
         if (request.method === 'POST') {
           if (await denied('admin', workspaceId)) return
           if (principal!.kind !== 'human') {
@@ -458,6 +492,20 @@ export function createApiServer(options: ApiOptions): Server {
             moduleId: invitation.moduleId,
             expiresAt: invitation.expiresAt
           })
+          return
+        }
+      }
+
+      if (isV1 && segments[2] === 'workspaces' && segments[3] && segments[4] === 'invitations' && segments[5]) {
+        const workspaceId = segments[3]!
+        if (request.method === 'DELETE') {
+          if (await denied('admin', workspaceId)) return
+          if (principal!.kind !== 'human') {
+            return sendProblem(response, 403, 'human_approval_required', 'Invitations require a human admin')
+          }
+          const revoked = await teams.revokeInvitation(workspaceId, segments[5]!)
+          if (!revoked) return sendProblem(response, 404, 'not_found', 'Pending invitation not found')
+          sendJson(response, 200, { revoked: true })
           return
         }
       }
@@ -499,12 +547,57 @@ export function createApiServer(options: ApiOptions): Server {
               : allModules
           const summaries = await teams.listSummaries(workspaceId)
           const byModule = new Map(summaries.map((summary) => [summary.moduleId, summary]))
+          const subscriptions = await teams.listModuleSubscriptions(workspaceId)
           sendJson(response, 200, {
             items: visibleModules.map((module) => ({
               module,
               summary: byModule.get(module.id) ?? null
-            }))
+            })),
+            subscriptions
           })
+          return
+        }
+      }
+
+      if (isV1 && segments[2] === 'workspaces' && segments[3] && segments[4] === 'subscriptions') {
+        const workspaceId = segments[3]!
+        if (request.method === 'GET') {
+          const scope = await resolveReadableScope(workspaceId)
+          if (!scope.ok) return
+          sendJson(response, 200, { items: await teams.listModuleSubscriptions(workspaceId) })
+          return
+        }
+      }
+
+      if (isV1 && segments[2] === 'modules' && segments[3] && segments[4] === 'subscriptions') {
+        const module = await teams.getModule(segments[3]!)
+        if (!module) return sendProblem(response, 404, 'not_found', 'Module not found')
+        const project = await teams.getProject(module.projectId)
+        if (!project) return sendProblem(response, 404, 'not_found', 'Project not found')
+
+        if (request.method === 'POST' && segments.length === 5) {
+          if (await denied('maintain', project.workspaceId, module.id)) return
+          const body = asRecord(await readJsonBody(request))
+          const downstreamModuleId = requiredString(body, 'downstreamModuleId')
+          if (downstreamModuleId === module.id) {
+            return sendProblem(response, 400, 'invalid_scope', 'Module cannot subscribe to itself')
+          }
+          if (!(await verifyHierarchy(project.workspaceId, undefined, downstreamModuleId))) return
+          const subscription = await teams.subscribeModule({
+            workspaceId: project.workspaceId,
+            upstreamModuleId: module.id,
+            downstreamModuleId,
+            createdBy: principal!.id
+          })
+          sendJson(response, 201, subscription)
+          return
+        }
+
+        if (request.method === 'DELETE' && segments[5]) {
+          if (await denied('maintain', project.workspaceId, module.id)) return
+          const removed = await teams.unsubscribeModule(project.workspaceId, module.id, segments[5]!)
+          if (!removed) return sendProblem(response, 404, 'not_found', 'Subscription not found')
+          sendJson(response, 200, { removed: true })
           return
         }
       }
@@ -516,15 +609,71 @@ export function createApiServer(options: ApiOptions): Server {
         if (!project) return sendProblem(response, 404, 'not_found', 'Project not found')
 
         if (request.method === 'PUT') {
-          if (await denied('admin', project.workspaceId, module.id)) return
+          if (await denied('maintain', project.workspaceId, module.id)) return
           const body = asRecord(await readJsonBody(request))
+          const completedInterfaces = optionalStringArray(body, 'completedInterfaces') ?? []
+          const activeBlockers = optionalStringArray(body, 'activeBlockers') ?? []
+          const specChanges = optionalStringArray(body, 'specChanges') ?? []
+          const previous = await teams.getSummary(module.id)
           const summary = await teams.upsertSummary({
             moduleId: module.id,
             workspaceId: project.workspaceId,
             summary: requiredString(body, 'summary'),
+            completedInterfaces,
+            activeBlockers,
+            specChanges,
             updatedBy: principal!.id
           })
-          sendJson(response, 200, summary)
+
+          let notificationsSent = 0
+          const specsChanged =
+            specChanges.length > 0 &&
+            JSON.stringify(specChanges) !== JSON.stringify(previous?.specChanges ?? [])
+          if (specsChanged) {
+            const downstreamIds = await teams.listDownstreamModules(module.id)
+            if (downstreamIds.length > 0) {
+              const members = await teams.listMembers(project.workspaceId)
+              const workspaceAdmins = members
+                .filter((m) => m.moduleId === null && m.role === 'admin')
+                .map((m) => m.principalId)
+              for (const downstreamId of downstreamIds) {
+                const downstreamMod = await teams.getModule(downstreamId)
+                if (!downstreamMod) continue
+                const scopedRecipients = members
+                  .filter((m) => m.moduleId === downstreamId && m.role !== 'viewer')
+                  .map((m) => m.principalId)
+                const recipients = [...new Set(scopedRecipients.length > 0 ? scopedRecipients : workspaceAdmins)]
+                for (const toPrincipalId of recipients) {
+                  await store.create({
+                    type: 'handoff',
+                    workspaceId: project.workspaceId,
+                    projectId: downstreamMod.projectId,
+                    moduleId: downstreamMod.id,
+                    key: `handoff/radar/${randomUUID()}`,
+                    title: `Upstream spec change in ${module.name}: ${specChanges[0]}`,
+                    status: 'sent',
+                    createdBy: principal!.id,
+                    meta: {
+                      kind: 'radar_reminder',
+                      upstreamModuleId: module.id,
+                      upstreamModuleName: module.name,
+                      downstreamModuleId: downstreamMod.id,
+                      specChanges,
+                      toPrincipalId,
+                      fromPrincipalId: principal!.id,
+                      summary: `Module ${module.name} published spec updates: ${specChanges.join('; ')}`,
+                      blockers: activeBlockers,
+                      nextSteps: specChanges.map((change) => `Review spec change: ${change}`)
+                    }
+                  })
+                  notificationsSent += 1
+                }
+              }
+              await publishLatest(options.bus, store, project.workspaceId)
+            }
+          }
+
+          sendJson(response, 200, { ...summary, notificationsSent })
           return
         }
       }
@@ -611,6 +760,23 @@ export function createApiServer(options: ApiOptions): Server {
           meta: (body.meta as Record<string, unknown> | undefined) ?? {},
           causeNodeId: optionalString(body, 'causeNodeId') ?? null
         })
+        if (node.type === 'note' && notes) {
+          const rawVerification = typeof node.meta.verificationStatus === 'string' ? node.meta.verificationStatus : undefined
+          await notes.upsertProfile({
+            nodeId: node.id,
+            workspaceId: node.workspaceId,
+            isPinned: node.meta.pinned === true,
+            pinOrder: pinKeyFromMeta(node.meta),
+            colorToken: typeof node.meta.colorToken === 'string' ? node.meta.colorToken : null,
+            verificationStatus:
+              rawVerification && VALID_VERIFICATIONS.has(rawVerification as VerificationStatus)
+                ? (rawVerification as VerificationStatus)
+                : 'local_draft',
+            sourceType: typeof node.meta.sourceType === 'string' ? node.meta.sourceType : 'manual'
+          })
+          enrichment?.enqueue(node.id)
+        }
+        await reconcileMentions({ store, identity, principalId: principal.id, node })
         await publishLatest(options.bus, store, node.workspaceId)
         sendJson(response, 201, node, { etag: `"${node.version}"`, location: `/api/v1/nodes/${node.id}` })
         return
@@ -663,6 +829,17 @@ export function createApiServer(options: ApiOptions): Server {
 
           const body = asRecord(await readJsonBody(request))
           const nextStatus = optionalString(body, 'status')
+          const nextKey = optionalString(body, 'key')
+          const hasModuleId = Object.prototype.hasOwnProperty.call(body, 'moduleId')
+          let nextModuleId: string | null | undefined = undefined
+          if (hasModuleId) {
+            if (body.moduleId !== null && typeof body.moduleId !== 'string') {
+              return sendProblem(response, 400, 'invalid_scope', 'moduleId must be a string or null')
+            }
+            nextModuleId = body.moduleId
+            if (!(await verifyHierarchy(node.workspaceId, node.projectId, nextModuleId))) return
+            if (nextModuleId !== node.moduleId && (await denied('write', node.workspaceId, nextModuleId))) return
+          }
           if (
             principal!.kind !== 'human' &&
             PROTECTED_KNOWLEDGE_TYPES.has(node.type) &&
@@ -681,12 +858,30 @@ export function createApiServer(options: ApiOptions): Server {
             authorPrincipalId: principal!.id,
             causeNodeId: optionalString(body, 'causeNodeId') ?? null,
             patch: {
+              key: nextKey,
               title: optionalString(body, 'title'),
               body: optionalString(body, 'body'),
               status: optionalString(body, 'status'),
+              moduleId: nextModuleId,
               meta: body.meta as Record<string, unknown> | undefined
             }
           })
+          if (updated.type === 'note' && notes) {
+            await notes.upsertProfile({
+              nodeId: updated.id,
+              workspaceId: updated.workspaceId,
+              isPinned: body.meta ? updated.meta.pinned === true : undefined,
+              pinOrder: body.meta ? pinKeyFromMeta(updated.meta) : undefined,
+              colorToken:
+                body.meta && typeof updated.meta.colorToken === 'string'
+                  ? updated.meta.colorToken
+                  : body.meta && updated.meta.colorToken === null
+                    ? null
+                    : undefined
+            })
+            enrichment?.enqueue(updated.id)
+          }
+          await reconcileMentions({ store, identity, principalId: principal!.id, node: updated })
           await publishLatest(options.bus, store, updated.workspaceId)
           sendJson(response, 200, updated, { etag: `"${updated.version}"` })
           return
@@ -860,6 +1055,8 @@ export function createApiServer(options: ApiOptions): Server {
             decidedBy: principal.id,
             note: optionalString(body, 'note') ?? null
           })
+          await reconcileMentions({ store, identity, principalId: principal.id, node: result.node })
+          if (result.node.type === 'note') enrichment?.enqueue(result.node.id)
           await publishLatest(options.bus, store, result.node.workspaceId)
           sendJson(response, 200, result)
           return
@@ -889,41 +1086,51 @@ export function createApiServer(options: ApiOptions): Server {
         const scope = await resolveReadableScope(workspaceId, url.searchParams.get('moduleId'))
         if (!scope.ok) return
 
-        const tag = url.searchParams.get('tag')
-        const pinnedOnly = url.searchParams.get('pinned') === 'true'
+        const rawSort = url.searchParams.get('sort')
+        if (rawSort && !VALID_NOTE_SORTS.has(rawSort as NoteSortMode)) {
+          return sendProblem(response, 400, 'invalid_sort', 'Unsupported notes sort mode')
+        }
+        const rawVerif = url.searchParams.get('verificationStatus')
+        if (rawVerif && !VALID_VERIFICATIONS.has(rawVerif as VerificationStatus)) {
+          return sendProblem(response, 400, 'invalid_verification_status', 'Unsupported verificationStatus filter')
+        }
+
+        const tag = url.searchParams.get('tag') ?? undefined
+        const pinnedParam = url.searchParams.get('pinned')
+        const pinned = pinnedParam === 'true' ? true : pinnedParam === 'false' ? false : undefined
         const limit = parsePositiveLimit(url.searchParams.get('limit'), 100)
         const offset = parseOffset(url.searchParams.get('offset'))
 
-        const notes = await store.list({
+        if (notes) {
+          const items = await notes.queryNotes({
+            workspaceId,
+            moduleId: scope.moduleId,
+            allowedModuleIds: scope.allowedModuleIds,
+            sort: (rawSort as NoteSortMode | null) ?? 'pinned',
+            q: url.searchParams.get('q') ?? undefined,
+            contextNodeId: url.searchParams.get('contextNodeId') ?? undefined,
+            pinned,
+            tag,
+            colorToken: url.searchParams.get('colorToken') ?? undefined,
+            verificationStatus: (rawVerif as VerificationStatus | null) ?? undefined,
+            sourceType: url.searchParams.get('sourceType') ?? undefined,
+            limit,
+            offset
+          })
+          sendJson(response, 200, { items })
+          return
+        }
+
+        const list = await store.list({
           workspaceId,
           type: 'note',
           moduleId: scope.moduleId,
           allowedModuleIds: scope.allowedModuleIds,
-          metaEquals: pinnedOnly ? { pinned: true } : undefined,
-          limit: tag ? 500 : limit,
-          offset: tag ? 0 : offset
+          metaEquals: pinned === true ? { pinned: true } : undefined,
+          limit,
+          offset
         })
-        const filtered = tag
-          ? notes
-              .filter((note) => {
-                const tags = Array.isArray(note.meta.tags) ? (note.meta.tags as string[]) : []
-                return tags.includes(tag)
-              })
-              .slice(offset, offset + limit)
-          : notes
-
-        const order = (note: (typeof notes)[number]) =>
-          typeof note.meta.pinOrder === 'number' ? (note.meta.pinOrder as number) : Number.MAX_SAFE_INTEGER
-
-        filtered.sort((left, right) => {
-          const pinnedDelta = Number(right.meta.pinned === true) - Number(left.meta.pinned === true)
-          if (pinnedDelta !== 0) return pinnedDelta
-          const orderDelta = order(left) - order(right)
-          if (orderDelta !== 0) return orderDelta
-          return right.updatedAt.localeCompare(left.updatedAt)
-        })
-
-        sendJson(response, 200, { items: filtered })
+        sendJson(response, 200, { items: list })
         return
       }
 
@@ -934,6 +1141,39 @@ export function createApiServer(options: ApiOptions): Server {
         if (request.method === 'POST') {
           if (await denied('write', note.workspaceId, note.moduleId)) return
           const body = asRecord(await readJsonBody(request))
+          const pinned = body.pinned === true
+          if (body.order !== undefined && (typeof body.order !== 'number' || !Number.isFinite(body.order))) {
+            return sendProblem(response, 400, 'invalid_order', 'order must be a finite number')
+          }
+
+          let nextPinKey: string | null = pinKeyFromMeta(note.meta)
+          if (pinned) {
+            if (typeof body.order === 'number') {
+              nextPinKey = numberToPinKey(body.order)
+            } else if (body.beforeOrder !== undefined || body.afterOrder !== undefined) {
+              const beforeOrder = optionalString(body, 'beforeOrder') ?? null
+              const afterOrder = optionalString(body, 'afterOrder') ?? null
+              nextPinKey = fractionalMidpoint(beforeOrder, afterOrder)
+            } else if (!nextPinKey) {
+              const existingPinned = notes ? await notes.listPinnedKeys(note.workspaceId) : []
+              const firstOther = existingPinned.find((p) => p.nodeId !== note.id && p.pinOrder)
+              nextPinKey = fractionalMidpoint(null, firstOther?.pinOrder ?? null)
+            }
+          }
+
+          const hasColor = Object.prototype.hasOwnProperty.call(body, 'colorToken')
+          const nextColor = hasColor
+            ? typeof body.colorToken === 'string'
+              ? body.colorToken
+              : null
+            : typeof note.meta.colorToken === 'string'
+              ? note.meta.colorToken
+              : null
+          const nextVerifRaw = optionalString(body, 'verificationStatus')
+          if (nextVerifRaw && !VALID_VERIFICATIONS.has(nextVerifRaw as VerificationStatus)) {
+            return sendProblem(response, 400, 'invalid_verification_status', 'Invalid verificationStatus')
+          }
+
           const updated = await store.update({
             id: note.id,
             expectedVersion: note.version,
@@ -941,15 +1181,49 @@ export function createApiServer(options: ApiOptions): Server {
             patch: {
               meta: {
                 ...note.meta,
-                pinned: body.pinned === true,
-                pinOrder: typeof body.order === 'number' ? body.order : note.meta.pinOrder
+                pinned,
+                pinOrder: typeof body.order === 'number' ? body.order : nextPinKey ?? note.meta.pinOrder,
+                pinKey: nextPinKey,
+                colorToken: nextColor
               }
             }
           })
+          if (notes) {
+            const profile = await notes.upsertProfile({
+              nodeId: updated.id,
+              workspaceId: updated.workspaceId,
+              isPinned: pinned,
+              pinOrder: nextPinKey,
+              colorToken: nextColor,
+              verificationStatus: nextVerifRaw as VerificationStatus | undefined
+            })
+            await publishLatest(options.bus, store, updated.workspaceId)
+            sendJson(response, 200, {
+              ...updated,
+              pinKey: profile.pinOrder,
+              colorToken: profile.colorToken,
+              verificationStatus: profile.verificationStatus,
+              sourceType: profile.sourceType,
+              lastCitedAt: profile.lastCitedAt,
+              structuredMeta: profile.structuredMeta
+            })
+            return
+          }
           await publishLatest(options.bus, store, updated.workspaceId)
           sendJson(response, 200, updated)
           return
         }
+      }
+
+      if (isV1 && segments[2] === 'notes' && segments[3] && segments[4] === 'enrich' && request.method === 'POST') {
+        const note = await store.get(segments[3]!)
+        if (!note || note.deletedAt !== null) return sendProblem(response, 404, 'not_found', 'Note not found')
+        if (note.type !== 'note') return sendProblem(response, 400, 'not_a_note', 'Node is not a note')
+        if (await denied('write', note.workspaceId, note.moduleId)) return
+        if (!enrichment) return sendProblem(response, 503, 'not_configured', 'Note enrichment worker unavailable')
+        const structuredMeta = await enrichment.enrichNow(note.id)
+        sendJson(response, 200, { nodeId: note.id, structuredMeta })
+        return
       }
 
       if (isV1 && segments[2] === 'agents') {
@@ -1531,9 +1805,17 @@ export function createApiServer(options: ApiOptions): Server {
         sendProblem(response, 400, 'invalid_json', 'Malformed JSON request body')
         return
       }
+      if (error instanceof RangeError) {
+        sendProblem(response, 400, 'invalid_order', error.message)
+        return
+      }
       if (error instanceof Error) {
-        const missing = error.message.startsWith('missing_') || error.message === 'body_too_large'
-        if (missing || error.message === 'body_must_be_object') {
+        const invalid =
+          error.message.startsWith('missing_') ||
+          error.message.startsWith('invalid_') ||
+          error.message === 'body_too_large' ||
+          error.message === 'body_must_be_object'
+        if (invalid) {
           sendProblem(response, 400, error.message, 'Invalid request')
           return
         }

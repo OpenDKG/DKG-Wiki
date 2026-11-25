@@ -45,8 +45,54 @@ export interface ModuleSummaryRow {
   moduleId: string
   workspaceId: string
   summary: string
+  completedInterfaces?: string[]
+  activeBlockers?: string[]
+  specChanges?: string[]
   updatedBy: string
   updatedAt: string
+}
+
+export interface ModuleSubscriptionRow {
+  id: string
+  workspaceId: string
+  upstreamModuleId: string
+  downstreamModuleId: string
+  createdBy: string
+  createdAt: string
+}
+
+export interface PublicInvitationRow {
+  id: string
+  workspaceId: string
+  role: Role
+  moduleId: string | null
+  label: string
+  createdBy: string
+  createdAt: string
+  expiresAt: string
+  acceptedAt: string | null
+  acceptedBy: string | null
+  revokedAt: string | null
+}
+
+export type NoteSortMode = 'pinned' | 'relevance' | 'updated' | 'created' | 'cited'
+export type VerificationStatus = 'local_draft' | 'indexed' | 'dkg_verified'
+
+export interface StructuredNoteMeta {
+  tldr?: string
+  key_facts?: string[]
+  action_items?: { text: string; done: boolean; assignee: string | null }[]
+  auto_tags?: string[]
+  related_note_ids?: string[]
+}
+
+export interface EnrichedNoteItem extends NodeEnvelope {
+  pinKey?: string | null
+  colorToken?: string | null
+  verificationStatus?: VerificationStatus
+  sourceType?: string
+  lastCitedAt?: string | null
+  structuredMeta?: StructuredNoteMeta
 }
 
 export interface RadarEntry {

@@ -34,7 +34,8 @@ const MIGRATIONS = [
   '0005_teams.sql',
   '0006_knowledge.sql',
   '0007_agents.sql',
-  '0008_github.sql'
+  '0008_github.sql',
+  '0009_radar_and_notes.sql'
 ]
 
 /** Local mode: one file, WAL, foreign keys enforced. */

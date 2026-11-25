@@ -1,6 +1,7 @@
 import type {
   AgentRow,
   BacklinkItem,
+  EnrichedNoteItem,
   GithubObjectRow,
   GithubRepositoryRow,
   HeatmapCell,
@@ -8,19 +9,24 @@ import type {
   LinkRelation,
   MemberRow,
   ModuleRow,
+  ModuleSubscriptionRow,
   ModuleSummaryRow,
   NodeEnvelope,
   NodeLink,
   NodeRevision,
   NodeType,
+  NoteSortMode,
   ProblemDetail,
   ProjectRow,
   ProposalRow,
   ProvenanceInfo,
+  PublicInvitationRow,
   RadarEntry,
   Role,
   SessionInfo,
+  StructuredNoteMeta,
   TreeNode,
+  VerificationStatus,
   WorkspaceRow
 } from './types'
 
@@ -127,15 +133,55 @@ export class ApiClient {
     })
   }
 
-  getRadar(workspaceId: string): Promise<{ items: RadarEntry[] }> {
+  getRadar(workspaceId: string): Promise<{ items: RadarEntry[]; subscriptions?: ModuleSubscriptionRow[] }> {
     return this.request(`/api/v1/workspaces/${encodeURIComponent(workspaceId)}/radar`)
   }
 
-  updateModuleSummary(moduleId: string, summary: string): Promise<ModuleSummaryRow> {
+  updateModuleSummary(
+    moduleId: string,
+    input:
+      | string
+      | {
+          summary: string
+          completedInterfaces?: string[]
+          activeBlockers?: string[]
+          specChanges?: string[]
+        }
+  ): Promise<ModuleSummaryRow & { notificationsSent?: number }> {
+    const payload = typeof input === 'string' ? { summary: input } : input
     return this.request(`/api/v1/modules/${encodeURIComponent(moduleId)}/summary`, {
       method: 'PUT',
-      body: JSON.stringify({ summary })
+      body: JSON.stringify(payload)
     })
+  }
+
+  listSubscriptions(workspaceId: string): Promise<{ items: ModuleSubscriptionRow[] }> {
+    return this.request(`/api/v1/workspaces/${encodeURIComponent(workspaceId)}/subscriptions`)
+  }
+
+  subscribeModule(upstreamModuleId: string, downstreamModuleId: string): Promise<ModuleSubscriptionRow> {
+    return this.request(`/api/v1/modules/${encodeURIComponent(upstreamModuleId)}/subscriptions`, {
+      method: 'POST',
+      body: JSON.stringify({ downstreamModuleId })
+    })
+  }
+
+  unsubscribeModule(upstreamModuleId: string, downstreamModuleId: string): Promise<{ removed: boolean }> {
+    return this.request(
+      `/api/v1/modules/${encodeURIComponent(upstreamModuleId)}/subscriptions/${encodeURIComponent(downstreamModuleId)}`,
+      { method: 'DELETE' }
+    )
+  }
+
+  listInvitations(workspaceId: string): Promise<{ items: PublicInvitationRow[] }> {
+    return this.request(`/api/v1/workspaces/${encodeURIComponent(workspaceId)}/invitations`)
+  }
+
+  revokeInvitation(workspaceId: string, invitationId: string): Promise<{ revoked: boolean }> {
+    return this.request(
+      `/api/v1/workspaces/${encodeURIComponent(workspaceId)}/invitations/${encodeURIComponent(invitationId)}`,
+      { method: 'DELETE' }
+    )
   }
 
   listMembers(workspaceId: string): Promise<{ items: MemberRow[] }> {
@@ -296,18 +342,45 @@ export class ApiClient {
     return this.request(`/api/v1/workspaces/${encodeURIComponent(workspaceId)}/tree`)
   }
 
-  listNotes(workspaceId: string, opts: { tag?: string; pinned?: boolean } = {}): Promise<{ items: NodeEnvelope[] }> {
+  listNotes(
+    workspaceId: string,
+    opts: {
+      sort?: NoteSortMode
+      q?: string
+      tag?: string
+      pinned?: boolean
+      colorToken?: string
+      verificationStatus?: VerificationStatus
+      sourceType?: string
+      moduleId?: string | null
+    } = {}
+  ): Promise<{ items: EnrichedNoteItem[] }> {
     const params = new URLSearchParams({ workspaceId })
+    if (opts.sort) params.set('sort', opts.sort)
+    if (opts.q) params.set('q', opts.q)
     if (opts.tag) params.set('tag', opts.tag)
     if (opts.pinned) params.set('pinned', 'true')
+    if (opts.colorToken) params.set('colorToken', opts.colorToken)
+    if (opts.verificationStatus) params.set('verificationStatus', opts.verificationStatus)
+    if (opts.sourceType) params.set('sourceType', opts.sourceType)
+    if (opts.moduleId) params.set('moduleId', opts.moduleId)
     return this.request(`/api/v1/notes?${params.toString()}`)
   }
 
-  pinNote(noteId: string, pinned: boolean, order?: number): Promise<NodeEnvelope> {
+  pinNote(
+    noteId: string,
+    pinned: boolean,
+    opts: number | { order?: number; beforeOrder?: string; afterOrder?: string; colorToken?: string | null } = {}
+  ): Promise<EnrichedNoteItem> {
+    const payload = typeof opts === 'number' ? { pinned, order: opts } : { pinned, ...opts }
     return this.request(`/api/v1/notes/${encodeURIComponent(noteId)}/pin`, {
       method: 'POST',
-      body: JSON.stringify({ pinned, order })
+      body: JSON.stringify(payload)
     })
+  }
+
+  enrichNote(noteId: string): Promise<{ nodeId: string; structuredMeta: StructuredNoteMeta }> {
+    return this.request(`/api/v1/notes/${encodeURIComponent(noteId)}/enrich`, { method: 'POST', body: '{}' })
   }
 
   listAgents(workspaceId: string): Promise<{ items: AgentRow[] }> {

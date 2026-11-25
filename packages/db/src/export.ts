@@ -22,7 +22,9 @@ export const EXPORT_TABLES = [
   'module_summaries',
   'github_repositories',
   'github_objects',
-  'github_deliveries'
+  'github_deliveries',
+  'module_subscriptions',
+  'note_profiles'
 ] as const
 
 export interface Dump {
