@@ -684,7 +684,16 @@ export function createPgStore(handle: PgHandle): NodeStore {
 
     async search(query) {
       const limit = query.limit ?? 20
-      const moduleFilter = query.moduleId ? sql`AND n.module_id = ${query.moduleId}` : sql``
+      let moduleFilter = sql``
+      if (query.moduleId) {
+        moduleFilter = sql`AND n.module_id = ${query.moduleId}`
+      } else if (query.allowedModuleIds !== undefined) {
+        if (query.allowedModuleIds.length === 0) return []
+        moduleFilter = sql`AND n.module_id IN (${sql.join(
+          query.allowedModuleIds.map((id) => sql`${id}`),
+          sql`, `
+        )})`
+      }
       const result = await db.execute(sql`
         SELECT s.node_id AS id
           FROM node_search s

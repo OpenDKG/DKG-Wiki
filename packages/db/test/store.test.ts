@@ -241,6 +241,20 @@ function suite(name: string, make: () => Promise<Fixture>): void {
       })
       expect(onlyModule.map((node) => node.id)).toEqual([scoped.id])
 
+      const allowedOnly = await store.search({
+        workspaceId: scope.workspaceId,
+        allowedModuleIds: [scope.moduleId],
+        q: 'alpha'
+      })
+      expect(allowedOnly.map((node) => node.id)).toEqual([scoped.id])
+      expect(
+        await store.search({
+          workspaceId: scope.workspaceId,
+          allowedModuleIds: [],
+          q: 'alpha'
+        })
+      ).toEqual([])
+
       await store.update({
         id: scoped.id,
         expectedVersion: 1,
@@ -251,6 +265,28 @@ function suite(name: string, make: () => Promise<Fixture>): void {
       expect(afterFirst.map((event) => event.seq)).toEqual([2])
       const afterSecond = await store.eventsAfter(scope.workspaceId, 2, 10)
       expect(afterSecond.map((event) => event.seq)).toEqual([3])
+
+      const identity = createIdentityStore(fixture.handle)
+      const otherMod = await identity.createModule({
+        projectId: scope.projectId,
+        slug: 'other-search-mod',
+        name: 'Other Search Mod'
+      })
+      const otherScoped = await page({ key: 'other-scoped', title: 'Alpha beta', moduleId: otherMod.id })
+
+      const secondModuleOnly = await store.search({
+        workspaceId: scope.workspaceId,
+        allowedModuleIds: [otherMod.id],
+        q: 'alpha'
+      })
+      expect(secondModuleOnly.map((node) => node.id)).toEqual([otherScoped.id])
+
+      const bothModules = await store.search({
+        workspaceId: scope.workspaceId,
+        allowedModuleIds: [scope.moduleId, otherMod.id],
+        q: 'alpha'
+      })
+      expect(bothModules.map((node) => node.id).sort()).toEqual([scoped.id, otherScoped.id].sort())
     })
 
     it('leases, completes and retries outbox work', async () => {

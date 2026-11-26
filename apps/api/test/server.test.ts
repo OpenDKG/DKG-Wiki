@@ -1133,6 +1133,15 @@ describe('tenant and module isolation (#73)', () => {
       { headers: auth(scopedToken) }
     )
     expect(crossModule.status).toBe(403)
+
+    // Searching without explicit moduleId must stay strictly bounded to authorized modules (never leak modB or root nodes)
+    const unscopedQueryRes = await fetch(
+      `${ctx.base}/api/v1/search?workspaceId=${ctx.ids.workspaceId}&q=Secret`,
+      { headers: auth(scopedToken) }
+    )
+    expect(unscopedQueryRes.status).toBe(200)
+    const unscopedBody = (await unscopedQueryRes.json()) as { items: NodeEnvelope[] }
+    expect(unscopedBody.items.map((node) => node.key)).toEqual(['alpha-a'])
   })
 
   it('prevents cross-workspace, soft-deleted, and unauthorized links and backlinks', async () => {

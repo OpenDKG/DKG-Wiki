@@ -348,6 +348,7 @@ interface ApiCtx {
   storageDir: string
   handle: DbHandle
   store: NodeStore
+  proposals: ReturnType<typeof createProposalStore>
   documents: DocumentStore
   memoryStore: MemoryStore
   memory: MemoryService
@@ -357,6 +358,7 @@ interface ApiCtx {
     projectId: string
     modAId: string
     modBId: string
+    modAUserId: string
   }
   close(): Promise<void>
 }
@@ -427,6 +429,7 @@ async function startDocumentApi(): Promise<ApiCtx> {
     storageDir,
     handle,
     store,
+    proposals,
     documents,
     memoryStore,
     memory,
@@ -435,7 +438,8 @@ async function startDocumentApi(): Promise<ApiCtx> {
       workspaceId: ws.id,
       projectId: project.id,
       modAId: modA.id,
-      modBId: modB.id
+      modBId: modB.id,
+      modAUserId: modAUser.id
     },
     async close() {
       await new Promise<void>((resolve) => server.close(() => resolve()))
@@ -494,7 +498,7 @@ describe('Documents API routes, RBAC search, & human-only approval gate (#50)', 
     })
     expect(await ctx.memoryStore.listReceipts(ctx.ids.workspaceId)).toEqual([])
 
-    // 2. Agent stages extraction -> creates pending extraction + pending proposal ONLY
+    // 2. Agent stages extraction -> creates pending extraction without anchoring proposals on fileNodeId
     const extractRes = await fetch(`${ctx.base}/api/v1/documents/${uploadJson.document.id}/extract`, {
       method: 'POST',
       headers: {
@@ -505,13 +509,35 @@ describe('Documents API routes, RBAC search, & human-only approval gate (#50)', 
     })
     expect(extractRes.status).toBe(201)
     const extractJson = (await extractRes.json()) as {
-      extraction: { id: string; status: string; trust: string; framedContent: string; proposalId: string }
-      proposal: { id: string; status: string }
+      extraction: { id: string; status: string; trust: string; framedContent: string; proposalId: string | null }
+      proposal: { id: string; status: string } | null
     }
     expect(extractJson.extraction.status).toBe('pending')
     expect(extractJson.extraction.trust).toBe('untrusted')
     expect(extractJson.extraction.framedContent).toContain('<untrusted_document_content')
-    expect(extractJson.proposal.status).toBe('open')
+    expect(extractJson.extraction.proposalId).toBeNull()
+    expect(extractJson.proposal).toBeNull()
+    if (uploadJson.document.fileNodeId) {
+      expect(await ctx.proposals.list(uploadJson.document.fileNodeId)).toEqual([])
+    }
+
+    // Staging a second extraction without targetNodeId keeps both pending without superseding fileNodeId proposals
+    const secondExtractRes = await fetch(`${ctx.base}/api/v1/documents/${uploadJson.document.id}/extract`, {
+      method: 'POST',
+      headers: {
+        authorization: `Bearer ${ctx.tokens.agentA}`,
+        'content-type': 'application/json'
+      },
+      body: JSON.stringify({ targetType: 'page', title: 'Second Extraction Candidate' })
+    })
+    expect(secondExtractRes.status).toBe(201)
+    const secondExtractJson = (await secondExtractRes.json()) as {
+      extraction: { id: string; status: string }
+      proposal: null
+    }
+    expect(secondExtractJson.proposal).toBeNull()
+    expect((await ctx.documents.getExtraction(extractJson.extraction.id))?.status).toBe('pending')
+    expect((await ctx.documents.getExtraction(secondExtractJson.extraction.id))?.status).toBe('pending')
 
     // Still zero pages created and zero SWM receipts
     expect(await ctx.store.list({ workspaceId: ctx.ids.workspaceId, type: 'page' })).toEqual([])
@@ -649,5 +675,249 @@ describe('Documents API routes, RBAC search, & human-only approval gate (#50)', 
     })
     expect(bombRes.status).toBe(422)
     expect(((await bombRes.json()) as { code: string }).code).toBe('zip_bomb_detected')
+  })
+
+  it('enforces proposal baseVersion conflict, open state, valid target types, non-archived status, and fail-closed archive on extraction approval (#106)', async () => {
+    // 1. Seed a target page in Module A (v1) and upload a document
+    const targetPage = await ctx.store.create({
+      type: 'page',
+      workspaceId: ctx.ids.workspaceId,
+      projectId: ctx.ids.projectId,
+      moduleId: ctx.ids.modAId,
+      key: 'docs/target-page',
+      title: 'Target Page',
+      body: 'Original content v1',
+      status: 'published',
+      createdBy: ctx.ids.modAUserId
+    })
+
+    const up = await fetch(`${ctx.base}/api/v1/documents`, {
+      method: 'POST',
+      headers: { authorization: `Bearer ${ctx.tokens.modAUser}`, 'content-type': 'application/json' },
+      body: JSON.stringify({
+        workspaceId: ctx.ids.workspaceId,
+        projectId: ctx.ids.projectId,
+        moduleId: ctx.ids.modAId,
+        filename: 'spec.md',
+        contentText: '# New Spec\n\nUpdated details from PDF.'
+      })
+    })
+    expect(up.status).toBe(201)
+    const docId = ((await up.json()) as { document: { id: string } }).document.id
+
+    // Invalid targetType rejected with 400
+    const badExtract = await fetch(`${ctx.base}/api/v1/documents/${docId}/extract`, {
+      method: 'POST',
+      headers: { authorization: `Bearer ${ctx.tokens.modAUser}`, 'content-type': 'application/json' },
+      body: JSON.stringify({ targetType: 'task' })
+    })
+    expect(badExtract.status).toBe(400)
+
+    // Stage extraction targeting targetPage (v1)
+    const staged = await fetch(`${ctx.base}/api/v1/documents/${docId}/extract`, {
+      method: 'POST',
+      headers: { authorization: `Bearer ${ctx.tokens.agentA}`, 'content-type': 'application/json' },
+      body: JSON.stringify({ targetType: 'page', targetNodeId: targetPage.id })
+    })
+    expect(staged.status).toBe(201)
+    const stagedJson = (await staged.json()) as { extraction: { id: string }; proposal: { id: string } }
+    const extId = stagedJson.extraction.id
+
+    // Swapping targetNodeId away from proposal's node rejects with 409 proposal_target_mismatch
+    const otherPage = await ctx.store.create({
+      type: 'page',
+      workspaceId: ctx.ids.workspaceId,
+      projectId: ctx.ids.projectId,
+      moduleId: ctx.ids.modAId,
+      key: 'docs/other-page',
+      title: 'Other Page',
+      body: 'Other',
+      status: 'draft',
+      createdBy: ctx.ids.modAUserId
+    })
+    const redirectApprove = await fetch(`${ctx.base}/api/v1/documents/extractions/${extId}/approve`, {
+      method: 'POST',
+      headers: { authorization: `Bearer ${ctx.tokens.modAUser}`, 'content-type': 'application/json' },
+      body: JSON.stringify({ targetNodeId: otherPage.id })
+    })
+    expect(redirectApprove.status).toBe(409)
+    expect(((await redirectApprove.json()) as { code: string }).code).toBe('proposal_target_mismatch')
+
+    // Concurrent update bumps targetPage from v1 to v2 -> stale_proposal 409!
+    await ctx.store.update({
+      id: targetPage.id,
+      expectedVersion: 1,
+      authorPrincipalId: targetPage.createdBy,
+      patch: { body: 'Human edited v2' }
+    })
+
+    const staleApprove = await fetch(`${ctx.base}/api/v1/documents/extractions/${extId}/approve`, {
+      method: 'POST',
+      headers: { authorization: `Bearer ${ctx.tokens.modAUser}`, 'content-type': 'application/json' },
+      body: JSON.stringify({})
+    })
+    expect(staleApprove.status).toBe(409)
+    expect(((await staleApprove.json()) as { code: string }).code).toBe('stale_proposal')
+
+    // Rejecting or accepting the linked proposal directly closes it -> approve returns 409 proposal_closed
+    const staged2 = await fetch(`${ctx.base}/api/v1/documents/${docId}/extract`, {
+      method: 'POST',
+      headers: { authorization: `Bearer ${ctx.tokens.agentA}`, 'content-type': 'application/json' },
+      body: JSON.stringify({ targetType: 'page', targetNodeId: targetPage.id })
+    })
+    const staged2Json = (await staged2.json()) as { extraction: { id: string }; proposal: { id: string } }
+    await fetch(`${ctx.base}/api/v1/proposals/${staged2Json.proposal.id}/reject`, {
+      method: 'POST',
+      headers: { authorization: `Bearer ${ctx.tokens.modAUser}`, 'content-type': 'application/json' },
+      body: JSON.stringify({})
+    })
+    const closedApprove = await fetch(`${ctx.base}/api/v1/documents/extractions/${staged2Json.extraction.id}/approve`, {
+      method: 'POST',
+      headers: { authorization: `Bearer ${ctx.tokens.modAUser}`, 'content-type': 'application/json' },
+      body: JSON.stringify({})
+    })
+    expect(closedApprove.status).toBe(409)
+    expect(((await closedApprove.json()) as { code: string }).code).toBe('proposal_closed')
+
+    // Archived target blocked on extract
+    const archivedPage = await ctx.store.create({
+      type: 'page',
+      workspaceId: ctx.ids.workspaceId,
+      projectId: ctx.ids.projectId,
+      moduleId: ctx.ids.modAId,
+      key: 'docs/archived-page',
+      title: 'Archived Page',
+      body: 'Locked archive',
+      status: 'archived',
+      createdBy: targetPage.createdBy
+    })
+    const archExtract = await fetch(`${ctx.base}/api/v1/documents/${docId}/extract`, {
+      method: 'POST',
+      headers: { authorization: `Bearer ${ctx.tokens.agentA}`, 'content-type': 'application/json' },
+      body: JSON.stringify({ targetType: 'page', targetNodeId: archivedPage.id })
+    })
+    expect(archExtract.status).toBe(409)
+    expect(((await archExtract.json()) as { code: string }).code).toBe('proposal_target_mismatch')
+
+    // Failing archive during approve (publishToArchive=true) fails closed 502 on BOTH new-node and existing target-node paths, leaving nodes & SWM untouched
+    const staged3 = await fetch(`${ctx.base}/api/v1/documents/${docId}/extract`, {
+      method: 'POST',
+      headers: { authorization: `Bearer ${ctx.tokens.agentA}`, 'content-type': 'application/json' },
+      body: JSON.stringify({ targetType: 'page' })
+    })
+    const ext3Id = ((await staged3.json()) as { extraction: { id: string } }).extraction.id
+
+    const publishedTarget = await ctx.store.create({
+      type: 'page',
+      workspaceId: ctx.ids.workspaceId,
+      projectId: ctx.ids.projectId,
+      moduleId: ctx.ids.modAId,
+      key: 'docs/published-target',
+      title: 'Published Original Title',
+      body: 'Published original body',
+      status: 'published',
+      createdBy: ctx.ids.modAUserId
+    })
+    const stagedPublished = await fetch(`${ctx.base}/api/v1/documents/${docId}/extract`, {
+      method: 'POST',
+      headers: { authorization: `Bearer ${ctx.tokens.agentA}`, 'content-type': 'application/json' },
+      body: JSON.stringify({ targetType: 'page', targetNodeId: publishedTarget.id })
+    })
+    expect(stagedPublished.status).toBe(201)
+    const stagedPubJson = (await stagedPublished.json()) as {
+      extraction: { id: string; proposalId: string }
+      proposal: { body: string }
+    }
+    expect(stagedPubJson.proposal.body).not.toContain('<untrusted_document_content')
+
+    const pagesBeforeArchiveFail = (await ctx.store.list({ workspaceId: ctx.ids.workspaceId, type: 'page' })).length
+    const receiptsBeforeArchiveFail = (await ctx.memoryStore.listReceipts(ctx.ids.workspaceId)).length
+
+    const origPromote = ctx.memory.promoteToArchive.bind(ctx.memory)
+    ctx.memory.promoteToArchive = async (ref) => ({
+      revisionId: ref.revisionId,
+      nodeId: ref.nodeId,
+      workspaceId: ref.workspaceId,
+      contentHash: 'sha256:fail',
+      state: 'FAILED',
+      dkgRef: null,
+      createdAt: new Date().toISOString(),
+      confirmedAt: null
+    })
+    try {
+      const archiveFailNew = await fetch(`${ctx.base}/api/v1/documents/extractions/${ext3Id}/approve`, {
+        method: 'POST',
+        headers: { authorization: `Bearer ${ctx.tokens.modAUser}`, 'content-type': 'application/json' },
+        body: JSON.stringify({ publishToArchive: true })
+      })
+      expect(archiveFailNew.status).toBe(502)
+      expect(((await archiveFailNew.json()) as { code: string }).code).toBe('archive_failed')
+      expect((await ctx.documents.getExtraction(ext3Id))?.status).toBe('pending')
+
+      const archiveFailTarget = await fetch(
+        `${ctx.base}/api/v1/documents/extractions/${stagedPubJson.extraction.id}/approve`,
+        {
+          method: 'POST',
+          headers: { authorization: `Bearer ${ctx.tokens.modAUser}`, 'content-type': 'application/json' },
+          body: JSON.stringify({ publishToArchive: true, title: 'Mutated On Failure' })
+        }
+      )
+      expect(archiveFailTarget.status).toBe(502)
+      expect(((await archiveFailTarget.json()) as { code: string }).code).toBe('archive_failed')
+
+      const unchangedTarget = await ctx.store.get(publishedTarget.id)
+      expect(unchangedTarget?.title).toBe('Published Original Title')
+      expect(unchangedTarget?.body).toBe('Published original body')
+      expect(unchangedTarget?.version).toBe(publishedTarget.version)
+      expect((await ctx.documents.getExtraction(stagedPubJson.extraction.id))?.status).toBe('pending')
+      expect((await ctx.proposals.get(stagedPubJson.extraction.proposalId))?.status).toBe('open')
+      expect((await ctx.store.list({ workspaceId: ctx.ids.workspaceId, type: 'page' })).length).toBe(
+        pagesBeforeArchiveFail
+      )
+      expect((await ctx.memoryStore.listReceipts(ctx.ids.workspaceId)).length).toBe(receiptsBeforeArchiveFail)
+    } finally {
+      ctx.memory.promoteToArchive = origPromote
+    }
+
+    // Retry once archive recovers succeeds with 200 and updates the target node cleanly
+    const retryTargetApprove = await fetch(
+      `${ctx.base}/api/v1/documents/extractions/${stagedPubJson.extraction.id}/approve`,
+      {
+        method: 'POST',
+        headers: { authorization: `Bearer ${ctx.tokens.modAUser}`, 'content-type': 'application/json' },
+        body: JSON.stringify({ publishToArchive: true, title: 'Updated Published Spec' })
+      }
+    )
+    expect(retryTargetApprove.status).toBe(200)
+    const retryJson = (await retryTargetApprove.json()) as {
+      extraction: { status: string; promotedNodeId: string }
+      node: { id: string; title: string; status: string; dkgRef: string | null }
+      archivePromoted: boolean
+    }
+    expect(retryJson.archivePromoted).toBe(true)
+    expect(retryJson.node.id).toBe(publishedTarget.id)
+    expect(retryJson.node.title).toBe('Updated Published Spec')
+    expect(retryJson.node.dkgRef).toBeTruthy()
+    expect(retryJson.extraction.status).toBe('approved')
+
+    // Concurrent double-approve & approve/reject races return one 200 and one 409 without duplicate nodes
+    const pagesBeforeRace = (await ctx.store.list({ workspaceId: ctx.ids.workspaceId, type: 'page' })).length
+    const [raceApproveA, raceApproveB] = await Promise.all([
+      fetch(`${ctx.base}/api/v1/documents/extractions/${ext3Id}/approve`, {
+        method: 'POST',
+        headers: { authorization: `Bearer ${ctx.tokens.modAUser}`, 'content-type': 'application/json' },
+        body: JSON.stringify({ title: 'Race Winner' })
+      }),
+      fetch(`${ctx.base}/api/v1/documents/extractions/${ext3Id}/reject`, {
+        method: 'POST',
+        headers: { authorization: `Bearer ${ctx.tokens.modAUser}`, 'content-type': 'application/json' },
+        body: JSON.stringify({ note: 'Concurrent reject' })
+      })
+    ])
+    const raceStatuses = [raceApproveA.status, raceApproveB.status].sort()
+    expect(raceStatuses).toEqual([200, 409])
+    expect((await ctx.store.list({ workspaceId: ctx.ids.workspaceId, type: 'page' })).length).toBeLessThanOrEqual(
+      pagesBeforeRace + 1
+    )
   })
 })
