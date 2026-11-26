@@ -47,3 +47,51 @@ jobs:
         run: |
           pnpm --filter @opendkg/db exec node -e "import('pg').then(async (m) => { const Client = m.Client ?? m.default.Client; const c = new Client({ connectionString: 'postgres://postgres:postgres@localhost:5432/postgres' }); await c.connect(); await c.query('DROP DATABASE IF EXISTS opendkg_drill'); await c.query('CREATE DATABASE opendkg_drill'); await c.end(); })"
           pnpm drill:restore -- --postgres
+
+  e2e:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - uses: pnpm/action-setup@v4
+        with:
+          version: 11.21.0
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: pnpm
+      - run: pnpm install --frozen-lockfile
+      - name: Install Playwright Chromium
+        run: pnpm exec playwright install --with-deps chromium
+      - name: Build web bundle
+        run: pnpm build:web
+      - name: Bootstrap disposable SQLite workspace
+        run: |
+          pnpm exec tsx apps/cli/src/main.ts setup --database ./e2e.db --workspace "E2E Workspace" --slug e2e --admin "E2E Admin" > e2e-setup.json
+          node -e "const fs=require('fs');const j=JSON.parse(fs.readFileSync('e2e-setup.json','utf8'));if(!j.token)process.exit(1);fs.appendFileSync(process.env.GITHUB_ENV,'OPENDKG_E2E_TOKEN='+j.token+'\n')"
+          rm -f e2e-setup.json
+      - name: Start opendkg serve and wait for readiness
+        run: |
+          nohup pnpm exec tsx apps/cli/src/main.ts serve --database ./e2e.db --port 3929 > e2e-server.log 2>&1 &
+          for i in $(seq 1 60); do
+            if curl -fsS http://127.0.0.1:3929/readyz >/dev/null; then exit 0; fi
+            sleep 1
+          done
+          echo "opendkg serve did not become ready"
+          tail -100 e2e-server.log
+          exit 1
+      - name: Run Playwright core loop
+        run: pnpm test:e2e
+      - name: Assert no E2E spec was skipped
+        run: |
+          node -e "const fs=require('fs');const r=JSON.parse(fs.readFileSync('e2e-results.json','utf8'));const s=r.stats||{};if(!s.expected||s.skipped!==0){console.error('Expected at least one spec and zero skipped, got',s);process.exit(1)}"
+      - name: Upload Playwright artifacts on failure
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: playwright-artifacts
+          path: |
+            test-results/
+            e2e-server.log
+            e2e-results.json
+          if-no-files-found: ignore

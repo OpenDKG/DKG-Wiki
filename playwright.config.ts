@@ -7,6 +7,11 @@ export default defineConfig({
   retries: 0,
   use: {
     baseURL: process.env.OPENDKG_E2E_URL ?? 'http://127.0.0.1:3929',
-    headless: true
-  }
+    headless: true,
+    trace: 'retain-on-failure',
+    screenshot: 'only-on-failure'
+  },
+  reporter: process.env.CI
+    ? [['list'], ['json', { outputFile: 'e2e-results.json' }]]
+    : 'list'
 })
