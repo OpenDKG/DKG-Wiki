@@ -32,6 +32,25 @@ Add the same line to every new source file. Do not remove existing copyright or 
 HTML, SQL migrations, workflow files and documentation carry no header. Third-party and vendored
 files keep their own headers.
 
+### Temporary exception: seven files without a header
+
+These source files do not carry the SPDX line yet:
+
+- `apps/api/src/routes/federation.ts`
+- `apps/api/src/mentions.ts`
+- `apps/api/test/whiteboards.test.ts`
+- `apps/web/src/api/ws.ts`
+- `apps/web/src/components/charts/DkgActivityGraph.tsx`
+- `apps/web/src/views/DkgGraphView.tsx`
+- `packages/db/test/documents.test.ts`
+
+Pull requests that were open when the project was relicensed change them, and adding the line then
+would have caused merge conflicts. The headers are to be added after those pull requests (#113–#121)
+merge, together with headers for the new files they add. The files are covered by the project license
+in the meantime.
+[Issue #127](https://github.com/OpenDKG/DKG-Wiki/issues/127) tracks this; remove this section when it
+is done.
+
 ## Dependency compatibility
 
 All runtime packages are under permissive licenses that are compatible with GPL-3.0-or-later.
