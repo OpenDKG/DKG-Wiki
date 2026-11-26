@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
 import { useEffect, useState, type FormEvent } from 'react'
 import { formatErrorSentence, type ApiClient } from '../api/client'
 import type { AgentRow, MemberRow, ModuleRow, ModuleSubscriptionRow, ProjectRow, PublicInvitationRow, Role } from '../api/types'

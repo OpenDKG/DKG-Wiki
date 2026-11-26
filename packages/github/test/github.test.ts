@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
 import { createHmac, createVerify, generateKeyPairSync } from 'node:crypto'
 import { describe, expect, it } from 'vitest'
 import {
@@ -143,6 +144,28 @@ describe('GitHub App client and untrusted framing (#44)', () => {
     const verifier = createVerify('RSA-SHA256')
     verifier.update(`${parts[0]}.${parts[1]}`)
     expect(verifier.verify(publicKey, parts[2]!, 'base64url')).toBe(true)
+  })
+
+  it('normalizes literal \\n, \\r\\n, and raw CRLF sequences in PEM strings when signing App JWTs', () => {
+    const { privateKey, publicKey } = generateKeyPairSync('rsa', {
+      modulusLength: 2048,
+      publicKeyEncoding: { type: 'spki', format: 'pem' },
+      privateKeyEncoding: { type: 'pkcs8', format: 'pem' }
+    })
+
+    for (const variantPem of [
+      privateKey.replace(/\n/g, '\\n'),
+      privateKey.replace(/\n/g, '\\r\\n'),
+      privateKey.replace(/\n/g, '\r\n')
+    ]) {
+      const jwt = signAppJwt({ appId: '654321', privateKeyPem: variantPem, nowSec: 1_700_000_000 })
+      const parts = jwt.split('.')
+      expect(parts).toHaveLength(3)
+
+      const verifier = createVerify('RSA-SHA256')
+      verifier.update(`${parts[0]}.${parts[1]}`)
+      expect(verifier.verify(publicKey, parts[2]!, 'base64url')).toBe(true)
+    }
   })
 
   it('exchanges an installation token and fetches/projects issues and PRs', async () => {

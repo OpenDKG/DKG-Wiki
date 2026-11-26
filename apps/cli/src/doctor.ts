@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
 import { countWorkspaces, openFromUrl } from './init.js'
 
 export interface DoctorReport {

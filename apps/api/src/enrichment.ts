@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
 import { extractSemanticVector, type NodeStore, type NoteStore, type StructuredNoteMeta } from '@opendkg/db'
 import type { NodeEnvelope } from '@opendkg/shared'
 import {

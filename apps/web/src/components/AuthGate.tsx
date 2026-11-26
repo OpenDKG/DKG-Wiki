@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
 import { useState, type FormEvent } from 'react'
 import { formatErrorSentence } from '../api/client'
 

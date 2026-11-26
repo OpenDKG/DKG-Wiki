@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
 import {
   evaluatePublicationBoundary,
   getWasmKernelMetadata,
@@ -17,6 +18,9 @@ import {
   type ApiOptions,
   type RouteContext
 } from '../http.js'
+
+const PROTECTED_KNOWLEDGE_TYPES = new Set(['page', 'decision'])
+const PUBLISHED_STATUSES = new Set(['published', 'approved', 'archived'])
 
 const fallbackClients = new WeakMap<ApiOptions, GraphComputerClient>()
 
@@ -77,7 +81,7 @@ export async function handleGraphComputerRoutes(ctx: RouteContext): Promise<bool
       workspaceId,
       programs: gc.listPrograms(),
       kernel: getWasmKernelMetadata(),
-      executions: gc.listExecutions(25)
+      executions: gc.listExecutions({ workspaceId, limit: 25 })
     })
     return true
   }
@@ -272,6 +276,28 @@ export async function handleGraphComputerRoutes(ctx: RouteContext): Promise<bool
       projected.kind === 'spark_clip' || projected.kind === 'citation_alert' ? 'note' : 'page'
     const nodeKey = projected.mountPath.replace(/^\/+/, '')
     const existing = await options.store.getByKey(workspaceId, targetType, nodeKey)
+    if (existing) {
+      if (existing.moduleId !== moduleId && (await denied('write', workspaceId, existing.moduleId))) {
+        return true
+      }
+      if (existing.deletedAt) {
+        sendProblem(response, 409, 'node_deleted', 'Target node has been deleted')
+        return true
+      }
+      if (
+        principal.kind !== 'human' &&
+        PROTECTED_KNOWLEDGE_TYPES.has(existing.type) &&
+        PUBLISHED_STATUSES.has(existing.status)
+      ) {
+        sendProblem(
+          response,
+          403,
+          'human_approval_required',
+          'Agents must submit a proposal to modify published pages or decisions'
+        )
+        return true
+      }
+    }
     const nextMeta: Record<string, unknown> = {
       ...projected.metadata,
       mountPath: projected.mountPath,

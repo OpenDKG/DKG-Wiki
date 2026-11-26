@@ -466,15 +466,33 @@ describe('Whiteboard API, Yjs WS sync/awareness, RBAC Smart Cards, Snapshots, an
     expect(restored2.status).toBe(201)
     expect((restored2.json.snapshot as { revision: number }).revision).toBe(4)
 
-    // Viewer (read access) exports SVG, PNG, and PDF
-    const svgExp = await req(ctx, 'POST', `/api/v1/whiteboards/${wb.id}/export`, ctx.tokens.viewer, { format: 'svg' })
+    // Viewer cannot persist an export file node/link/event -> 403
+    const viewerPersistDenied = await req(ctx, 'POST', `/api/v1/whiteboards/${wb.id}/export`, ctx.tokens.viewer, {
+      format: 'svg'
+    })
+    expect(viewerPersistDenied.status).toBe(403)
+
+    // Viewer can render read-only with explicit persist: false without creating DB mutations
+    const viewerRenderOnly = await req(ctx, 'POST', `/api/v1/whiteboards/${wb.id}/export`, ctx.tokens.viewer, {
+      format: 'svg',
+      persist: false
+    })
+    expect(viewerRenderOnly.status).toBe(200)
+    expect(viewerRenderOnly.json.persisted).toBe(false)
+    expect(viewerRenderOnly.json.fileNode).toBeNull()
+    expect(String(viewerRenderOnly.json.contentText)).toContain('<svg')
+    expect((await ctx.store.links(wb.nodeId)).outgoing.filter((l) => l.relation === 'produced')).toHaveLength(0)
+    expect(await ctx.ledger.events({ workspaceId: ctx.ids.workspaceId, type: 'whiteboard.exported' })).toHaveLength(0)
+
+    // Member (write access) persists SVG, PNG, and PDF exports
+    const svgExp = await req(ctx, 'POST', `/api/v1/whiteboards/${wb.id}/export`, ctx.tokens.member, { format: 'svg' })
     expect(svgExp.status).toBe(201)
     expect(svgExp.json.mimeType).toBe('image/svg+xml')
     expect(String(svgExp.json.contentText)).toContain('<svg')
     expect(String(svgExp.json.contentText)).toContain('Milestone 1')
     expect((svgExp.json.link as { relation: string }).relation).toBe('produced')
 
-    const pngExp = await req(ctx, 'POST', `/api/v1/whiteboards/${wb.id}/export`, ctx.tokens.viewer, { format: 'png' })
+    const pngExp = await req(ctx, 'POST', `/api/v1/whiteboards/${wb.id}/export`, ctx.tokens.member, { format: 'png' })
     expect(pngExp.status).toBe(201)
     expect(pngExp.json.mimeType).toBe('image/png')
     const pngBytes = Buffer.from(String(pngExp.json.contentBase64), 'base64')
@@ -482,7 +500,7 @@ describe('Whiteboard API, Yjs WS sync/awareness, RBAC Smart Cards, Snapshots, an
     expect(pngBytes.includes(Buffer.from('IHDR'))).toBe(true)
     expect(pngBytes.includes(Buffer.from('IEND'))).toBe(true)
 
-    const pdfExp = await req(ctx, 'POST', `/api/v1/whiteboards/${wb.id}/export`, ctx.tokens.viewer, { format: 'pdf' })
+    const pdfExp = await req(ctx, 'POST', `/api/v1/whiteboards/${wb.id}/export`, ctx.tokens.member, { format: 'pdf' })
     expect(pdfExp.status).toBe(201)
     expect(pdfExp.json.mimeType).toBe('application/pdf')
     const pdfText = Buffer.from(String(pdfExp.json.contentBase64), 'base64').toString('ascii')

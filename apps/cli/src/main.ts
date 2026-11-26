@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
 import { doctor } from './doctor.js'
 import { init } from './init.js'
 import { migrateMode, MIGRATION_MODES, type MigrationMode } from './migrate-mode.js'

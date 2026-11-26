@@ -1,0 +1,31 @@
+OpenDKG Workspace
+Copyright (C) 2026 The OpenDKG Workspace contributors
+
+This program is free software: you can redistribute it and/or modify
+it under the terms of the GNU General Public License as published by
+the Free Software Foundation, either version 3 of the License, or
+(at your option) any later version.
+
+This program is distributed in the hope that it will be useful,
+but WITHOUT ANY WARRANTY; without even the implied warranty of
+MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
+GNU General Public License for more details.
+
+You should have received a copy of the GNU General Public License
+along with this program.  If not, see <https://www.gnu.org/licenses/>.
+
+Repository: https://github.com/OpenDKG/DKG-Wiki
+
+Third-party components and their licenses are listed in THIRD_PARTY_NOTICES.md.
+Attribution roles are described in AUTHORS.md.
+
+Earlier versions and contributions
+----------------------------------
+Versions of OpenDKG Workspace before this change were released under the Apache License,
+Version 2.0, and remain available under it. Work contributed under that license
+is included here, with its copyright and attribution notices kept. The license
+text those versions shipped with is kept unchanged in LICENSES/Apache-2.0.txt.
+
+Copyright notices carried over:
+
+    Copyright 2026 OpenDKG contributors

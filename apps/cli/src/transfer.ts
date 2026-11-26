@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
 import { readFileSync, writeFileSync } from 'node:fs'
 import { dumpDatabase, migrate, restoreDatabase, type Dump } from '@opendkg/db'
 import { countWorkspaces, openFromUrl } from './init.js'

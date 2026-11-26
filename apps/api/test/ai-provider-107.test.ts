@@ -135,10 +135,22 @@ describe('Pluggable AI Providers & Honest Mode Indicators (#107)', () => {
     expect(() => validateAiBaseUrl('https://10.0.0.5/v1')).toThrow(AiProviderConfigError)
     expect(() => validateAiBaseUrl('https://[fe80::1]/v1')).toThrow(AiProviderConfigError)
     expect(() => validateAiBaseUrl('http://127.0.0.1:8080/v1')).toThrow(AiProviderConfigError)
+    expect(() =>
+      validateAiBaseUrl('https://127.0.0.1:8443/v1', { allowLoopbackHttp: false, allowPrivateUrl: false })
+    ).toThrow(AiProviderConfigError)
+    expect(() =>
+      validateAiBaseUrl('https://localhost:8443/v1', { allowLoopbackHttp: false, allowPrivateUrl: false })
+    ).toThrow(AiProviderConfigError)
+    expect(() =>
+      validateAiBaseUrl('https://[::1]:8443/v1', { allowLoopbackHttp: false, allowPrivateUrl: false })
+    ).toThrow(AiProviderConfigError)
 
     expect(validateAiBaseUrl('https://api.openai.com/v1/').toString()).toBe('https://api.openai.com/v1')
     expect(validateAiBaseUrl('http://127.0.0.1:11434/', { allowLoopbackHttp: true }).origin).toBe(
       'http://127.0.0.1:11434'
+    )
+    expect(validateAiBaseUrl('https://127.0.0.1:8443/v1', { allowLoopbackHttp: true }).toString()).toBe(
+      'https://127.0.0.1:8443/v1'
     )
     expect(validateAiBaseUrl('http://127.0.0.1:4000/v1', { allowPrivateUrl: true }).toString()).toBe(
       'http://127.0.0.1:4000/v1'

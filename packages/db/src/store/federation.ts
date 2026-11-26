@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
 import { uuidv7 } from '@opendkg/core'
 import type { LinkRelation, NodeEnvelope, NodeLink, NodeRevision, NodeType } from '@opendkg/shared'
 import type { DbHandle } from '../client.js'
@@ -9,6 +10,45 @@ export type FederationQueueKind = 'delta_bundle' | 'swm_handoff' | 'archive_resy
 export type FederationQueueState = 'queued' | 'in_flight' | 'acked' | 'failed'
 export type FederationConflictStatus = 'open' | 'resolved'
 export type FederationBundleDirection = 'outbound' | 'inbound'
+
+export type FederationScopeErrorCode =
+  | 'cross_workspace_node_collision'
+  | 'cross_workspace_link_rejected'
+  | 'cross_workspace_manifest_rejected'
+
+export class FederationScopeError extends Error {
+  constructor(
+    readonly code: FederationScopeErrorCode,
+    message: string
+  ) {
+    super(`${code}: ${message}`)
+    this.name = 'FederationScopeError'
+  }
+}
+
+export interface FederationNodeIdentityRow {
+  slot: string
+  nodeId: string
+  ed25519PublicKey: string
+  ed25519PrivateKey: string
+  x25519PublicKey: string
+  x25519PrivateKey: string
+  encrypted: boolean
+  createdAt: string
+  updatedAt: string
+}
+
+export interface SaveFederationNodeIdentityInput {
+  slot?: string
+  nodeId: string
+  ed25519PublicKey: string
+  ed25519PrivateKey: string
+  x25519PublicKey: string
+  x25519PrivateKey: string
+  encrypted: boolean
+  createdAt?: string
+  updatedAt?: string
+}
 
 export interface FederationPeerRow {
   id: string
@@ -204,6 +244,7 @@ export type ReplicateNodeInput =
     }
   | {
       action: 'local_wins_preserve_loser'
+      workspaceId: string
       nodeId: string
       losingRevision: NodeRevision
       winningSnapshot: Record<string, unknown>
@@ -214,6 +255,9 @@ export type ReplicateNodeInput =
     }
 
 export interface FederationStore {
+  getNodeIdentity(slot?: string): Promise<FederationNodeIdentityRow | null>
+  saveNodeIdentity(input: SaveFederationNodeIdentityInput): Promise<FederationNodeIdentityRow>
+
   savePeer(input: SaveFederationPeerInput): Promise<FederationPeerRow>
   getPeer(workspaceId: string, peerId: string): Promise<FederationPeerRow | null>
   listPeers(workspaceId: string, status?: FederationPeerStatus): Promise<FederationPeerRow[]>
@@ -254,13 +298,21 @@ export interface FederationStore {
   maxLamportClock(workspaceId: string): Promise<number>
 
   snapshotWorkspaceData(workspaceId: string, nodeIds?: string[]): Promise<WorkspaceDeltaSnapshot>
+  validateBundleScope(input: {
+    workspaceId: string
+    projects: ReplicatedProject[]
+    modules: ReplicatedModule[]
+    nodes: Array<{ node: NodeEnvelope }>
+    archiveManifests: ReplicatedArchiveManifest[]
+  }): Promise<void>
   ensureDependencies(input: {
+    workspaceId?: string
     principals: ReplicatedPrincipal[]
     projects: ReplicatedProject[]
     modules: ReplicatedModule[]
   }): Promise<void>
   applyReplicatedNode(input: ReplicateNodeInput): Promise<void>
-  applyReplicatedLink(link: NodeLink): Promise<void>
+  applyReplicatedLink(link: NodeLink, expectedWorkspaceId?: string): Promise<void>
   applyArchiveManifest(manifest: ReplicatedArchiveManifest): Promise<void>
 }
 
@@ -270,6 +322,20 @@ function iso(value: Raw): string | null {
   if (value === null || value === undefined) return null
   if (value instanceof Date) return value.toISOString()
   return normalizeTimestamp(String(value))
+}
+
+function mapNodeIdentity(row: Record<string, unknown>): FederationNodeIdentityRow {
+  return {
+    slot: String(row.slot),
+    nodeId: String(row.node_id ?? row.nodeId),
+    ed25519PublicKey: String(row.ed25519_public_key ?? row.ed25519PublicKey),
+    ed25519PrivateKey: String(row.ed25519_private_key ?? row.ed25519PrivateKey),
+    x25519PublicKey: String(row.x25519_public_key ?? row.x25519PublicKey),
+    x25519PrivateKey: String(row.x25519_private_key ?? row.x25519PrivateKey),
+    encrypted: Boolean(row.encrypted),
+    createdAt: iso((row.created_at ?? row.createdAt) as Raw)!,
+    updatedAt: iso((row.updated_at ?? row.updatedAt) as Raw)!
+  }
 }
 
 function mapPeer(row: Record<string, unknown>): FederationPeerRow {
@@ -412,6 +478,53 @@ function createSqliteFederationStore(handle: Extract<DbHandle, { dialect: 'sqlit
   }
 
   return {
+    async getNodeIdentity(slot = 'default') {
+      const row = raw.prepare('SELECT * FROM federation_node_identity WHERE slot = ?').get(slot) as
+        | Record<string, unknown>
+        | undefined
+      return row ? mapNodeIdentity(row) : null
+    },
+
+    async saveNodeIdentity(input) {
+      const slot = input.slot ?? 'default'
+      const now = new Date().toISOString()
+      const existing = raw.prepare('SELECT created_at FROM federation_node_identity WHERE slot = ?').get(slot) as
+        | { created_at: string }
+        | undefined
+      const createdAt = existing?.created_at ?? input.createdAt ?? now
+      const updatedAt = input.updatedAt ?? now
+      raw
+        .prepare(
+          `INSERT INTO federation_node_identity
+             (slot, node_id, ed25519_public_key, ed25519_private_key, x25519_public_key, x25519_private_key, encrypted, created_at, updated_at)
+           VALUES (?,?,?,?,?,?,?,?,?)
+           ON CONFLICT (slot) DO UPDATE SET
+             node_id = excluded.node_id,
+             ed25519_public_key = excluded.ed25519_public_key,
+             ed25519_private_key = excluded.ed25519_private_key,
+             x25519_public_key = excluded.x25519_public_key,
+             x25519_private_key = excluded.x25519_private_key,
+             encrypted = excluded.encrypted,
+             updated_at = excluded.updated_at`
+        )
+        .run(
+          slot,
+          input.nodeId,
+          input.ed25519PublicKey,
+          input.ed25519PrivateKey,
+          input.x25519PublicKey,
+          input.x25519PrivateKey,
+          input.encrypted ? 1 : 0,
+          createdAt,
+          updatedAt
+        )
+      const saved = raw.prepare('SELECT * FROM federation_node_identity WHERE slot = ?').get(slot) as Record<
+        string,
+        unknown
+      >
+      return mapNodeIdentity(saved)
+    },
+
     async savePeer(input) {
       const now = new Date().toISOString()
       const existing = raw
@@ -865,8 +978,181 @@ function createSqliteFederationStore(handle: Extract<DbHandle, { dialect: 'sqlit
       }
     },
 
+    async validateBundleScope(input) {
+      const validProjectIds = new Set<string>()
+      for (const prj of input.projects) {
+        if (prj.workspaceId !== input.workspaceId) {
+          throw new FederationScopeError(
+            'cross_workspace_node_collision',
+            `replicated project ${prj.id} belongs to workspace ${prj.workspaceId}, expected ${input.workspaceId}`
+          )
+        }
+        const existingProj = raw.prepare('SELECT workspace_id FROM projects WHERE id = ?').get(prj.id) as
+          | { workspace_id: string }
+          | undefined
+        if (existingProj && existingProj.workspace_id !== input.workspaceId) {
+          throw new FederationScopeError(
+            'cross_workspace_node_collision',
+            `project ${prj.id} already belongs to another workspace`
+          )
+        }
+        validProjectIds.add(prj.id)
+      }
+
+      const validModuleProjectById = new Map<string, string>()
+      for (const mod of input.modules) {
+        if (!validProjectIds.has(mod.projectId)) {
+          const projRow = raw.prepare('SELECT workspace_id FROM projects WHERE id = ?').get(mod.projectId) as
+            | { workspace_id: string }
+            | undefined
+          if (!projRow || projRow.workspace_id !== input.workspaceId) {
+            throw new FederationScopeError(
+              'cross_workspace_node_collision',
+              `module ${mod.id} references project ${mod.projectId} outside workspace ${input.workspaceId}`
+            )
+          }
+        }
+        const existingMod = raw
+          .prepare('SELECT m.project_id, p.workspace_id FROM modules m JOIN projects p ON p.id = m.project_id WHERE m.id = ?')
+          .get(mod.id) as { project_id: string; workspace_id: string } | undefined
+        if (existingMod && (existingMod.workspace_id !== input.workspaceId || existingMod.project_id !== mod.projectId)) {
+          throw new FederationScopeError(
+            'cross_workspace_node_collision',
+            `module ${mod.id} already belongs to another workspace or project`
+          )
+        }
+        validModuleProjectById.set(mod.id, mod.projectId)
+      }
+
+      for (const item of input.nodes) {
+        const n = item.node
+        if (n.workspaceId !== input.workspaceId) {
+          throw new FederationScopeError(
+            'cross_workspace_node_collision',
+            `node ${n.id} belongs to workspace ${n.workspaceId}, expected ${input.workspaceId}`
+          )
+        }
+        const existingNode = raw.prepare('SELECT workspace_id, project_id FROM nodes WHERE id = ?').get(n.id) as
+          | { workspace_id: string; project_id: string }
+          | undefined
+        if (existingNode && existingNode.workspace_id !== input.workspaceId) {
+          throw new FederationScopeError(
+            'cross_workspace_node_collision',
+            `node ${n.id} already exists in workspace ${existingNode.workspace_id}`
+          )
+        }
+        if (!validProjectIds.has(n.projectId)) {
+          const projRow = raw.prepare('SELECT workspace_id FROM projects WHERE id = ?').get(n.projectId) as
+            | { workspace_id: string }
+            | undefined
+          if (!projRow || projRow.workspace_id !== input.workspaceId) {
+            throw new FederationScopeError(
+              'cross_workspace_node_collision',
+              `node ${n.id} references project ${n.projectId} outside workspace ${input.workspaceId}`
+            )
+          }
+        }
+        if (n.moduleId !== null) {
+          const expectedProjId = existingNode?.project_id ?? n.projectId
+          const modProjInBundle = validModuleProjectById.get(n.moduleId)
+          if (modProjInBundle !== undefined) {
+            if (modProjInBundle !== expectedProjId) {
+              throw new FederationScopeError(
+                'cross_workspace_node_collision',
+                `node ${n.id} references module ${n.moduleId} belonging to another project`
+              )
+            }
+          } else {
+            const modRow = raw
+              .prepare(
+                'SELECT m.project_id, p.workspace_id FROM modules m JOIN projects p ON p.id = m.project_id WHERE m.id = ?'
+              )
+              .get(n.moduleId) as { project_id: string; workspace_id: string } | undefined
+            if (!modRow || modRow.workspace_id !== input.workspaceId || modRow.project_id !== expectedProjId) {
+              throw new FederationScopeError(
+                'cross_workspace_node_collision',
+                `node ${n.id} references module ${n.moduleId} outside workspace ${input.workspaceId}`
+              )
+            }
+          }
+        }
+      }
+
+      for (const manifest of input.archiveManifests) {
+        if (manifest.workspaceId !== input.workspaceId) {
+          throw new FederationScopeError(
+            'cross_workspace_manifest_rejected',
+            `archive manifest ${manifest.revisionId} belongs to workspace ${manifest.workspaceId}`
+          )
+        }
+        const existingManifest = raw
+          .prepare('SELECT workspace_id FROM archive_manifests WHERE revision_id = ?')
+          .get(manifest.revisionId) as { workspace_id: string } | undefined
+        if (existingManifest && existingManifest.workspace_id !== input.workspaceId) {
+          throw new FederationScopeError(
+            'cross_workspace_manifest_rejected',
+            `archive manifest ${manifest.revisionId} belongs to workspace ${existingManifest.workspace_id}`
+          )
+        }
+        const targetNode = raw.prepare('SELECT workspace_id FROM nodes WHERE id = ?').get(manifest.nodeId) as
+          | { workspace_id: string }
+          | undefined
+        if (targetNode && targetNode.workspace_id !== input.workspaceId) {
+          throw new FederationScopeError(
+            'cross_workspace_manifest_rejected',
+            `archive manifest node ${manifest.nodeId} belongs to workspace ${targetNode.workspace_id}`
+          )
+        }
+      }
+    },
+
     async ensureDependencies(input) {
       raw.transaction(() => {
+        if (input.workspaceId) {
+          const validProjectIds = new Set<string>()
+          for (const prj of input.projects) {
+            if (prj.workspaceId !== input.workspaceId) {
+              throw new FederationScopeError(
+                'cross_workspace_node_collision',
+                `replicated project ${prj.id} belongs to workspace ${prj.workspaceId}, expected ${input.workspaceId}`
+              )
+            }
+            const existingProj = raw.prepare('SELECT workspace_id FROM projects WHERE id = ?').get(prj.id) as
+              | { workspace_id: string }
+              | undefined
+            if (existingProj && existingProj.workspace_id !== input.workspaceId) {
+              throw new FederationScopeError(
+                'cross_workspace_node_collision',
+                `project ${prj.id} already belongs to another workspace`
+              )
+            }
+            validProjectIds.add(prj.id)
+          }
+          for (const mod of input.modules) {
+            if (!validProjectIds.has(mod.projectId)) {
+              const projRow = raw.prepare('SELECT workspace_id FROM projects WHERE id = ?').get(mod.projectId) as
+                | { workspace_id: string }
+                | undefined
+              if (!projRow || projRow.workspace_id !== input.workspaceId) {
+                throw new FederationScopeError(
+                  'cross_workspace_node_collision',
+                  `module ${mod.id} references project ${mod.projectId} outside workspace ${input.workspaceId}`
+                )
+              }
+            }
+            const existingMod = raw
+              .prepare(
+                `SELECT p.workspace_id FROM modules m JOIN projects p ON p.id = m.project_id WHERE m.id = ?`
+              )
+              .get(mod.id) as { workspace_id: string } | undefined
+            if (existingMod && existingMod.workspace_id !== input.workspaceId) {
+              throw new FederationScopeError(
+                'cross_workspace_node_collision',
+                `module ${mod.id} already belongs to another workspace`
+              )
+            }
+          }
+        }
         for (const p of input.principals) {
           raw
             .prepare(
@@ -895,9 +1181,49 @@ function createSqliteFederationStore(handle: Extract<DbHandle, { dialect: 'sqlit
     },
 
     async applyReplicatedNode(input) {
+      const assertProjectAndModuleScope = (
+        workspaceId: string,
+        projectId: string,
+        moduleId: string | null,
+        nodeId: string
+      ) => {
+        const projRow = raw.prepare('SELECT workspace_id FROM projects WHERE id = ?').get(projectId) as
+          | { workspace_id: string }
+          | undefined
+        if (!projRow || projRow.workspace_id !== workspaceId) {
+          throw new FederationScopeError(
+            'cross_workspace_node_collision',
+            `node ${nodeId} references project ${projectId} outside workspace ${workspaceId}`
+          )
+        }
+        if (moduleId !== null) {
+          const modRow = raw
+            .prepare(
+              'SELECT m.project_id, p.workspace_id FROM modules m JOIN projects p ON p.id = m.project_id WHERE m.id = ?'
+            )
+            .get(moduleId) as { project_id: string; workspace_id: string } | undefined
+          if (!modRow || modRow.workspace_id !== workspaceId || modRow.project_id !== projectId) {
+            throw new FederationScopeError(
+              'cross_workspace_node_collision',
+              `node ${nodeId} references module ${moduleId} outside workspace ${workspaceId}`
+            )
+          }
+        }
+      }
+
       raw.transaction(() => {
         if (input.action === 'insert_new') {
           const n = input.node
+          const existingNode = raw.prepare('SELECT workspace_id FROM nodes WHERE id = ?').get(n.id) as
+            | { workspace_id: string }
+            | undefined
+          if (existingNode && existingNode.workspace_id !== n.workspaceId) {
+            throw new FederationScopeError(
+              'cross_workspace_node_collision',
+              `node ${n.id} already exists in workspace ${existingNode.workspace_id}`
+            )
+          }
+          assertProjectAndModuleScope(n.workspaceId, n.projectId, n.moduleId, n.id)
           raw
             .prepare(
               `INSERT INTO nodes
@@ -951,12 +1277,28 @@ function createSqliteFederationStore(handle: Extract<DbHandle, { dialect: 'sqlit
 
         if (input.action === 'remote_wins') {
           const n = input.node
+          const existingNode = raw.prepare('SELECT workspace_id, project_id FROM nodes WHERE id = ?').get(n.id) as
+            | { workspace_id: string; project_id: string }
+            | undefined
+          if (!existingNode || existingNode.workspace_id !== n.workspaceId) {
+            throw new FederationScopeError(
+              'cross_workspace_node_collision',
+              `node ${n.id} belongs to another workspace or does not exist in ${n.workspaceId}`
+            )
+          }
+          assertProjectAndModuleScope(n.workspaceId, n.projectId, n.moduleId, n.id)
+          if (existingNode.project_id !== n.projectId) {
+            throw new FederationScopeError(
+              'cross_workspace_node_collision',
+              `node ${n.id} cannot change project from ${existingNode.project_id} to ${n.projectId}`
+            )
+          }
           raw
             .prepare(
               `UPDATE nodes
                   SET key = ?, title = ?, body = ?, status = ?, module_id = ?, version = ?,
                       updated_by = ?, updated_at = ?, deleted_at = ?, dkg_ref = ?, meta_json = ?
-                WHERE id = ?`
+                WHERE id = ? AND workspace_id = ?`
             )
             .run(
               n.key,
@@ -970,7 +1312,8 @@ function createSqliteFederationStore(handle: Extract<DbHandle, { dialect: 'sqlit
               n.deletedAt,
               n.dkgRef,
               JSON.stringify(input.updatedMeta),
-              n.id
+              n.id,
+              n.workspaceId
             )
           const existingRev = raw.prepare('SELECT 1 FROM node_revisions WHERE id = ?').get(input.winningRevision.id)
           const revId = existingRev ? uuidv7() : input.winningRevision.id
@@ -995,6 +1338,15 @@ function createSqliteFederationStore(handle: Extract<DbHandle, { dialect: 'sqlit
         }
 
         // local_wins_preserve_loser
+        const existingNode = raw.prepare('SELECT workspace_id FROM nodes WHERE id = ?').get(input.nodeId) as
+          | { workspace_id: string }
+          | undefined
+        if (!existingNode || existingNode.workspace_id !== input.workspaceId) {
+          throw new FederationScopeError(
+            'cross_workspace_node_collision',
+            `node ${input.nodeId} belongs to another workspace or does not exist in ${input.workspaceId}`
+          )
+        }
         const existingRev = raw.prepare('SELECT 1 FROM node_revisions WHERE id = ?').get(input.losingRevision.id)
         const loserRevId = existingRev ? uuidv7() : input.losingRevision.id
         raw
@@ -1030,12 +1382,29 @@ function createSqliteFederationStore(handle: Extract<DbHandle, { dialect: 'sqlit
             new Date().toISOString()
           )
         raw
-          .prepare(`UPDATE nodes SET version = ?, meta_json = ? WHERE id = ?`)
-          .run(input.winningVersion, JSON.stringify(input.updatedMeta), input.nodeId)
+          .prepare(`UPDATE nodes SET version = ?, meta_json = ? WHERE id = ? AND workspace_id = ?`)
+          .run(input.winningVersion, JSON.stringify(input.updatedMeta), input.nodeId, input.workspaceId)
       })()
     },
 
-    async applyReplicatedLink(link) {
+    async applyReplicatedLink(link, expectedWorkspaceId) {
+      const fromRow = raw.prepare('SELECT workspace_id FROM nodes WHERE id = ?').get(link.fromNodeId) as
+        | { workspace_id: string }
+        | undefined
+      const toRow = raw.prepare('SELECT workspace_id FROM nodes WHERE id = ?').get(link.toNodeId) as
+        | { workspace_id: string }
+        | undefined
+      if (
+        !fromRow ||
+        !toRow ||
+        fromRow.workspace_id !== toRow.workspace_id ||
+        (expectedWorkspaceId !== undefined && fromRow.workspace_id !== expectedWorkspaceId)
+      ) {
+        throw new FederationScopeError(
+          'cross_workspace_link_rejected',
+          `link endpoints ${link.fromNodeId} -> ${link.toNodeId} are missing or span multiple workspaces`
+        )
+      }
       raw
         .prepare(
           `INSERT INTO node_links (id, from_node_id, to_node_id, relation, created_by, created_at, meta_json)
@@ -1053,6 +1422,24 @@ function createSqliteFederationStore(handle: Extract<DbHandle, { dialect: 'sqlit
     },
 
     async applyArchiveManifest(manifest) {
+      const existingManifest = raw
+        .prepare('SELECT workspace_id FROM archive_manifests WHERE revision_id = ?')
+        .get(manifest.revisionId) as { workspace_id: string } | undefined
+      if (existingManifest && existingManifest.workspace_id !== manifest.workspaceId) {
+        throw new FederationScopeError(
+          'cross_workspace_manifest_rejected',
+          `archive manifest ${manifest.revisionId} belongs to workspace ${existingManifest.workspace_id}`
+        )
+      }
+      const targetNode = raw.prepare('SELECT workspace_id FROM nodes WHERE id = ?').get(manifest.nodeId) as
+        | { workspace_id: string }
+        | undefined
+      if (targetNode && targetNode.workspace_id !== manifest.workspaceId) {
+        throw new FederationScopeError(
+          'cross_workspace_manifest_rejected',
+          `archive manifest node ${manifest.nodeId} belongs to workspace ${targetNode.workspace_id}`
+        )
+      }
       raw
         .prepare(
           `INSERT INTO archive_manifests
@@ -1061,7 +1448,8 @@ function createSqliteFederationStore(handle: Extract<DbHandle, { dialect: 'sqlit
            ON CONFLICT (revision_id) DO UPDATE SET
              state = excluded.state,
              dkg_ref = COALESCE(excluded.dkg_ref, archive_manifests.dkg_ref),
-             confirmed_at = COALESCE(excluded.confirmed_at, archive_manifests.confirmed_at)`
+             confirmed_at = COALESCE(excluded.confirmed_at, archive_manifests.confirmed_at)
+           WHERE archive_manifests.workspace_id = excluded.workspace_id`
         )
         .run(
           manifest.revisionId,
@@ -1081,6 +1469,46 @@ function createPgFederationStore(handle: Extract<DbHandle, { dialect: 'postgres'
   const { pool } = handle
 
   return {
+    async getNodeIdentity(slot = 'default') {
+      const { rows } = await pool.query('SELECT * FROM federation_node_identity WHERE slot = $1', [slot])
+      return rows[0] ? mapNodeIdentity(rows[0] as Record<string, unknown>) : null
+    },
+
+    async saveNodeIdentity(input) {
+      const slot = input.slot ?? 'default'
+      const now = new Date().toISOString()
+      const existingRes = await pool.query('SELECT created_at FROM federation_node_identity WHERE slot = $1', [slot])
+      const existing = existingRes.rows[0] as { created_at: Raw } | undefined
+      const createdAt = existing ? iso(existing.created_at) : (input.createdAt ?? now)
+      const updatedAt = input.updatedAt ?? now
+      await pool.query(
+        `INSERT INTO federation_node_identity
+           (slot, node_id, ed25519_public_key, ed25519_private_key, x25519_public_key, x25519_private_key, encrypted, created_at, updated_at)
+         VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9)
+         ON CONFLICT (slot) DO UPDATE SET
+           node_id = EXCLUDED.node_id,
+           ed25519_public_key = EXCLUDED.ed25519_public_key,
+           ed25519_private_key = EXCLUDED.ed25519_private_key,
+           x25519_public_key = EXCLUDED.x25519_public_key,
+           x25519_private_key = EXCLUDED.x25519_private_key,
+           encrypted = EXCLUDED.encrypted,
+           updated_at = EXCLUDED.updated_at`,
+        [
+          slot,
+          input.nodeId,
+          input.ed25519PublicKey,
+          input.ed25519PrivateKey,
+          input.x25519PublicKey,
+          input.x25519PrivateKey,
+          Boolean(input.encrypted),
+          createdAt,
+          updatedAt
+        ]
+      )
+      const { rows } = await pool.query('SELECT * FROM federation_node_identity WHERE slot = $1', [slot])
+      return mapNodeIdentity(rows[0] as Record<string, unknown>)
+    },
+
     async savePeer(input) {
       const now = new Date().toISOString()
       const existingRes = await pool.query('SELECT * FROM federation_peers WHERE workspace_id = $1 AND peer_id = $2', [
@@ -1530,10 +1958,179 @@ function createPgFederationStore(handle: Extract<DbHandle, { dialect: 'postgres'
       }
     },
 
+    async validateBundleScope(input) {
+      const validProjectIds = new Set<string>()
+      for (const prj of input.projects) {
+        if (prj.workspaceId !== input.workspaceId) {
+          throw new FederationScopeError(
+            'cross_workspace_node_collision',
+            `replicated project ${prj.id} belongs to workspace ${prj.workspaceId}, expected ${input.workspaceId}`
+          )
+        }
+        const existingProj = await pool.query('SELECT workspace_id FROM projects WHERE id = $1', [prj.id])
+        if (existingProj.rows[0] && String(existingProj.rows[0].workspace_id) !== input.workspaceId) {
+          throw new FederationScopeError(
+            'cross_workspace_node_collision',
+            `project ${prj.id} already belongs to another workspace`
+          )
+        }
+        validProjectIds.add(prj.id)
+      }
+
+      const validModuleProjectById = new Map<string, string>()
+      for (const mod of input.modules) {
+        if (!validProjectIds.has(mod.projectId)) {
+          const projRes = await pool.query('SELECT workspace_id FROM projects WHERE id = $1', [mod.projectId])
+          if (!projRes.rows[0] || String(projRes.rows[0].workspace_id) !== input.workspaceId) {
+            throw new FederationScopeError(
+              'cross_workspace_node_collision',
+              `module ${mod.id} references project ${mod.projectId} outside workspace ${input.workspaceId}`
+            )
+          }
+        }
+        const existingMod = await pool.query(
+          'SELECT m.project_id, p.workspace_id FROM modules m JOIN projects p ON p.id = m.project_id WHERE m.id = $1',
+          [mod.id]
+        )
+        if (
+          existingMod.rows[0] &&
+          (String(existingMod.rows[0].workspace_id) !== input.workspaceId ||
+            String(existingMod.rows[0].project_id) !== mod.projectId)
+        ) {
+          throw new FederationScopeError(
+            'cross_workspace_node_collision',
+            `module ${mod.id} already belongs to another workspace or project`
+          )
+        }
+        validModuleProjectById.set(mod.id, mod.projectId)
+      }
+
+      for (const item of input.nodes) {
+        const n = item.node
+        if (n.workspaceId !== input.workspaceId) {
+          throw new FederationScopeError(
+            'cross_workspace_node_collision',
+            `node ${n.id} belongs to workspace ${n.workspaceId}, expected ${input.workspaceId}`
+          )
+        }
+        const existingNode = await pool.query('SELECT workspace_id, project_id FROM nodes WHERE id = $1', [n.id])
+        if (existingNode.rows[0] && String(existingNode.rows[0].workspace_id) !== input.workspaceId) {
+          throw new FederationScopeError(
+            'cross_workspace_node_collision',
+            `node ${n.id} already exists in workspace ${String(existingNode.rows[0].workspace_id)}`
+          )
+        }
+        if (!validProjectIds.has(n.projectId)) {
+          const projRes = await pool.query('SELECT workspace_id FROM projects WHERE id = $1', [n.projectId])
+          if (!projRes.rows[0] || String(projRes.rows[0].workspace_id) !== input.workspaceId) {
+            throw new FederationScopeError(
+              'cross_workspace_node_collision',
+              `node ${n.id} references project ${n.projectId} outside workspace ${input.workspaceId}`
+            )
+          }
+        }
+        if (n.moduleId !== null) {
+          const expectedProjId = existingNode.rows[0] ? String(existingNode.rows[0].project_id) : n.projectId
+          const modProjInBundle = validModuleProjectById.get(n.moduleId)
+          if (modProjInBundle !== undefined) {
+            if (modProjInBundle !== expectedProjId) {
+              throw new FederationScopeError(
+                'cross_workspace_node_collision',
+                `node ${n.id} references module ${n.moduleId} belonging to another project`
+              )
+            }
+          } else {
+            const modRes = await pool.query(
+              'SELECT m.project_id, p.workspace_id FROM modules m JOIN projects p ON p.id = m.project_id WHERE m.id = $1',
+              [n.moduleId]
+            )
+            if (
+              !modRes.rows[0] ||
+              String(modRes.rows[0].workspace_id) !== input.workspaceId ||
+              String(modRes.rows[0].project_id) !== expectedProjId
+            ) {
+              throw new FederationScopeError(
+                'cross_workspace_node_collision',
+                `node ${n.id} references module ${n.moduleId} outside workspace ${input.workspaceId}`
+              )
+            }
+          }
+        }
+      }
+
+      for (const manifest of input.archiveManifests) {
+        if (manifest.workspaceId !== input.workspaceId) {
+          throw new FederationScopeError(
+            'cross_workspace_manifest_rejected',
+            `archive manifest ${manifest.revisionId} belongs to workspace ${manifest.workspaceId}`
+          )
+        }
+        const existingManifest = await pool.query('SELECT workspace_id FROM archive_manifests WHERE revision_id = $1', [
+          manifest.revisionId
+        ])
+        if (
+          existingManifest.rows[0] &&
+          String(existingManifest.rows[0].workspace_id) !== input.workspaceId
+        ) {
+          throw new FederationScopeError(
+            'cross_workspace_manifest_rejected',
+            `archive manifest ${manifest.revisionId} belongs to workspace ${String(existingManifest.rows[0].workspace_id)}`
+          )
+        }
+        const targetNode = await pool.query('SELECT workspace_id FROM nodes WHERE id = $1', [manifest.nodeId])
+        if (targetNode.rows[0] && String(targetNode.rows[0].workspace_id) !== input.workspaceId) {
+          throw new FederationScopeError(
+            'cross_workspace_manifest_rejected',
+            `archive manifest node ${manifest.nodeId} belongs to workspace ${String(targetNode.rows[0].workspace_id)}`
+          )
+        }
+      }
+    },
+
     async ensureDependencies(input) {
       const client = await pool.connect()
       try {
         await client.query('BEGIN')
+        if (input.workspaceId) {
+          const validProjectIds = new Set<string>()
+          for (const prj of input.projects) {
+            if (prj.workspaceId !== input.workspaceId) {
+              throw new FederationScopeError(
+                'cross_workspace_node_collision',
+                `replicated project ${prj.id} belongs to workspace ${prj.workspaceId}, expected ${input.workspaceId}`
+              )
+            }
+            const existingProj = await client.query('SELECT workspace_id FROM projects WHERE id = $1', [prj.id])
+            if (existingProj.rows[0] && String(existingProj.rows[0].workspace_id) !== input.workspaceId) {
+              throw new FederationScopeError(
+                'cross_workspace_node_collision',
+                `project ${prj.id} already belongs to another workspace`
+              )
+            }
+            validProjectIds.add(prj.id)
+          }
+          for (const mod of input.modules) {
+            if (!validProjectIds.has(mod.projectId)) {
+              const projRes = await client.query('SELECT workspace_id FROM projects WHERE id = $1', [mod.projectId])
+              if (!projRes.rows[0] || String(projRes.rows[0].workspace_id) !== input.workspaceId) {
+                throw new FederationScopeError(
+                  'cross_workspace_node_collision',
+                  `module ${mod.id} references project ${mod.projectId} outside workspace ${input.workspaceId}`
+                )
+              }
+            }
+            const existingMod = await client.query(
+              `SELECT p.workspace_id FROM modules m JOIN projects p ON p.id = m.project_id WHERE m.id = $1`,
+              [mod.id]
+            )
+            if (existingMod.rows[0] && String(existingMod.rows[0].workspace_id) !== input.workspaceId) {
+              throw new FederationScopeError(
+                'cross_workspace_node_collision',
+                `module ${mod.id} already belongs to another workspace`
+              )
+            }
+          }
+        }
         for (const p of input.principals) {
           await client.query(
             `INSERT INTO principals (id, kind, display_name, owner_principal_id, capabilities_json, status, created_at)
@@ -1566,10 +2163,49 @@ function createPgFederationStore(handle: Extract<DbHandle, { dialect: 'postgres'
 
     async applyReplicatedNode(input) {
       const client = await pool.connect()
+      const assertProjectAndModuleScopePg = async (
+        workspaceId: string,
+        projectId: string,
+        moduleId: string | null,
+        nodeId: string
+      ) => {
+        const projRes = await client.query('SELECT workspace_id FROM projects WHERE id = $1', [projectId])
+        if (!projRes.rows[0] || String(projRes.rows[0].workspace_id) !== workspaceId) {
+          throw new FederationScopeError(
+            'cross_workspace_node_collision',
+            `node ${nodeId} references project ${projectId} outside workspace ${workspaceId}`
+          )
+        }
+        if (moduleId !== null) {
+          const modRes = await client.query(
+            'SELECT m.project_id, p.workspace_id FROM modules m JOIN projects p ON p.id = m.project_id WHERE m.id = $1',
+            [moduleId]
+          )
+          if (
+            !modRes.rows[0] ||
+            String(modRes.rows[0].workspace_id) !== workspaceId ||
+            String(modRes.rows[0].project_id) !== projectId
+          ) {
+            throw new FederationScopeError(
+              'cross_workspace_node_collision',
+              `node ${nodeId} references module ${moduleId} outside workspace ${workspaceId}`
+            )
+          }
+        }
+      }
+
       try {
         await client.query('BEGIN')
         if (input.action === 'insert_new') {
           const n = input.node
+          const existingNode = await client.query('SELECT workspace_id FROM nodes WHERE id = $1', [n.id])
+          if (existingNode.rows[0] && String(existingNode.rows[0].workspace_id) !== n.workspaceId) {
+            throw new FederationScopeError(
+              'cross_workspace_node_collision',
+              `node ${n.id} already exists in workspace ${String(existingNode.rows[0].workspace_id)}`
+            )
+          }
+          await assertProjectAndModuleScopePg(n.workspaceId, n.projectId, n.moduleId, n.id)
           await client.query(
             `INSERT INTO nodes
                (id, type, workspace_id, project_id, module_id, key, title, body, status, version,
@@ -1632,11 +2268,25 @@ function createPgFederationStore(handle: Extract<DbHandle, { dialect: 'postgres'
 
         if (input.action === 'remote_wins') {
           const n = input.node
+          const existingNode = await client.query('SELECT workspace_id, project_id FROM nodes WHERE id = $1', [n.id])
+          if (!existingNode.rows[0] || String(existingNode.rows[0].workspace_id) !== n.workspaceId) {
+            throw new FederationScopeError(
+              'cross_workspace_node_collision',
+              `node ${n.id} belongs to another workspace or does not exist in ${n.workspaceId}`
+            )
+          }
+          await assertProjectAndModuleScopePg(n.workspaceId, n.projectId, n.moduleId, n.id)
+          if (String(existingNode.rows[0].project_id) !== n.projectId) {
+            throw new FederationScopeError(
+              'cross_workspace_node_collision',
+              `node ${n.id} cannot change project from ${String(existingNode.rows[0].project_id)} to ${n.projectId}`
+            )
+          }
           await client.query(
             `UPDATE nodes
                 SET key = $1, title = $2, body = $3, status = $4, module_id = $5, version = $6,
                     updated_by = $7, updated_at = $8, deleted_at = $9, dkg_ref = $10, meta_json = $11::jsonb
-              WHERE id = $12`,
+              WHERE id = $12 AND workspace_id = $13`,
             [
               n.key,
               n.title,
@@ -1649,7 +2299,8 @@ function createPgFederationStore(handle: Extract<DbHandle, { dialect: 'postgres'
               n.deletedAt,
               n.dkgRef,
               JSON.stringify(input.updatedMeta),
-              n.id
+              n.id,
+              n.workspaceId
             ]
           )
           const existingRev = await client.query('SELECT 1 FROM node_revisions WHERE id = $1', [input.winningRevision.id])
@@ -1685,6 +2336,13 @@ function createPgFederationStore(handle: Extract<DbHandle, { dialect: 'postgres'
         }
 
         // local_wins_preserve_loser
+        const existingNode = await client.query('SELECT workspace_id FROM nodes WHERE id = $1', [input.nodeId])
+        if (!existingNode.rows[0] || String(existingNode.rows[0].workspace_id) !== input.workspaceId) {
+          throw new FederationScopeError(
+            'cross_workspace_node_collision',
+            `node ${input.nodeId} belongs to another workspace or does not exist in ${input.workspaceId}`
+          )
+        }
         const existingRev = await client.query('SELECT 1 FROM node_revisions WHERE id = $1', [input.losingRevision.id])
         const loserRevId = existingRev.rows.length > 0 ? uuidv7() : input.losingRevision.id
         await client.query(
@@ -1717,10 +2375,11 @@ function createPgFederationStore(handle: Extract<DbHandle, { dialect: 'postgres'
             new Date().toISOString()
           ]
         )
-        await client.query(`UPDATE nodes SET version = $1, meta_json = $2::jsonb WHERE id = $3`, [
+        await client.query(`UPDATE nodes SET version = $1, meta_json = $2::jsonb WHERE id = $3 AND workspace_id = $4`, [
           input.winningVersion,
           JSON.stringify(input.updatedMeta),
-          input.nodeId
+          input.nodeId,
+          input.workspaceId
         ])
         await client.query('COMMIT')
       } catch (error) {
@@ -1731,7 +2390,17 @@ function createPgFederationStore(handle: Extract<DbHandle, { dialect: 'postgres'
       }
     },
 
-    async applyReplicatedLink(link) {
+    async applyReplicatedLink(link, expectedWorkspaceId) {
+      const fromRes = await pool.query('SELECT workspace_id FROM nodes WHERE id = $1', [link.fromNodeId])
+      const toRes = await pool.query('SELECT workspace_id FROM nodes WHERE id = $1', [link.toNodeId])
+      const fromWs = fromRes.rows[0]?.workspace_id as string | undefined
+      const toWs = toRes.rows[0]?.workspace_id as string | undefined
+      if (!fromWs || !toWs || fromWs !== toWs || (expectedWorkspaceId !== undefined && fromWs !== expectedWorkspaceId)) {
+        throw new FederationScopeError(
+          'cross_workspace_link_rejected',
+          `link endpoints ${link.fromNodeId} -> ${link.toNodeId} are missing or span multiple workspaces`
+        )
+      }
       await pool.query(
         `INSERT INTO node_links (id, from_node_id, to_node_id, relation, created_by, created_at, meta_json)
          VALUES ($1,$2,$3,$4,$5,$6,$7::jsonb) ON CONFLICT (from_node_id, to_node_id, relation) DO NOTHING`,
@@ -1748,6 +2417,25 @@ function createPgFederationStore(handle: Extract<DbHandle, { dialect: 'postgres'
     },
 
     async applyArchiveManifest(manifest) {
+      const existingManifest = await pool.query('SELECT workspace_id FROM archive_manifests WHERE revision_id = $1', [
+        manifest.revisionId
+      ])
+      if (
+        existingManifest.rows[0] &&
+        String(existingManifest.rows[0].workspace_id) !== manifest.workspaceId
+      ) {
+        throw new FederationScopeError(
+          'cross_workspace_manifest_rejected',
+          `archive manifest ${manifest.revisionId} belongs to workspace ${String(existingManifest.rows[0].workspace_id)}`
+        )
+      }
+      const targetNode = await pool.query('SELECT workspace_id FROM nodes WHERE id = $1', [manifest.nodeId])
+      if (targetNode.rows[0] && String(targetNode.rows[0].workspace_id) !== manifest.workspaceId) {
+        throw new FederationScopeError(
+          'cross_workspace_manifest_rejected',
+          `archive manifest node ${manifest.nodeId} belongs to workspace ${String(targetNode.rows[0].workspace_id)}`
+        )
+      }
       await pool.query(
         `INSERT INTO archive_manifests
            (revision_id, node_id, workspace_id, content_hash, state, dkg_ref, created_at, confirmed_at)
@@ -1755,7 +2443,8 @@ function createPgFederationStore(handle: Extract<DbHandle, { dialect: 'postgres'
          ON CONFLICT (revision_id) DO UPDATE SET
            state = EXCLUDED.state,
            dkg_ref = COALESCE(EXCLUDED.dkg_ref, archive_manifests.dkg_ref),
-           confirmed_at = COALESCE(EXCLUDED.confirmed_at, archive_manifests.confirmed_at)`,
+           confirmed_at = COALESCE(EXCLUDED.confirmed_at, archive_manifests.confirmed_at)
+         WHERE archive_manifests.workspace_id = EXCLUDED.workspace_id`,
         [
           manifest.revisionId,
           manifest.nodeId,

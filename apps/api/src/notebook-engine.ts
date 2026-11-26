@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
 import { chunkMarkdown, DKG_RDF_LITERAL_SAFE_MUTF8_BYTES, sha256Hex } from '@opendkg/core'
 import type {
   ChunkInsertInput,

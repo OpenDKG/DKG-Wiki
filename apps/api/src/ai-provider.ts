@@ -312,16 +312,14 @@ export function validateAiBaseUrl(
   }
 
   const allowPrivate = options.allowPrivateUrl === true
-  const allowLoopbackHttp = options.allowLoopbackHttp === true || allowPrivate
+  const allowLoopback = options.allowLoopbackHttp === true || allowPrivate
 
-  if (parsed.protocol === 'http:') {
-    if (hostClass.isLoopback) {
-      if (!allowLoopbackHttp) {
-        throw new AiProviderConfigError('Loopback HTTP AI URL requires local provider or private URL opt-in')
-      }
-    } else if (!allowPrivate) {
-      throw new AiProviderConfigError('Remote AI provider base URL must use HTTPS')
-    }
+  if (hostClass.isLoopback && !allowLoopback) {
+    throw new AiProviderConfigError('Loopback AI URL requires local provider or private URL opt-in')
+  }
+
+  if (parsed.protocol === 'http:' && !hostClass.isLoopback && !allowPrivate) {
+    throw new AiProviderConfigError('Remote AI provider base URL must use HTTPS')
   }
 
   if (!hostClass.isLoopback && hostClass.isPrivateOrReserved && !allowPrivate) {

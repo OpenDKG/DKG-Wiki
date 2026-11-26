@@ -41,3 +41,9 @@ jobs:
       - run: pnpm build
       - run: pnpm test
       - run: pnpm drill:restore
+      - name: PostgreSQL restore drill
+        env:
+          TEST_POSTGRES_URL: postgres://postgres:postgres@localhost:5432/opendkg_drill
+        run: |
+          pnpm --filter @opendkg/db exec node -e "import('pg').then(async (m) => { const Client = m.Client ?? m.default.Client; const c = new Client({ connectionString: 'postgres://postgres:postgres@localhost:5432/postgres' }); await c.connect(); await c.query('DROP DATABASE IF EXISTS opendkg_drill'); await c.query('CREATE DATABASE opendkg_drill'); await c.end(); })"
+          pnpm drill:restore -- --postgres

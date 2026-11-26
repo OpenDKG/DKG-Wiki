@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
 import { randomUUID } from 'node:crypto'
 import { guardTransition, validateHandoff, type TaskStatus } from '@opendkg/agents'
 import type { PrincipalRow } from '@opendkg/db'

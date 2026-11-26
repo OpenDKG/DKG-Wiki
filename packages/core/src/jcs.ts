@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
 /**
  * RFC 8785 JSON Canonicalization Scheme.
  *

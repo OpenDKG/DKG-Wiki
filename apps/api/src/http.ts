@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
 import type { IncomingMessage, ServerResponse } from 'node:http'
 import type {
   AiSettingsStore,
@@ -58,6 +59,12 @@ export interface ApiOptions {
   readonly memoryStore?: MemoryStore
   readonly federation?: FederationStore
   readonly federationEngine?: FederationSyncEngine
+  /** Dedicated node-to-node bearer token accepted by `/relay` and forwarded only to explicitly allowlisted relay hosts (or loopback in dev). */
+  readonly federationRelayToken?: string
+  /** Hostnames/hosts/origins allowed to receive outbound `FEDERATION_RELAY_TOKEN` headers. */
+  readonly federationRelayAllowedHosts?: string[]
+  /** Opt-in dev flag allowing plain HTTP/loopback federation relay URLs and explicit admin `allowUnverified` pushes. */
+  readonly allowInsecureFederationDev?: boolean
   readonly notebooks?: NotebookStore
   readonly whiteboards?: WhiteboardStore
   readonly whiteboardHub?: WhiteboardHub
@@ -78,8 +85,15 @@ export interface ApiOptions {
   readonly githubSecret?: string
   readonly corsOrigin?: string
   readonly isReady?: () => boolean | Promise<boolean>
-  readonly bus?: { publish(event: unknown): void }
+  readonly bus?: {
+    publish(event: unknown): void
+    publishTelemetry?(telemetry: unknown): void
+  }
 }
+
+export type ReadableScopeResult =
+  | { ok: true; moduleId?: string; allowedModuleIds?: string[] }
+  | { ok: false }
 
 export interface RouteContext {
   readonly request: IncomingMessage
@@ -90,6 +104,10 @@ export interface RouteContext {
   readonly options: ApiOptions
   readonly presence: PresenceTracker
   readonly denied: (action: Action, workspaceId: string, moduleId?: string | null) => Promise<boolean>
+  readonly resolveReadableScope?: (
+    workspaceId: string,
+    requestedModuleId?: string | null
+  ) => Promise<ReadableScopeResult>
   readonly publishLatest: (workspaceId: string) => Promise<void>
   readonly getGithubReconciler?: () => GithubReconciler
   readonly getGraphComputer?: () => GraphComputerClient
