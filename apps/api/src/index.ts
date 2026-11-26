@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 export { createMemoryOutboxHandlers } from './routes/memory.js'
+export { findMonorepoRoot, resolveDatabaseUrl, resolveRuntimeBaseDir, resolveStoragePath } from './paths.js'
 export { buildTree, createApiServer, type ApiOptions } from './server.js'
 export {
   createObjectStorageFromEnv,

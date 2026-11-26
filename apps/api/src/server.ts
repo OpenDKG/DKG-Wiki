@@ -34,7 +34,7 @@ import {
   type ApiOptions,
   type RouteContext
 } from './http.js'
-import { reconcileMentions } from './mentions.js'
+import { reconcileMentions, rewriteReferencesOnKeyRename } from './mentions.js'
 import { PresenceTracker } from './presence.js'
 import { ExtractionSecurityError } from './extractors.js'
 import { FileTooLargeError, StorageBackendError, StoragePathError } from './storage.js'
@@ -857,6 +857,15 @@ export function createApiServer(options: ApiOptions): Server {
             enrichment?.enqueue(updated.id)
           }
           await reconcileMentions({ store, identity, principalId: principal!.id, node: updated })
+          if (updated.key !== node.key) {
+            await rewriteReferencesOnKeyRename({
+              store,
+              identity,
+              principal: principal!,
+              oldKey: node.key,
+              newNode: updated
+            })
+          }
           await publishLatest(options.bus, store, updated.workspaceId)
           sendJson(response, 200, updated, { etag: `"${updated.version}"` })
           return
@@ -922,6 +931,7 @@ export function createApiServer(options: ApiOptions): Server {
             acks: prov.acks,
             latestRevision: latest
               ? {
+                  id: latest.id,
                   version: latest.version,
                   authorPrincipalId: latest.authorPrincipalId,
                   createdAt: latest.createdAt,

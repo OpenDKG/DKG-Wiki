@@ -62,6 +62,7 @@ function TreeBranch({
 export function WikiPageView(props: WikiPageViewProps) {
   const [tree, setTree] = useState<TreeNode[]>([])
   const [treeQuery, setTreeQuery] = useState('')
+  const [pageKey, setPageKey] = useState('')
   const [title, setTitle] = useState('')
   const [body, setBody] = useState('')
   const [proposals, setProposals] = useState<ProposalRow[]>([])
@@ -116,6 +117,7 @@ export function WikiPageView(props: WikiPageViewProps) {
 
   useEffect(() => {
     if (!currentPage) return
+    setPageKey(currentPage.key)
     setTitle(currentPage.title)
     setBody(currentPage.body)
     setProposalDraft(currentPage.body)
@@ -155,17 +157,33 @@ export function WikiPageView(props: WikiPageViewProps) {
 
   const savePage = async (status?: string) => {
     if (!currentPage) return
+    const trimmedKey = pageKey.trim()
+    if (!trimmedKey) {
+      setError('Page key cannot be empty.')
+      return
+    }
+    const keyChanged = trimmedKey !== currentPage.key
     setBusy(true)
     setError(null)
     setNotice(null)
     try {
-      await props.api.updateNode(currentPage.id, currentPage.version, {
+      const updated = await props.api.updateNode(currentPage.id, currentPage.version, {
+        ...(keyChanged ? { key: trimmedKey } : {}),
         title,
         body,
         ...(status ? { status } : {})
       })
+      if (updated.key !== currentPage.key) {
+        props.onSelectNodeKey(updated.key)
+      }
       await props.onNodeChanged()
-      setNotice(status === 'published' ? 'Published revision saved.' : 'Draft saved.')
+      setNotice(
+        status === 'published'
+          ? 'Published revision saved.'
+          : keyChanged
+            ? 'Page moved and saved.'
+            : 'Draft saved.'
+      )
     } catch (err) {
       setError(formatErrorSentence(err))
     } finally {
@@ -384,7 +402,24 @@ export function WikiPageView(props: WikiPageViewProps) {
           {/* Toolbar */}
           <div className="flex flex-wrap items-center justify-between gap-2 pb-3 border-b" style={{ borderColor: 'var(--border)' }}>
             <div className="flex items-center gap-2 text-xs" style={{ color: 'var(--text-secondary)' }}>
-              <span className="font-mono">{currentPage.key}</span>
+              <input
+                type="text"
+                value={pageKey}
+                onChange={(e) => setPageKey(e.target.value)}
+                aria-label="Page key"
+                disabled={
+                  proposeMode ||
+                  busy ||
+                  (props.principalKind !== 'human' &&
+                    ['published', 'approved', 'archived'].includes(currentPage.status))
+                }
+                className="font-mono rounded-[6px] border px-2 py-0.5 text-xs min-w-[160px]"
+                style={{
+                  backgroundColor: 'var(--surface-2)',
+                  borderColor: 'var(--border)',
+                  color: 'var(--text-primary)'
+                }}
+              />
               <span className="px-2 py-0.5 rounded border" style={{ borderColor: 'var(--border)' }}>
                 {currentPage.status} · v{currentPage.version}
               </span>
