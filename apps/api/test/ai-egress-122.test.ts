@@ -429,7 +429,7 @@ describe('encrypted BYOK isolation (#122)', () => {
     headers: Record<string, string>
   }
 
-  function bootByok(outbound: Outbound[], options: { vault?: boolean } = {}) {
+  function bootByok(outbound: Outbound[], options: { vault?: boolean; env?: NodeJS.ProcessEnv } = {}) {
     const fetchImpl = (async (url: string, init: RequestInit) => {
       outbound.push({ url: String(url), headers: { ...(init.headers as Record<string, string>) } })
       if (String(url).includes('anthropic.com')) {
@@ -449,7 +449,7 @@ describe('encrypted BYOK isolation (#122)', () => {
           settings,
           vault: options.vault === false ? null : createByokVault(MASTER),
           fetchImpl,
-          env: {}
+          env: options.env ?? {}
         })
     })
   }
@@ -616,6 +616,54 @@ describe('encrypted BYOK isolation (#122)', () => {
     expect(res.status).toBe(503)
     expect(res.json.code).toBe('byok_unavailable')
     expect((await w.call('GET', `/api/v1/ai/settings?workspaceId=${w.A.ws}`, 'alice')).json.byok.enabled).toBe(false)
+  })
+
+  it('rejects loopback and private baseUrls for user-scoped BYOK even when OPENDKG_LLM_ALLOW_PRIVATE_URL=true', async () => {
+    const outbound: Outbound[] = []
+    const w = await bootByok(outbound, { env: { OPENDKG_LLM_ALLOW_PRIVATE_URL: 'true' } })
+
+    for (const badUrl of [
+      'http://127.0.0.1:11434/v1',
+      'https://127.0.0.1:8443/v1',
+      'https://localhost:8443/v1',
+      'https://[::1]:8443/v1',
+      'http://10.0.0.5:8080/v1',
+      'https://192.168.1.20/v1'
+    ]) {
+      const res = await w.call('PUT', '/api/v1/ai/byok', 'bob', {
+        workspaceId: w.A.ws,
+        scope: 'user',
+        provider: 'openai',
+        apiKey: KEY_BOB,
+        baseUrl: badUrl
+      })
+      expect(res.status).toBe(400)
+      expect(res.json.code).toBe('invalid_credential')
+    }
+
+    // Sanctioned external HTTPS baseUrl is still accepted for user-scoped BYOK, and respects local_only policy.
+    const validUser = await w.call('PUT', '/api/v1/ai/byok', 'bob', {
+      workspaceId: w.A.ws,
+      scope: 'user',
+      provider: 'openai',
+      apiKey: KEY_BOB,
+      baseUrl: 'https://api.openai.com/v1'
+    })
+    expect(validUser.status).toBe(200)
+    const nb = await w.notebookIn(w.A, 'alice')
+    const blockedChat = await w.chat(nb, 'bob')
+    expect(blockedChat.json).toMatchObject({ mode: 'extractive_fallback', blockedReason: 'policy_local_only' })
+    expect(outbound).toHaveLength(0)
+
+    // Workspace admins can still configure private LAN endpoints when deployment allows private URLs.
+    const adminPrivate = await w.call('PUT', '/api/v1/ai/byok', 'alice', {
+      workspaceId: w.A.ws,
+      scope: 'workspace',
+      provider: 'openai',
+      apiKey: KEY_A,
+      baseUrl: 'http://10.0.0.5:8080/v1'
+    })
+    expect(adminPrivate.status).toBe(200)
   })
 })
 

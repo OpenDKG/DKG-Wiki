@@ -11,6 +11,7 @@ import {
   AiProviderConfigError,
   assertApiKeyShape,
   assertSanctionedEndpoint,
+  classifyEndpoint,
   createAiProvidersFromConfig,
   readAiEnvFlags,
   redactSecrets,
@@ -174,12 +175,14 @@ export function createAiRuntime(options: AiRuntimeOptions = {}): AiRuntime {
     if (!vault) return { candidate: null, error: 'BYOK key is stored but OPENDKG_MASTER_SECRET is not configured' }
     try {
       const apiKey = vault.open({ workspaceId, ownerPrincipalId: owner, provider: row.provider }, row.ciphertext)
+      const flags = readAiEnvFlags(env)
       const providers = createAiProvidersFromConfig({
         provider: row.provider,
         model: row.model ?? undefined,
         apiKey,
         baseUrl: row.baseUrl ?? undefined,
-        ...readAiEnvFlags(env),
+        ...flags,
+        ...(source === 'user_byok' ? { allowPrivateUrl: false } : {}),
         ...(options.fetchImpl ? { fetchImpl: options.fetchImpl } : {}),
         ...(options.sleepImpl ? { sleepImpl: options.sleepImpl } : {})
       })
@@ -293,7 +296,15 @@ export function createAiRuntime(options: AiRuntimeOptions = {}): AiRuntime {
         assertApiKeyShape(apiKey, 'API key')
         if (baseUrl) {
           const flags = readAiEnvFlags(env)
-          assertSanctionedEndpoint(validateAiBaseUrl(baseUrl, { allowPrivateUrl: flags.allowPrivateUrl }), flags)
+          const isUserScope = input.scope === 'user'
+          const validated = validateAiBaseUrl(baseUrl, {
+            allowLoopbackHttp: false,
+            allowPrivateUrl: isUserScope ? false : flags.allowPrivateUrl
+          })
+          if (isUserScope && classifyEndpoint(validated) !== 'external_byok') {
+            throw new AiProviderConfigError('User-scoped BYOK baseUrl must target an external HTTPS provider endpoint')
+          }
+          assertSanctionedEndpoint(validated, flags)
         }
       } catch (error) {
         if (error instanceof AiProviderConfigError) throw new AiRuntimeError('invalid_credential', 400, error.message)
