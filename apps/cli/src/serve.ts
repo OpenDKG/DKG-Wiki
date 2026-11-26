@@ -13,6 +13,7 @@ import {
   startOutboxWorker
 } from '@opendkg/api'
 import {
+  createAiSettingsStore,
   createDocumentStore,
   createFederationStore,
   createGithubStore,
@@ -169,6 +170,7 @@ export async function serve(options: ServeOptions = {}): Promise<ServeHandle> {
   const notebooks = createNotebookStore(handle)
   const whiteboards = createWhiteboardStore(handle)
   const documents = createDocumentStore(handle)
+  const aiSettings = createAiSettingsStore(handle)
   const storage = createObjectStorageFromEnv()
   const dkgUrl = options.dkgUrl ?? process.env.DKG_URL
   const adapter =
@@ -226,6 +228,7 @@ export async function serve(options: ServeOptions = {}): Promise<ServeHandle> {
     notebooks,
     whiteboards,
     documents,
+    aiSettings,
     storage,
     graphComputer,
     githubSecret: options.githubSecret ?? process.env.GITHUB_WEBHOOK_SECRET,

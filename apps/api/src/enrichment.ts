@@ -1,7 +1,16 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 import { extractSemanticVector, type NodeStore, type NoteStore, type StructuredNoteMeta } from '@opendkg/db'
 import type { NodeEnvelope } from '@opendkg/shared'
-import { validateAiBaseUrl, type EmbeddingProvider, type LlmProvider } from './ai-provider.js'
+import {
+  assertApiKeyShape,
+  assertSanctionedEndpoint,
+  readAiEnvFlags,
+  validateAiBaseUrl,
+  type EmbeddingProvider,
+  type EndpointClass,
+  type LlmProvider
+} from './ai-provider.js'
+import { createAiRuntime, recordAiEvent, type AiRuntime, type AiScope, type ResolvedAi } from './ai-runtime.js'
 import { cosineSimilarity } from './notebook-engine.js'
 
 export type NoteEnricher = (
@@ -149,24 +158,32 @@ export interface NoteEnrichmentWorker {
   flush(): Promise<void>
 }
 
+/**
+ * Optional enrichment webhook. The endpoint must pass the same sanctioned-endpoint and credential checks as
+ * the LLM providers, and the workspace/module egress policy must allow its endpoint class.
+ */
 async function fetchExternalEnrichment(
   note: Pick<NodeEnvelope, 'id' | 'title' | 'body' | 'meta'>,
-  peers: Pick<NodeEnvelope, 'id' | 'title' | 'body' | 'meta'>[]
+  peers: Pick<NodeEnvelope, 'id' | 'title' | 'body' | 'meta'>[],
+  isAllowed: (endpointClass: EndpointClass) => Promise<boolean>
 ): Promise<Partial<StructuredNoteMeta> | null> {
   const endpointRaw = process.env.OPENDKG_ENRICH_URL?.trim()
   if (!endpointRaw) return null
 
-  const allowPrivateRaw = (process.env.OPENDKG_LLM_ALLOW_PRIVATE_URL ?? '').trim().toLowerCase()
-  const allowPrivateUrl = allowPrivateRaw === '1' || allowPrivateRaw === 'true'
+  const flags = readAiEnvFlags()
+  const apiKey = process.env.OPENDKG_ENRICH_API_KEY?.trim()
   let safeUrl: URL
+  let endpointClass: EndpointClass
   try {
-    safeUrl = validateAiBaseUrl(endpointRaw, { allowPrivateUrl })
+    safeUrl = validateAiBaseUrl(endpointRaw, { allowPrivateUrl: flags.allowPrivateUrl })
+    endpointClass = assertSanctionedEndpoint(safeUrl, flags)
+    assertApiKeyShape(apiKey || undefined, 'OPENDKG_ENRICH_API_KEY')
   } catch {
     return null
   }
+  if (!(await isAllowed(endpointClass))) return null
 
   const headers: Record<string, string> = { 'content-type': 'application/json', accept: 'application/json' }
-  const apiKey = process.env.OPENDKG_ENRICH_API_KEY?.trim()
   if (apiKey) headers.authorization = `Bearer ${apiKey}`
 
   try {
@@ -250,7 +267,7 @@ async function enrichNoteWithLlm(
   llmProvider: LlmProvider,
   note: Pick<NodeEnvelope, 'id' | 'title' | 'body' | 'meta'>,
   peers: Pick<NodeEnvelope, 'id' | 'title' | 'body' | 'meta'>[]
-): Promise<Partial<StructuredNoteMeta> | null> {
+): Promise<{ meta: Partial<StructuredNoteMeta> | null; usage?: { inputTokens?: number; outputTokens?: number } }> {
   const candidates = peers.filter((p) => p.id !== note.id).slice(0, 20)
   const peerList = candidates
     .map((p) => `- id="${p.id}" title="${p.title.slice(0, 120)}" snippet="${p.body.slice(0, 180).replace(/\s+/g, ' ')}"`)
@@ -271,7 +288,10 @@ async function enrichNoteWithLlm(
   })
 
   const parsed = JSON.parse(stripJsonFence(res.text)) as unknown
-  return sanitizeLlmStructuredMeta(parsed, note.id, new Set(candidates.map((p) => p.id)))
+  return {
+    meta: sanitizeLlmStructuredMeta(parsed, note.id, new Set(candidates.map((p) => p.id))),
+    ...(res.usage ? { usage: res.usage } : {})
+  }
 }
 
 async function rankRelatedPeersWithEmbeddings(
@@ -303,10 +323,15 @@ export function createNoteEnrichmentWorker(input: {
   store: NodeStore
   notes: NoteStore
   enricher?: NoteEnricher
+  /** Egress-policy-aware provider resolution (preferred). */
+  aiRuntime?: AiRuntime
+  /** Static providers; wrapped in a default-policy runtime when `aiRuntime` is not supplied. */
   llmProvider?: LlmProvider | null
   embeddingProvider?: EmbeddingProvider | null
 }): NoteEnrichmentWorker {
   const pending = new Set<Promise<void>>()
+  const aiRuntime =
+    input.aiRuntime ?? createAiRuntime({ llm: input.llmProvider, embedding: input.embeddingProvider })
 
   const enrichNow = async (nodeId: string): Promise<StructuredNoteMeta | null> => {
     const note = await input.store.get(nodeId)
@@ -324,6 +349,12 @@ export function createNoteEnrichmentWorker(input: {
     let mode: 'llm_synthesized' | 'extractive_fallback' = 'extractive_fallback'
     let provider: string | null = null
     let model: string | null = null
+    let usage: { inputTokens?: number; outputTokens?: number } | undefined
+
+    // Background job: no principal, so only the workspace-shared BYOK key or deployment providers apply.
+    const scope: AiScope = { workspaceId: note.workspaceId, moduleId: note.moduleId, principal: null }
+    const ai: ResolvedAi = await aiRuntime.resolve(scope)
+    let audited: { provider: string; model: string | null } | null = null
 
     try {
       if (input.enricher) {
@@ -332,18 +363,26 @@ export function createNoteEnrichmentWorker(input: {
           mode = 'llm_synthesized'
           provider = 'custom'
         }
-      } else if (input.llmProvider) {
-        override = await enrichNoteWithLlm(input.llmProvider, note, peers)
+      } else if (ai.llm) {
+        audited = { provider: ai.llm.kind, model: ai.llm.model }
+        const result = await enrichNoteWithLlm(ai.llm, note, peers)
+        override = result?.meta ?? null
+        usage = result?.usage
         if (override) {
           mode = 'llm_synthesized'
-          provider = input.llmProvider.kind
-          model = input.llmProvider.model
+          provider = ai.llm.kind
+          model = ai.llm.model
         }
       } else if (process.env.OPENDKG_ENRICH_URL) {
-        override = await fetchExternalEnrichment(note, peers)
+        override = await fetchExternalEnrichment(
+          note,
+          peers,
+          async (cls) => (await aiRuntime.gateEndpoint(scope, cls)).allowed
+        )
         if (override) {
           mode = 'llm_synthesized'
           provider = 'webhook'
+          audited = { provider: 'webhook', model: null }
         }
       }
     } catch {
@@ -351,8 +390,22 @@ export function createNoteEnrichmentWorker(input: {
     }
 
     let relatedByEmbedding: string[] | null = null
-    if (input.embeddingProvider && (!override?.related_note_ids || override.related_note_ids.length === 0)) {
-      relatedByEmbedding = await rankRelatedPeersWithEmbeddings(input.embeddingProvider, note, peers)
+    if (ai.embedding && (!override?.related_note_ids || override.related_note_ids.length === 0)) {
+      relatedByEmbedding = await rankRelatedPeersWithEmbeddings(ai.embedding, note, peers)
+    }
+
+    if (audited) {
+      await recordAiEvent(input.store, {
+        workspaceId: note.workspaceId,
+        principalId: note.updatedBy,
+        moduleId: note.moduleId,
+        operation: 'note_enrichment',
+        disclosure: ai.disclosure,
+        mode,
+        provider: audited.provider,
+        model: audited.model,
+        usage
+      })
     }
 
     const structuredMeta: StructuredNoteMeta = {

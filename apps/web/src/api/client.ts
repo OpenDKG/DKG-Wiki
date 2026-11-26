@@ -62,6 +62,9 @@ import type {
   StructuredNoteMeta,
   StudioArtifactKind,
   SynthesisMode,
+  AiEndpointClass,
+  AiSettingsResponse,
+  LlmEgressPolicy,
   TreeNode,
   VerificationStatus,
   WasmKernelMetadata,
@@ -846,11 +849,29 @@ export class ApiClient {
     mode?: SynthesisMode
     provider?: string | null
     model?: string | null
+    egressPolicy?: LlmEgressPolicy
+    endpointClass?: AiEndpointClass
   }> {
     return this.request(`/api/v1/notebooks/${encodeURIComponent(notebookId)}/chat`, {
       method: 'POST',
       body: JSON.stringify({ question })
     })
+  }
+
+  getAiSettings(workspaceId: string, moduleId?: string | null): Promise<AiSettingsResponse> {
+    const params = new URLSearchParams({ workspaceId })
+    if (moduleId) params.set('moduleId', moduleId)
+    return this.request(`/api/v1/ai/settings?${params.toString()}`)
+  }
+
+  /** Workspace-level when `moduleId` is absent; a module override can only narrow the workspace policy. */
+  setAiEgressPolicy(input: {
+    workspaceId: string
+    moduleId?: string | null
+    llmEgressPolicy: LlmEgressPolicy | null
+    consent?: boolean
+  }): Promise<AiSettingsResponse> {
+    return this.request('/api/v1/ai/settings', { method: 'PUT', body: JSON.stringify(input) })
   }
 
   pinNotebookNote(
@@ -874,6 +895,8 @@ export class ApiClient {
     mode?: SynthesisMode
     provider?: string | null
     model?: string | null
+    egressPolicy?: LlmEgressPolicy
+    endpointClass?: AiEndpointClass
     notebookNote?: NotebookNoteRow
     node?: NodeEnvelope
   }> {

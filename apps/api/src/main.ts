@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 import {
+  createAiSettingsStore,
   createDocumentStore,
   createFederationStore,
   createGithubStore,
@@ -55,6 +56,7 @@ const federation = createFederationStore(handle)
 const notebooks = createNotebookStore(handle)
 const whiteboards = createWhiteboardStore(handle)
 const documents = createDocumentStore(handle)
+const aiSettings = createAiSettingsStore(handle)
 const storage = createObjectStorageFromEnv()
 
 const adapter = process.env.DKG_URL
@@ -106,6 +108,7 @@ const server = createApiServer({
   notebooks,
   whiteboards,
   documents,
+  aiSettings,
   storage,
   graphComputer,
   githubSecret: process.env.GITHUB_WEBHOOK_SECRET,

@@ -25,6 +25,9 @@ export interface Fixture {
 }
 
 const TABLES = [
+  'ai_byok_keys',
+  'module_ai_settings',
+  'workspace_ai_settings',
   'federation_node_identity',
   'document_extractions',
   'document_chunks',

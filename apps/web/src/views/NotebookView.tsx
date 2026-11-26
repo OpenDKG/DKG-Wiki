@@ -1,7 +1,10 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 import { useCallback, useEffect, useMemo, useRef, useState, type FormEvent } from 'react'
 import { formatErrorSentence, type ApiClient } from '../api/client'
+import { AiEgressBanner } from '../components/AiEgressBanner'
 import type {
+  AiEndpointClass,
+  LlmEgressPolicy,
   NodeEnvelope,
   NotebookAiStatus,
   NotebookChunkRow,
@@ -43,6 +46,8 @@ interface ModeBadgeInfo {
   mode: SynthesisMode
   provider?: string | null
   model?: string | null
+  endpointClass?: AiEndpointClass
+  egressPolicy?: LlmEgressPolicy
 }
 
 function SynthesisModeBadge({ info }: { info: ModeBadgeInfo }) {
@@ -55,6 +60,8 @@ function SynthesisModeBadge({ info }: { info: ModeBadgeInfo }) {
   return (
     <span
       data-synthesis-mode={info.mode}
+      data-endpoint-class={info.endpointClass}
+      data-egress-policy={info.egressPolicy}
       title={detail}
       className="inline-flex items-center px-1.5 py-0.5 rounded border text-[10px] font-mono"
       style={{
@@ -256,6 +263,24 @@ export function NotebookView(props: NotebookViewProps) {
     }
   }
 
+  const changeEgressPolicy = async (policy: LlmEgressPolicy, consent: boolean) => {
+    if (!activeNotebook) return
+    setBusy(true)
+    setError(null)
+    try {
+      await props.api.setAiEgressPolicy({
+        workspaceId: props.workspaceId,
+        llmEgressPolicy: policy,
+        consent
+      })
+      await hydrateNotebook(activeNotebook.id)
+    } catch (err) {
+      setError(formatErrorSentence(err))
+    } finally {
+      setBusy(false)
+    }
+  }
+
   const askGrounded = async (event: FormEvent) => {
     event.preventDefault()
     if (!prompt.trim() || !activeNotebook) return
@@ -271,7 +296,9 @@ export function NotebookView(props: NotebookViewProps) {
         [res.assistantMessage.id]: {
           mode: resolvedMode,
           provider: res.provider ?? (resolvedMode === 'llm_synthesized' ? aiStatus?.provider ?? null : null),
-          model: res.model ?? (resolvedMode === 'llm_synthesized' ? aiStatus?.model ?? null : null)
+          model: res.model ?? (resolvedMode === 'llm_synthesized' ? aiStatus?.model ?? null : null),
+          endpointClass: res.endpointClass ?? aiStatus?.endpointClass,
+          egressPolicy: res.egressPolicy ?? aiStatus?.egressPolicy
         }
       }))
       setMessages((prev) => [...prev, res.userMessage, res.assistantMessage])
@@ -343,7 +370,9 @@ export function NotebookView(props: NotebookViewProps) {
           [noteId]: {
             mode: resolvedMode,
             provider: res.provider ?? (resolvedMode === 'llm_synthesized' ? aiStatus?.provider ?? null : null),
-            model: res.model ?? (resolvedMode === 'llm_synthesized' ? aiStatus?.model ?? null : null)
+            model: res.model ?? (resolvedMode === 'llm_synthesized' ? aiStatus?.model ?? null : null),
+            endpointClass: res.endpointClass ?? aiStatus?.endpointClass,
+            egressPolicy: res.egressPolicy ?? aiStatus?.egressPolicy
           }
         }))
         setNotebookNotes((prev) => [res.notebookNote!, ...prev])
@@ -573,6 +602,7 @@ export function NotebookView(props: NotebookViewProps) {
             </button>
           </div>
         </div>
+        <AiEgressBanner status={aiStatus} busy={busy} onChangePolicy={changeEgressPolicy} />
 
         {centerTab === 'chat' ? (
           <div className="flex-1 flex flex-col justify-between p-4 gap-3 overflow-y-auto">
@@ -590,7 +620,13 @@ export function NotebookView(props: NotebookViewProps) {
                         (entry.mode
                           ? { mode: entry.mode, provider: entry.provider, model: entry.model }
                           : aiStatus
-                            ? { mode: aiStatus.mode, provider: aiStatus.provider, model: aiStatus.model }
+                            ? {
+                                mode: aiStatus.mode,
+                                provider: aiStatus.provider,
+                                model: aiStatus.model,
+                                endpointClass: aiStatus.endpointClass,
+                                egressPolicy: aiStatus.egressPolicy
+                              }
                             : null)
                   return (
                   <div

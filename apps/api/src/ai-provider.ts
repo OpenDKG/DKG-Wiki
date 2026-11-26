@@ -1,8 +1,29 @@
 import { isIP } from 'node:net'
+import {
+  DEFAULT_RETRY_POLICY,
+  defaultSleep,
+  parseRetryAfter,
+  describeInvalidApiKey,
+  isConsumerBackendPath,
+  isConsumerWebHost,
+  isSanctionedProviderHost,
+  redactSecrets,
+  withRateLimitRetry
+} from './ai-guardrails.js'
 
-export type AiProviderKind = 'openai' | 'anthropic' | 'ollama' | 'none'
+export {
+  CONSUMER_WEB_DOMAINS,
+  SANCTIONED_PROVIDER_HOSTS,
+  describeInvalidApiKey,
+  redactHeaders,
+  redactSecrets
+} from './ai-guardrails.js'
+
+export type AiProviderKind = 'openai' | 'anthropic' | 'gemini' | 'ollama' | 'none'
 export type ActiveAiProviderKind = Exclude<AiProviderKind, 'none'>
 export type SynthesisMode = 'llm_synthesized' | 'extractive_fallback'
+/** `local` = loopback / explicitly approved private-LAN runtime; `external_byok` = sanctioned remote developer API. */
+export type EndpointClass = 'local' | 'external_byok'
 
 export interface LlmMessage {
   role: 'system' | 'user' | 'assistant'
@@ -30,12 +51,15 @@ export interface LlmCompleteResult {
 export interface LlmProvider {
   readonly kind: ActiveAiProviderKind
   readonly model: string
+  /** Absent on hand-written mocks: treated as `local` for `ollama`, otherwise `external_byok` (fail-closed). */
+  readonly endpointClass?: EndpointClass
   complete(input: LlmCompleteInput): Promise<LlmCompleteResult>
 }
 
 export interface EmbeddingProvider {
   readonly kind: ActiveAiProviderKind
   readonly model: string
+  readonly endpointClass?: EndpointClass
   embed(texts: string[]): Promise<number[][]>
 }
 
@@ -50,6 +74,13 @@ export interface AiProviderConfig {
   embedBaseUrl?: string
   timeoutMs?: number
   allowPrivateUrl?: boolean
+  /** Enterprise opt-in: permit a public HTTPS gateway host that is not on the sanctioned allowlist. */
+  allowCustomGateway?: boolean
+  /** Retries on HTTP 429/503 (0-5, default 2). */
+  maxRetries?: number
+  /** Upper bound for one backoff / `Retry-After` wait (default 10s). Longer hints are surfaced, not waited out. */
+  maxRetryDelayMs?: number
+  sleepImpl?: (ms: number, signal?: AbortSignal) => Promise<void>
   fetchImpl?: typeof fetch
 }
 
@@ -61,12 +92,15 @@ export interface AiProviders {
     llmModel: string | null
     embedModel: string | null
     configured: boolean
+    endpointClass?: EndpointClass
+    /** Redacted reason a configured provider was refused (never contains the credential). */
+    configError?: string
   }
 }
 
 export class AiProviderConfigError extends Error {
   constructor(message: string) {
-    super(message)
+    super(redactSecrets(message))
     this.name = 'AiProviderConfigError'
   }
 }
@@ -75,11 +109,14 @@ export class AiProviderRequestError extends Error {
   readonly code: string
   readonly status?: number
 
-  constructor(code: string, message: string, status?: number) {
-    super(message)
+  readonly retryAfterMs?: number
+
+  constructor(code: string, message: string, status?: number, retryAfterMs?: number) {
+    super(redactSecrets(message))
     this.name = 'AiProviderRequestError'
     this.code = code
     this.status = status
+    if (retryAfterMs !== undefined) this.retryAfterMs = retryAfterMs
   }
 }
 
@@ -90,17 +127,20 @@ const MAX_TIMEOUT_MS = 120_000
 const DEFAULT_URLS: Record<ActiveAiProviderKind, string> = {
   openai: 'https://api.openai.com/v1',
   anthropic: 'https://api.anthropic.com',
+  gemini: 'https://generativelanguage.googleapis.com',
   ollama: 'http://127.0.0.1:11434'
 }
 
 const DEFAULT_LLM_MODELS: Record<ActiveAiProviderKind, string> = {
   openai: 'gpt-4o-mini',
   anthropic: 'claude-3-5-haiku-latest',
+  gemini: 'gemini-2.0-flash',
   ollama: 'llama3.2'
 }
 
 const DEFAULT_EMBED_MODELS: Partial<Record<ActiveAiProviderKind, string>> = {
   openai: 'text-embedding-3-small',
+  gemini: 'text-embedding-004',
   ollama: 'nomic-embed-text'
 }
 
@@ -260,6 +300,12 @@ export function validateAiBaseUrl(
     throw new AiProviderConfigError('AI provider base URL must not contain query or hash fragments')
   }
 
+  if (isConsumerWebHost(parsed.hostname) || isConsumerBackendPath(parsed.pathname)) {
+    throw new AiProviderConfigError(
+      'AI provider base URL targets a consumer web product; use an official developer API or a local runtime'
+    )
+  }
+
   const hostClass = classifyHost(parsed.hostname)
   if (hostClass.isMetadata) {
     throw new AiProviderConfigError('AI provider base URL cannot target metadata services')
@@ -282,6 +328,39 @@ export function validateAiBaseUrl(
 
   parsed.pathname = parsed.pathname.replace(/\/+$/, '') || '/'
   return parsed
+}
+
+/** Classify an already-validated base URL: loopback / private-LAN literals are `local`, everything else is remote. */
+export function classifyEndpoint(url: URL): EndpointClass {
+  const host = classifyHost(url.hostname)
+  return host.isLoopback || host.isPrivateOrReserved ? 'local' : 'external_byok'
+}
+
+/**
+ * Enforce the sanctioned-endpoint allowlist on top of `validateAiBaseUrl`. Local runtimes need no allowlist;
+ * a remote host must be an official provider/enterprise gateway host unless `allowCustomGateway` is set.
+ * Returns the endpoint class used by the egress policy.
+ */
+export function assertSanctionedEndpoint(
+  url: URL,
+  options: { allowCustomGateway?: boolean } = {}
+): EndpointClass {
+  const cls = classifyEndpoint(url)
+  if (cls === 'local') return cls
+  if (url.protocol !== 'https:') {
+    throw new AiProviderConfigError('Remote AI provider base URL must use HTTPS')
+  }
+  if (isSanctionedProviderHost(url.hostname) || options.allowCustomGateway === true) return cls
+  throw new AiProviderConfigError(
+    `AI provider host "${url.hostname}" is not a sanctioned provider endpoint; set OPENDKG_LLM_ALLOW_CUSTOM_GATEWAY=true to use an enterprise gateway`
+  )
+}
+
+/** Validate API key shape for a keyed provider; throws a typed `AiProviderConfigError` before any HTTP call. */
+export function assertApiKeyShape(key: string | undefined, label: string): void {
+  if (key === undefined) return
+  const reason = describeInvalidApiKey(key)
+  if (reason) throw new AiProviderConfigError(`${label}: ${reason}`)
 }
 
 function resolveJoinUrl(base: URL, suffix: string): string {
@@ -342,10 +421,12 @@ async function postJson(input: {
   }
 
   if (!response.ok) {
+    const hinted = parseRetryAfter(response.headers.get('retry-after'))
     throw new AiProviderRequestError(
       `http_${response.status}`,
       `${input.providerName} returned HTTP ${response.status}`,
-      response.status
+      response.status,
+      hinted ?? undefined
     )
   }
 
@@ -376,6 +457,7 @@ function createOpenAiLlm(opts: {
   apiKey?: string
   timeoutMs: number
   fetchImpl: typeof fetch
+  endpointClass: EndpointClass
 }): LlmProvider {
   const endpoint = resolveJoinUrl(opts.baseUrl, '/chat/completions')
   const headers: Record<string, string> = {
@@ -387,6 +469,7 @@ function createOpenAiLlm(opts: {
   return {
     kind: 'openai',
     model: opts.model,
+    endpointClass: opts.endpointClass,
     async complete(input) {
       const payload = {
         model: opts.model,
@@ -436,6 +519,7 @@ function createOpenAiEmbedding(opts: {
   apiKey?: string
   timeoutMs: number
   fetchImpl: typeof fetch
+  endpointClass: EndpointClass
 }): EmbeddingProvider {
   const endpoint = resolveJoinUrl(opts.baseUrl, '/embeddings')
   const headers: Record<string, string> = {
@@ -447,6 +531,7 @@ function createOpenAiEmbedding(opts: {
   return {
     kind: 'openai',
     model: opts.model,
+    endpointClass: opts.endpointClass,
     async embed(texts) {
       if (texts.length === 0) return []
       const res = await postJson({
@@ -473,6 +558,7 @@ function createAnthropicLlm(opts: {
   apiKey: string
   timeoutMs: number
   fetchImpl: typeof fetch
+  endpointClass: EndpointClass
 }): LlmProvider {
   const pathSuffix = opts.baseUrl.pathname.endsWith('/v1') ? '/messages' : '/v1/messages'
   const endpoint = resolveJoinUrl(opts.baseUrl, pathSuffix)
@@ -486,6 +572,7 @@ function createAnthropicLlm(opts: {
   return {
     kind: 'anthropic',
     model: opts.model,
+    endpointClass: opts.endpointClass,
     async complete(input) {
       const systemMessages = input.messages
         .filter((m) => m.role === 'system')
@@ -548,6 +635,7 @@ function createOllamaLlm(opts: {
   model: string
   timeoutMs: number
   fetchImpl: typeof fetch
+  endpointClass: EndpointClass
 }): LlmProvider {
   const endpoint = resolveJoinUrl(opts.baseUrl, '/api/chat')
   const headers: Record<string, string> = {
@@ -558,6 +646,7 @@ function createOllamaLlm(opts: {
   return {
     kind: 'ollama',
     model: opts.model,
+    endpointClass: opts.endpointClass,
     async complete(input) {
       const payload = {
         model: opts.model,
@@ -603,6 +692,7 @@ function createOllamaEmbedding(opts: {
   model: string
   timeoutMs: number
   fetchImpl: typeof fetch
+  endpointClass: EndpointClass
 }): EmbeddingProvider {
   const batchEndpoint = resolveJoinUrl(opts.baseUrl, '/api/embed')
   const legacyEndpoint = resolveJoinUrl(opts.baseUrl, '/api/embeddings')
@@ -614,6 +704,7 @@ function createOllamaEmbedding(opts: {
   return {
     kind: 'ollama',
     model: opts.model,
+    endpointClass: opts.endpointClass,
     async embed(texts) {
       if (texts.length === 0) return []
       try {
@@ -652,114 +743,290 @@ function createOllamaEmbedding(opts: {
   }
 }
 
+
+function geminiModelUrl(base: URL, model: string, method: string): string {
+  const versioned = /\/v1(beta)?$/.test(base.pathname)
+  return resolveJoinUrl(base, `${versioned ? '' : '/v1beta'}/models/${encodeURIComponent(model)}:${method}`)
+}
+
+function createGeminiLlm(opts: {
+  baseUrl: URL
+  model: string
+  apiKey: string
+  timeoutMs: number
+  fetchImpl: typeof fetch
+  endpointClass: EndpointClass
+}): LlmProvider {
+  const endpoint = geminiModelUrl(opts.baseUrl, opts.model, 'generateContent')
+  const headers: Record<string, string> = {
+    'content-type': 'application/json',
+    accept: 'application/json',
+    'x-goog-api-key': opts.apiKey
+  }
+
+  return {
+    kind: 'gemini',
+    model: opts.model,
+    endpointClass: opts.endpointClass,
+    async complete(input) {
+      const system = [
+        input.system?.trim(),
+        ...input.messages.filter((m) => m.role === 'system').map((m) => m.content.trim())
+      ]
+        .filter(Boolean)
+        .join('\n\n')
+      const contents = input.messages
+        .filter((m) => m.role !== 'system')
+        .map((m) => ({ role: m.role === 'assistant' ? 'model' : 'user', parts: [{ text: m.content }] }))
+      const generationConfig = {
+        ...(input.temperature !== undefined ? { temperature: input.temperature } : {}),
+        ...(input.maxTokens !== undefined ? { maxOutputTokens: input.maxTokens } : {}),
+        ...(input.jsonMode ? { responseMimeType: 'application/json' } : {})
+      }
+      const res = await postJson({
+        url: endpoint,
+        headers,
+        body: {
+          ...(system ? { systemInstruction: { parts: [{ text: system }] } } : {}),
+          contents,
+          ...(Object.keys(generationConfig).length > 0 ? { generationConfig } : {})
+        },
+        timeoutMs: opts.timeoutMs,
+        fetchImpl: opts.fetchImpl,
+        providerName: 'gemini'
+      })
+
+      const candidates = Array.isArray(res.candidates) ? res.candidates : []
+      const content = (candidates[0] as Record<string, unknown> | undefined)?.content as
+        | Record<string, unknown>
+        | undefined
+      const parts = Array.isArray(content?.parts) ? (content!.parts as Array<Record<string, unknown>>) : []
+      const text = parts
+        .map((part) => (typeof part?.text === 'string' ? part.text : ''))
+        .join('')
+        .trim()
+      if (!text) {
+        throw new AiProviderRequestError('empty_response', 'Gemini provider returned empty completion')
+      }
+      const usageRec = res.usageMetadata as Record<string, unknown> | undefined
+      return {
+        text,
+        provider: 'gemini',
+        model: typeof res.modelVersion === 'string' && res.modelVersion.trim() ? res.modelVersion : opts.model,
+        ...(usageRec
+          ? {
+              usage: {
+                ...(typeof usageRec.promptTokenCount === 'number' ? { inputTokens: usageRec.promptTokenCount } : {}),
+                ...(typeof usageRec.candidatesTokenCount === 'number'
+                  ? { outputTokens: usageRec.candidatesTokenCount }
+                  : {})
+              }
+            }
+          : {})
+      }
+    }
+  }
+}
+
+const GEMINI_EMBED_BATCH = 100
+
+function createGeminiEmbedding(opts: {
+  baseUrl: URL
+  model: string
+  apiKey: string
+  timeoutMs: number
+  fetchImpl: typeof fetch
+  endpointClass: EndpointClass
+}): EmbeddingProvider {
+  const endpoint = geminiModelUrl(opts.baseUrl, opts.model, 'batchEmbedContents')
+  const headers: Record<string, string> = {
+    'content-type': 'application/json',
+    accept: 'application/json',
+    'x-goog-api-key': opts.apiKey
+  }
+
+  return {
+    kind: 'gemini',
+    model: opts.model,
+    endpointClass: opts.endpointClass,
+    async embed(texts) {
+      const out: number[][] = []
+      for (let offset = 0; offset < texts.length; offset += GEMINI_EMBED_BATCH) {
+        const batch = texts.slice(offset, offset + GEMINI_EMBED_BATCH)
+        const res = await postJson({
+          url: endpoint,
+          headers,
+          body: {
+            requests: batch.map((text) => ({
+              model: `models/${opts.model}`,
+              content: { parts: [{ text }] }
+            }))
+          },
+          timeoutMs: opts.timeoutMs,
+          fetchImpl: opts.fetchImpl,
+          providerName: 'gemini'
+        })
+        const items = Array.isArray(res.embeddings) ? (res.embeddings as Array<Record<string, unknown>>) : []
+        if (items.length !== batch.length) {
+          throw new AiProviderRequestError('invalid_vector', 'Gemini embeddings count did not match input count')
+        }
+        for (const item of items) out.push(l2NormalizeVector(item.values))
+      }
+      return out
+    }
+  }
+}
+
+interface ResolvedTransport {
+  timeoutMs: number
+  fetchImpl: typeof fetch
+  allowPrivateUrl: boolean
+  allowCustomGateway: boolean
+}
+
+function resolveTransport(config: AiProviderConfig): ResolvedTransport {
+  const maxRetries = Math.min(5, Math.max(0, Math.round(config.maxRetries ?? DEFAULT_RETRY_POLICY.maxRetries)))
+  const maxDelayMs = Math.min(
+    60_000,
+    Math.max(250, Math.round(config.maxRetryDelayMs ?? DEFAULT_RETRY_POLICY.maxDelayMs))
+  )
+  return {
+    timeoutMs: clampTimeout(config.timeoutMs),
+    allowPrivateUrl: config.allowPrivateUrl === true,
+    allowCustomGateway: config.allowCustomGateway === true,
+    fetchImpl: withRateLimitRetry(config.fetchImpl ?? fetch, {
+      maxRetries,
+      baseDelayMs: DEFAULT_RETRY_POLICY.baseDelayMs,
+      maxDelayMs,
+      sleep: config.sleepImpl ?? defaultSleep
+    })
+  }
+}
+
+function resolveEndpoint(
+  raw: string | undefined,
+  kind: ActiveAiProviderKind,
+  transport: ResolvedTransport
+): { url: URL; endpointClass: EndpointClass } {
+  const url = validateAiBaseUrl(raw?.trim() || DEFAULT_URLS[kind], {
+    allowLoopbackHttp: kind === 'ollama',
+    allowPrivateUrl: transport.allowPrivateUrl
+  })
+  const endpointClass = assertSanctionedEndpoint(url, { allowCustomGateway: transport.allowCustomGateway })
+  return { url, endpointClass }
+}
+
 function buildEmbeddingProvider(input: {
   kind: AiProviderKind
   model?: string
   baseUrl?: string
   apiKey?: string
-  timeoutMs: number
-  allowPrivateUrl?: boolean
-  fetchImpl: typeof fetch
+  transport: ResolvedTransport
 }): EmbeddingProvider | null {
   if (input.kind === 'none' || input.kind === 'anthropic') return null
   if (input.model?.trim().toLowerCase() === 'none') return null
 
-  const defaultModel = DEFAULT_EMBED_MODELS[input.kind]
-  const model = input.model?.trim() || defaultModel
+  const model = input.model?.trim() || DEFAULT_EMBED_MODELS[input.kind]
   if (!model) return null
+  const { timeoutMs, fetchImpl } = input.transport
 
   if (input.kind === 'ollama') {
-    const url = validateAiBaseUrl(input.baseUrl?.trim() || DEFAULT_URLS.ollama, {
-      allowLoopbackHttp: true,
-      allowPrivateUrl: input.allowPrivateUrl
-    })
-    return createOllamaEmbedding({ baseUrl: url, model, timeoutMs: input.timeoutMs, fetchImpl: input.fetchImpl })
+    const { url, endpointClass } = resolveEndpoint(input.baseUrl, 'ollama', input.transport)
+    return createOllamaEmbedding({ baseUrl: url, model, timeoutMs, fetchImpl, endpointClass })
   }
 
   const key = input.apiKey?.trim()
-  if (!key && !input.allowPrivateUrl) {
-    return null
+  assertApiKeyShape(key, 'Embedding API key')
+  if (input.kind === 'gemini') {
+    if (!key) return null
+    const { url, endpointClass } = resolveEndpoint(input.baseUrl, 'gemini', input.transport)
+    return createGeminiEmbedding({ baseUrl: url, model, apiKey: key, timeoutMs, fetchImpl, endpointClass })
   }
-  const url = validateAiBaseUrl(input.baseUrl?.trim() || DEFAULT_URLS.openai, {
-    allowPrivateUrl: input.allowPrivateUrl
-  })
-  return createOpenAiEmbedding({
-    baseUrl: url,
-    model,
-    apiKey: key,
-    timeoutMs: input.timeoutMs,
-    fetchImpl: input.fetchImpl
-  })
+
+  if (!key && !input.transport.allowPrivateUrl) return null
+  const { url, endpointClass } = resolveEndpoint(input.baseUrl, 'openai', input.transport)
+  return createOpenAiEmbedding({ baseUrl: url, model, apiKey: key, timeoutMs, fetchImpl, endpointClass })
+}
+
+const UNCONFIGURED: AiProviders = {
+  llm: null,
+  embedding: null,
+  configSummary: { provider: 'none', llmModel: null, embedModel: null, configured: false }
 }
 
 /**
  * Construct pluggable `LlmProvider` and `EmbeddingProvider` instances from explicit config.
+ * Every remote endpoint must be on the sanctioned allowlist (or the enterprise gateway opt-in) and every
+ * credential must look like a developer API key; violations throw `AiProviderConfigError` before any HTTP call.
  */
 export function createAiProvidersFromConfig(config: AiProviderConfig): AiProviders {
-  const timeoutMs = clampTimeout(config.timeoutMs)
-  const fetchImpl = config.fetchImpl ?? fetch
-
-  if (config.provider === 'none') {
-    return {
-      llm: null,
-      embedding: null,
-      configSummary: { provider: 'none', llmModel: null, embedModel: null, configured: false }
-    }
-  }
+  if (config.provider === 'none') return UNCONFIGURED
+  const transport = resolveTransport(config)
+  const { timeoutMs, fetchImpl } = transport
 
   let llm: LlmProvider
-  if (config.provider === 'openai') {
-    const key = config.apiKey?.trim()
-    if (!key && !config.allowPrivateUrl) {
-      throw new AiProviderConfigError('OPENDKG_LLM_API_KEY (or OPENAI_API_KEY) is required for OpenAI provider')
-    }
-    const baseUrl = validateAiBaseUrl(config.baseUrl?.trim() || DEFAULT_URLS.openai, {
-      allowPrivateUrl: config.allowPrivateUrl
-    })
-    llm = createOpenAiLlm({
-      baseUrl,
-      model: config.model?.trim() || DEFAULT_LLM_MODELS.openai,
-      apiKey: key,
-      timeoutMs,
-      fetchImpl
-    })
-  } else if (config.provider === 'anthropic') {
-    const key = config.apiKey?.trim()
-    if (!key) {
-      throw new AiProviderConfigError('OPENDKG_LLM_API_KEY (or ANTHROPIC_API_KEY) is required for Anthropic provider')
-    }
-    const baseUrl = validateAiBaseUrl(config.baseUrl?.trim() || DEFAULT_URLS.anthropic, {
-      allowPrivateUrl: config.allowPrivateUrl
-    })
-    llm = createAnthropicLlm({
-      baseUrl,
-      model: config.model?.trim() || DEFAULT_LLM_MODELS.anthropic,
-      apiKey: key,
-      timeoutMs,
-      fetchImpl
-    })
-  } else {
-    const baseUrl = validateAiBaseUrl(config.baseUrl?.trim() || DEFAULT_URLS.ollama, {
-      allowLoopbackHttp: true,
-      allowPrivateUrl: config.allowPrivateUrl
-    })
+  if (config.provider === 'ollama') {
+    const { url, endpointClass } = resolveEndpoint(config.baseUrl, 'ollama', transport)
     llm = createOllamaLlm({
-      baseUrl,
+      baseUrl: url,
       model: config.model?.trim() || DEFAULT_LLM_MODELS.ollama,
       timeoutMs,
-      fetchImpl
+      fetchImpl,
+      endpointClass
     })
+  } else {
+    const key = config.apiKey?.trim()
+    assertApiKeyShape(key, 'LLM API key')
+    if (config.provider === 'openai') {
+      if (!key && !transport.allowPrivateUrl) {
+        throw new AiProviderConfigError('OPENDKG_LLM_API_KEY (or OPENAI_API_KEY) is required for OpenAI provider')
+      }
+      const { url, endpointClass } = resolveEndpoint(config.baseUrl, 'openai', transport)
+      llm = createOpenAiLlm({
+        baseUrl: url,
+        model: config.model?.trim() || DEFAULT_LLM_MODELS.openai,
+        apiKey: key,
+        timeoutMs,
+        fetchImpl,
+        endpointClass
+      })
+    } else if (config.provider === 'anthropic') {
+      if (!key) {
+        throw new AiProviderConfigError('OPENDKG_LLM_API_KEY (or ANTHROPIC_API_KEY) is required for Anthropic provider')
+      }
+      const { url, endpointClass } = resolveEndpoint(config.baseUrl, 'anthropic', transport)
+      llm = createAnthropicLlm({
+        baseUrl: url,
+        model: config.model?.trim() || DEFAULT_LLM_MODELS.anthropic,
+        apiKey: key,
+        timeoutMs,
+        fetchImpl,
+        endpointClass
+      })
+    } else {
+      if (!key) {
+        throw new AiProviderConfigError(
+          'OPENDKG_LLM_API_KEY (or GEMINI_API_KEY / GOOGLE_API_KEY) is required for Gemini provider'
+        )
+      }
+      const { url, endpointClass } = resolveEndpoint(config.baseUrl, 'gemini', transport)
+      llm = createGeminiLlm({
+        baseUrl: url,
+        model: config.model?.trim() || DEFAULT_LLM_MODELS.gemini,
+        apiKey: key,
+        timeoutMs,
+        fetchImpl,
+        endpointClass
+      })
+    }
   }
 
-  const embedKind = config.embedProvider ?? config.provider
   const embedding = buildEmbeddingProvider({
-    kind: embedKind,
+    kind: config.embedProvider ?? config.provider,
     model: config.embedModel,
     baseUrl: config.embedBaseUrl ?? config.baseUrl,
     apiKey: config.embedApiKey ?? config.apiKey,
-    timeoutMs,
-    allowPrivateUrl: config.allowPrivateUrl,
-    fetchImpl
+    transport
   })
 
   return {
@@ -769,44 +1036,66 @@ export function createAiProvidersFromConfig(config: AiProviderConfig): AiProvide
       provider: llm.kind,
       llmModel: llm.model,
       embedModel: embedding?.model ?? null,
-      configured: true
+      configured: true,
+      endpointClass: llm.endpointClass
     }
   }
 }
 
-function normalizeProviderKind(raw: string | undefined): AiProviderKind {
+export function normalizeProviderKind(raw: string | undefined): AiProviderKind {
   const val = (raw ?? '').trim().toLowerCase()
   if (!val || val === 'none' || val === 'off' || val === 'disabled') return 'none'
   if (val === 'openai' || val === 'openai-compatible' || val === 'openrouter') return 'openai'
   if (val === 'anthropic') return 'anthropic'
+  if (val === 'gemini' || val === 'google') return 'gemini'
   if (val === 'ollama') return 'ollama'
   return 'none'
 }
 
+function envFlag(raw: string | undefined): boolean {
+  const v = (raw ?? '').trim().toLowerCase()
+  return v === '1' || v === 'true'
+}
+
+/** Egress-related env flags shared by the env factory, BYOK key validation and the enrichment webhook. */
+export function readAiEnvFlags(env: NodeJS.ProcessEnv = process.env): {
+  allowPrivateUrl: boolean
+  allowCustomGateway: boolean
+} {
+  return {
+    allowPrivateUrl: envFlag(env.OPENDKG_LLM_ALLOW_PRIVATE_URL),
+    allowCustomGateway: envFlag(env.OPENDKG_LLM_ALLOW_CUSTOM_GATEWAY)
+  }
+}
+
 /**
  * Construct AI providers from environment variables (`OPENDKG_LLM_PROVIDER`, `OPENDKG_LLM_MODEL`,
- * `OPENDKG_EMBED_MODEL`, API keys, and base URLs). Degrades safely to unconfigured fallback if unset/invalid.
+ * `OPENDKG_EMBED_MODEL`, API keys, and base URLs). Degrades safely to unconfigured fallback if unset/invalid;
+ * a refused configuration is reported (redacted) in `configSummary.configError`.
  */
 export function createAiProvidersFromEnv(env: NodeJS.ProcessEnv = process.env): AiProviders {
   const provider = normalizeProviderKind(env.OPENDKG_LLM_PROVIDER)
-  if (provider === 'none') {
-    return {
-      llm: null,
-      embedding: null,
-      configSummary: { provider: 'none', llmModel: null, embedModel: null, configured: false }
-    }
-  }
+  if (provider === 'none') return UNCONFIGURED
 
-  const allowPrivateRaw = (env.OPENDKG_LLM_ALLOW_PRIVATE_URL ?? '').trim().toLowerCase()
-  const allowPrivateUrl = allowPrivateRaw === '1' || allowPrivateRaw === 'true'
-  const apiKey =
-    env.OPENDKG_LLM_API_KEY ??
-    (provider === 'openai' ? env.OPENAI_API_KEY : provider === 'anthropic' ? env.ANTHROPIC_API_KEY : undefined)
+  const { allowPrivateUrl, allowCustomGateway } = readAiEnvFlags(env)
+  const providerKey =
+    provider === 'openai'
+      ? env.OPENAI_API_KEY
+      : provider === 'anthropic'
+        ? env.ANTHROPIC_API_KEY
+        : provider === 'gemini'
+          ? (env.GEMINI_API_KEY ?? env.GOOGLE_API_KEY)
+          : undefined
+  const apiKey = env.OPENDKG_LLM_API_KEY ?? providerKey
   const embedProviderRaw = normalizeProviderKind(env.OPENDKG_EMBED_PROVIDER)
   const embedProvider = env.OPENDKG_EMBED_PROVIDER ? embedProviderRaw : provider
   const embedApiKey =
     env.OPENDKG_EMBED_API_KEY ??
-    (embedProvider === 'openai' ? env.OPENAI_API_KEY ?? apiKey : apiKey)
+    (embedProvider === 'openai'
+      ? (env.OPENAI_API_KEY ?? apiKey)
+      : embedProvider === 'gemini'
+        ? (env.GEMINI_API_KEY ?? env.GOOGLE_API_KEY ?? apiKey)
+        : apiKey)
   const baseUrl = env.OPENDKG_LLM_BASE_URL ?? (provider === 'ollama' ? env.OLLAMA_HOST : undefined)
   const parsedTimeout = env.OPENDKG_LLM_TIMEOUT_MS ? Number(env.OPENDKG_LLM_TIMEOUT_MS) : undefined
 
@@ -821,13 +1110,16 @@ export function createAiProvidersFromEnv(env: NodeJS.ProcessEnv = process.env): 
       baseUrl,
       embedBaseUrl: env.OPENDKG_EMBED_BASE_URL ?? baseUrl,
       timeoutMs: parsedTimeout,
-      allowPrivateUrl
+      allowPrivateUrl,
+      allowCustomGateway
     })
-  } catch {
+  } catch (error) {
     return {
-      llm: null,
-      embedding: null,
-      configSummary: { provider: 'none', llmModel: null, embedModel: null, configured: false }
+      ...UNCONFIGURED,
+      configSummary: {
+        ...UNCONFIGURED.configSummary,
+        configError: redactSecrets(error instanceof Error ? error.message : 'invalid AI provider configuration')
+      }
     }
   }
 }

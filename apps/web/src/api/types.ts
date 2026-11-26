@@ -415,11 +415,41 @@ export interface NotebookChunkRow {
   createdAt: string
 }
 
+export type LlmEgressPolicy = 'local_only' | 'byok_approved' | 'disabled'
+export type AiEndpointClass = 'local' | 'external_byok' | 'offline_fallback'
+export type AiBlockedReason = 'policy_disabled' | 'policy_local_only' | 'consent_required'
+
 export interface NotebookAiStatus {
   configured: boolean
   mode: SynthesisMode
   provider: string | null
   model: string | null
+  /** Effective policy: the more restrictive of the workspace and module policy. */
+  egressPolicy?: LlmEgressPolicy
+  workspacePolicy?: LlmEgressPolicy
+  modulePolicy?: LlmEgressPolicy | null
+  endpointClass?: AiEndpointClass
+  consentRecorded?: boolean
+  blockedReason?: AiBlockedReason | null
+  keySource?: 'none' | 'env' | 'injected' | 'workspace_byok' | 'user_byok'
+  embedding?: { provider: string; model: string; endpointClass: Exclude<AiEndpointClass, 'offline_fallback'> } | null
+  configError?: string | null
+}
+
+export interface AiSettingsResponse {
+  workspaceId: string
+  moduleId: string | null
+  workspacePolicy: LlmEgressPolicy
+  modulePolicy: LlmEgressPolicy | null
+  egressPolicy: LlmEgressPolicy
+  consentRecorded: boolean
+  consentRecordedAt: string | null
+  disclosure: NotebookAiStatus
+  byok: {
+    enabled: boolean
+    workspace: { configured: true; provider: string; model: string | null; updatedAt: string } | null
+    user: { configured: true; provider: string; model: string | null; updatedAt: string } | null
+  }
 }
 
 export interface NotebookDetailResponse {

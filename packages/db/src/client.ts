@@ -41,7 +41,8 @@ const MIGRATIONS = [
   '0011_whiteboards.sql',
   '0012_federation.sql',
   '0013_documents.sql',
-  '0014_federation_identity.sql'
+  '0014_federation_identity.sql',
+  '0016_ai_egress_byok.sql'
 ]
 
 /** Migrations applied only on PostgreSQL (e.g. optional extension enhancements). */
