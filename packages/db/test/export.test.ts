@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 import { describe, expect, it } from 'vitest'
+import { sha256Hex } from '@opendkg/core'
 import {
+  createDocumentStore,
   createFederationStore,
   createIdentityStore,
   createMemoryStore,
@@ -8,12 +10,15 @@ import {
   createNoteStore,
   dumpDatabase,
   migrate,
-  normalizeRowForDialect,
+  openPgDatabase,
   openSqliteDatabase,
+  normalizeRowForDialect,
+  PGVECTOR_DIMS,
   restoreDatabase,
   type DbHandle,
   type Dump
 } from '../src/index.js'
+import { wipeDatabase } from './fixtures.js'
 
 describe('cross-dialect export and restore (#47)', () => {
   it('normalizes JSON, boolean, and Date columns for sqlite and postgres', () => {
@@ -336,4 +341,198 @@ describe('cross-dialect export and restore (#47)', () => {
     expect((await restoredFed.listBundles(ws.id))[0]?.archiveResync).toBe(true)
     target.raw.close()
   })
+
+  it('strips pgvector embedding_vec on PG dump and backfills embedding_vec on PG restore when column exists (#109)', async () => {
+    const mockDumpHandle = {
+      dialect: 'postgres',
+      pool: {
+        async query(sql: string) {
+          if (sql === 'SELECT * FROM document_chunks') {
+            return {
+              rows: [
+                {
+                  id: 'chk-1',
+                  document_id: 'doc-1',
+                  version_number: 1,
+                  workspace_id: 'ws-1',
+                  module_id: 'mod-1',
+                  chunk_index: 0,
+                  heading_path: 'Intro',
+                  content: 'Hello pgvector',
+                  content_hash: 'h1',
+                  embedding_json: [1, 0],
+                  embedding_vec: '[1,0]',
+                  created_at: '2026-11-25T00:00:00.000Z'
+                }
+              ]
+            }
+          }
+          return { rows: [] }
+        }
+      }
+    } as unknown as DbHandle
+
+    const dump = await dumpDatabase(mockDumpHandle)
+    expect(dump.tables.document_chunks).toHaveLength(1)
+    expect(dump.tables.document_chunks![0]).not.toHaveProperty('embedding_vec')
+
+    const queries: Array<{ sql: string; params?: unknown[] }> = []
+    const mockRestoreHandle = {
+      dialect: 'postgres',
+      pool: {
+        async connect() {
+          return {
+            async query(sql: string, params?: unknown[]) {
+              queries.push({ sql, params })
+              if (sql.includes('information_schema.columns') && sql.includes('embedding_vec')) {
+                return { rows: [{ present: 1 }] }
+              }
+              return { rows: [] }
+            },
+            release() {}
+          }
+        }
+      }
+    } as unknown as DbHandle
+
+    await restoreDatabase(mockRestoreHandle, dump)
+    const backfillQuery = queries.find((q) => q.sql.startsWith('UPDATE document_chunks'))
+    expect(backfillQuery).toBeDefined()
+    expect(backfillQuery!.sql).toContain('SET embedding_vec = embedding_json::text::vector')
+  })
 })
+
+const pgUrl = process.env.TEST_POSTGRES_URL
+if (pgUrl) {
+  describe('postgres export/restore parity (#109)', () => {
+    it('round-trips SQLite <-> PostgreSQL with documents, chunks, search, notes, and federation rows', async () => {
+      const source = openSqliteDatabase(':memory:')
+      await migrate(source)
+      const identity = createIdentityStore(source)
+      const nodes = createNodeStore(source)
+      const notes = createNoteStore(source)
+      const docs = createDocumentStore(source)
+
+      const ws = await identity.createWorkspace({ slug: 'pg-parity', name: 'PG Parity' })
+      const pr = await identity.createPrincipal({ kind: 'human', displayName: 'Ada' })
+      const prj = await identity.createProject({ workspaceId: ws.id, slug: 'core', name: 'Core' })
+      const mod = await identity.createModule({ projectId: prj.id, slug: 'api', name: 'API' })
+
+      const page = await nodes.create({
+        type: 'page',
+        workspaceId: ws.id,
+        projectId: prj.id,
+        moduleId: mod.id,
+        key: 'page/parity',
+        title: 'Parity Architecture',
+        body: 'Live postgres round trip verification',
+        status: 'published',
+        createdBy: pr.id,
+        meta: { tags: ['parity'] }
+      })
+      await notes.upsertProfile({
+        nodeId: page.id,
+        workspaceId: ws.id,
+        isPinned: true,
+        pinOrder: 'a1',
+        structuredMeta: { auto_tags: ['parity'] }
+      })
+
+      const vec = new Array<number>(PGVECTOR_DIMS).fill(0)
+      vec[9] = 1
+      const doc = await docs.createDocument({
+        workspaceId: ws.id,
+        projectId: prj.id,
+        moduleId: mod.id,
+        folderPath: '/parity',
+        filename: 'pgvector-spec.pdf',
+        title: 'PGVector Parity Spec',
+        mimeType: 'application/pdf',
+        objectKey: 'blobs/99/9999999999999999999999999999999999999999999999999999999999999999',
+        sha256: '9999999999999999999999999999999999999999999999999999999999999999',
+        byteSize: 256,
+        extractedText: 'Vector index parity chunk text',
+        extractionStatus: 'indexed',
+        createdBy: pr.id
+      })
+      await docs.replaceChunks({
+        documentId: doc.document.id,
+        versionNumber: 1,
+        workspaceId: ws.id,
+        moduleId: mod.id,
+        chunks: [
+          {
+            chunkIndex: 0,
+            headingPath: 'Vectors',
+            content: 'Vector index parity chunk text',
+            contentHash: sha256Hex('Vector index parity chunk text'),
+            embedding: vec
+          }
+        ]
+      })
+
+      const sqliteDump = await dumpDatabase(source)
+      source.raw.close()
+
+      const pg = openPgDatabase(pgUrl)
+      try {
+        await migrate(pg)
+        await wipeDatabase(pg)
+
+        const pgImported = await restoreDatabase(pg, sqliteDump)
+        expect(pgImported.rows).toBeGreaterThan(0)
+
+        const pgNodes = createNodeStore(pg)
+        const pgDocs = createDocumentStore(pg)
+        expect((await pgNodes.search({ workspaceId: ws.id, q: 'Parity' })).map((n) => n.id)).toEqual([page.id])
+        expect(
+          (
+            await pgDocs.searchChunks({
+              workspaceId: ws.id,
+              q: 'Vector index',
+              queryEmbedding: vec,
+              mode: 'fts'
+            })
+          ).map((h) => h.documentId)
+        ).toEqual([doc.document.id])
+        expect(
+          (
+            await pgDocs.searchChunks({
+              workspaceId: ws.id,
+              q: 'unrelated',
+              queryEmbedding: vec,
+              mode: 'semantic'
+            })
+          ).map((h) => h.documentId)
+        ).toEqual([doc.document.id])
+
+        const pgDump = await dumpDatabase(pg)
+        expect(pgDump.tables.document_chunks![0]).not.toHaveProperty('embedding_vec')
+
+        const sqliteTarget = openSqliteDatabase(':memory:')
+        await migrate(sqliteTarget)
+        const sqliteImported = await restoreDatabase(sqliteTarget, pgDump)
+        expect(sqliteImported.rows).toBe(pgImported.rows)
+
+        const restoredDocs = createDocumentStore(sqliteTarget)
+        expect(
+          (
+            await restoredDocs.searchChunks({
+              workspaceId: ws.id,
+              q: 'Vector index',
+              queryEmbedding: vec,
+              mode: 'hybrid'
+            })
+          ).map((h) => h.documentId)
+        ).toEqual([doc.document.id])
+        sqliteTarget.raw.close()
+      } finally {
+        await pg.pool.end()
+      }
+    })
+  })
+} else {
+  describe('postgres export/restore parity (#109)', () => {
+    it.skip('runs when TEST_POSTGRES_URL is set', () => {})
+  })
+}

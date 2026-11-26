@@ -707,7 +707,7 @@ export async function handleDocumentRoutes(ctx: DocumentRouteContext): Promise<b
 
     let extracted
     try {
-      extracted = extractDocumentContent({
+      extracted = await extractDocumentContent({
         buffer: upload.buffer,
         mimeType,
         filename
@@ -849,7 +849,7 @@ export async function handleDocumentRoutes(ctx: DocumentRouteContext): Promise<b
 
     let extracted
     try {
-      extracted = extractDocumentContent({
+      extracted = await extractDocumentContent({
         buffer: upload.buffer,
         mimeType,
         filename,

@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 import { inflateRawSync, inflateSync } from 'node:zlib'
+import * as pdfjsLib from 'pdfjs-dist/legacy/build/pdf.mjs'
 
 export class ExtractionSecurityError extends Error {
   constructor(
@@ -260,117 +261,10 @@ function parseImageMetadata(buffer: Buffer, mimeType: string): {
   return { width: null, height: null, format: mimeType.replace('image/', '') }
 }
 
-function decodePdfLiteralString(raw: string): string {
-  let out = ''
-  for (let i = 0; i < raw.length; i += 1) {
-    const ch = raw[i]!
-    if (ch !== '\\') {
-      out += ch
-      continue
-    }
-    const next = raw[i + 1]
-    if (next === undefined) break
-    i += 1
-    if (next === 'n') out += '\n'
-    else if (next === 'r') out += '\r'
-    else if (next === 't') out += '\t'
-    else if (next === 'b') out += '\b'
-    else if (next === 'f') out += '\f'
-    else if (next === '(' || next === ')' || next === '\\') out += next
-    else if (next === '\r' || next === '\n') {
-      if (next === '\r' && raw[i + 1] === '\n') i += 1
-    } else if (next >= '0' && next <= '7') {
-      let oct = next
-      for (let j = 0; j < 2 && i + 1 < raw.length; j += 1) {
-        const d = raw[i + 1]!
-        if (d >= '0' && d <= '7') {
-          oct += d
-          i += 1
-        } else {
-          break
-        }
-      }
-      out += String.fromCharCode(parseInt(oct, 8))
-    } else {
-      out += next
-    }
-  }
-  return out
-}
+const MAX_PDF_PAGES = 250
 
-function decodePdfHexString(hex: string): string {
-  const clean = hex.replace(/\s+/g, '')
-  if (clean.length < 2) return ''
-  const bytes: number[] = []
-  for (let i = 0; i + 1 < clean.length; i += 2) {
-    const byte = parseInt(clean.slice(i, i + 2), 16)
-    if (!Number.isNaN(byte)) bytes.push(byte)
-  }
-  const buf = Buffer.from(bytes)
-  if (buf.length >= 2 && buf[0] === 0xfe && buf[1] === 0xff) {
-    let out = ''
-    for (let i = 2; i + 1 < buf.length; i += 2) {
-      out += String.fromCharCode((buf[i]! << 8) | buf[i + 1]!)
-    }
-    return out
-  }
-  return buf.toString('latin1')
-}
-
-function extractPdfTextFromOperatorBlock(content: string): string[] {
-  const tokens: string[] = []
-  let i = 0
-  while (i < content.length) {
-    const ch = content[i]!
-    if (ch === '(') {
-      let depth = 1
-      let buf = ''
-      i += 1
-      while (i < content.length && depth > 0) {
-        const cur = content[i]!
-        if (cur === '\\') {
-          buf += cur + (content[i + 1] ?? '')
-          i += 2
-          continue
-        }
-        if (cur === '(') depth += 1
-        else if (cur === ')') {
-          depth -= 1
-          if (depth === 0) {
-            i += 1
-            break
-          }
-        }
-        buf += cur
-        i += 1
-      }
-      const decoded = decodePdfLiteralString(buf).trim()
-      if (decoded.length > 0) tokens.push(decoded)
-      continue
-    }
-    if (ch === '<' && content[i + 1] !== '<') {
-      const close = content.indexOf('>', i + 1)
-      if (close > i + 1) {
-        const decoded = decodePdfHexString(content.slice(i + 1, close)).trim()
-        if (decoded.length > 0) tokens.push(decoded)
-        i = close + 1
-        continue
-      }
-    }
-    i += 1
-  }
-  return tokens
-}
-
-function extractPdf(buffer: Buffer, limits: ZipSafetyLimits): { text: string; pageCount: number; title: string | null } {
+function guardPdfFlateStreams(buffer: Buffer, limits: ZipSafetyLimits): void {
   const latin = buffer.toString('latin1')
-  const pageMatches = latin.match(/\/Type\s*\/Page\b/g)
-  const pageCount = pageMatches ? pageMatches.length : 1
-
-  const titleMatch = /\/Title\s*\(([^()\\]*(?:\\.[^()\\]*)*)\)/.exec(latin)
-  const title = titleMatch ? decodePdfLiteralString(titleMatch[1]!).trim() || null : null
-
-  const collected: string[] = []
   let searchPos = 0
   let totalDecompressed = 0
 
@@ -392,66 +286,130 @@ function extractPdf(buffer: Buffer, limits: ZipSafetyLimits): { text: string; pa
     if (endStreamIdx === -1) break
 
     let rawStream = buffer.subarray(dataStart, endStreamIdx)
-    // Trim single trailing CRLF/LF before endstream if present
     if (rawStream.length >= 2 && rawStream[rawStream.length - 2] === 0x0d && rawStream[rawStream.length - 1] === 0x0a) {
       rawStream = rawStream.subarray(0, rawStream.length - 2)
     } else if (rawStream.length >= 1 && rawStream[rawStream.length - 1] === 0x0a) {
       rawStream = rawStream.subarray(0, rawStream.length - 1)
     }
 
-    let textCandidate = ''
     if (/\/FlateDecode\b/.test(dictSlice)) {
       try {
         const inflated = inflateSync(rawStream, { maxOutputLength: limits.maxEntryUncompressedBytes })
+        const ratio = inflated.length / Math.max(rawStream.length, 1)
+        if (inflated.length > 64 * 1024 && ratio > limits.maxCompressionRatio) {
+          throw new ExtractionSecurityError(
+            'zip_bomb_detected',
+            `PDF stream compression ratio ${ratio.toFixed(1)}x exceeds limit ${limits.maxCompressionRatio}x`
+          )
+        }
         totalDecompressed += inflated.length
         if (totalDecompressed > limits.maxTotalUncompressedBytes) {
           throw new ExtractionSecurityError('zip_bomb_detected', 'PDF stream exceeds decompressed size limit')
         }
-        textCandidate = inflated.toString('latin1')
       } catch (err) {
         if (err instanceof ExtractionSecurityError) throw err
         if ((err as NodeJS.ErrnoException).code === 'ERR_BUFFER_TOO_LARGE') {
           throw new ExtractionSecurityError('zip_bomb_detected', 'PDF stream exceeds decompressed size limit')
         }
-        textCandidate = ''
-      }
-    } else {
-      textCandidate = rawStream.toString('latin1')
-    }
-
-    // Extract text inside BT ... ET blocks, or fallback to literal strings if stream has Tj/TJ
-    if (/\bBT\b/.test(textCandidate) || /\bTj\b|\bTJ\b/.test(textCandidate)) {
-      const btRegex = /\bBT\b([\s\S]*?)\bET\b/g
-      let matchedBlock = false
-      let match: RegExpExecArray | null
-      while ((match = btRegex.exec(textCandidate)) !== null) {
-        matchedBlock = true
-        const toks = extractPdfTextFromOperatorBlock(match[1]!)
-        if (toks.length > 0) collected.push(toks.join(' '))
-      }
-      if (!matchedBlock) {
-        const toks = extractPdfTextFromOperatorBlock(textCandidate)
-        if (toks.length > 0) collected.push(toks.join(' '))
+        // Chained filters such as /ASCII85Decode + /FlateDecode fail raw zlib; let pdfjs-dist handle them.
       }
     }
 
     searchPos = endStreamIdx + 9
   }
+}
 
-  // Fallback for uncompressed simple PDFs where BT..ET is directly in body
-  if (collected.length === 0) {
-    const btRegex = /\bBT\b([\s\S]*?)\bET\b/g
-    let match: RegExpExecArray | null
-    while ((match = btRegex.exec(latin)) !== null) {
-      const toks = extractPdfTextFromOperatorBlock(match[1]!)
-      if (toks.length > 0) collected.push(toks.join(' '))
+async function extractPdf(
+  buffer: Buffer,
+  limits: ZipSafetyLimits
+): Promise<{ text: string; pageCount: number; title: string | null }> {
+  guardPdfFlateStreams(buffer, limits)
+
+  const maxChars = Math.min(limits.maxTotalUncompressedBytes, 2 * 1024 * 1024)
+  const loadingTask = pdfjsLib.getDocument({
+    data: new Uint8Array(buffer),
+    verbosity: pdfjsLib.VerbosityLevel?.ERRORS ?? 0,
+    disableFontFace: true,
+    useSystemFonts: false,
+    stopAtErrors: false
+  })
+
+  try {
+    const doc = await loadingTask.promise
+    const pageCount = Math.max(1, doc.numPages)
+
+    let title: string | null = null
+    try {
+      const meta = await doc.getMetadata()
+      const info = meta?.info as Record<string, unknown> | undefined
+      const rawTitle = typeof info?.Title === 'string' ? info.Title.trim() : ''
+      if (rawTitle.length > 0) title = rawTitle
+    } catch {
+      // Metadata is optional
     }
-  }
 
-  return {
-    text: collected.join('\n').trim(),
-    pageCount,
-    title
+    const pagesToExtract = Math.min(doc.numPages, MAX_PDF_PAGES)
+    const pageTexts: string[] = []
+    let totalChars = 0
+
+    for (let pageNum = 1; pageNum <= pagesToExtract; pageNum += 1) {
+      if (totalChars >= maxChars) break
+      const page = await doc.getPage(pageNum)
+      try {
+        const textContent = await page.getTextContent()
+        const lines: string[] = []
+        let currentLine: string[] = []
+        let prevY: number | null = null
+
+        const flushLine = () => {
+          const joined = currentLine.join(' ').replace(/\s+/g, ' ').trim()
+          if (joined.length > 0) lines.push(joined)
+          currentLine = []
+        }
+
+        for (const item of textContent.items) {
+          if (!('str' in item) || typeof item.str !== 'string') continue
+          const str = item.str
+          const transform = Array.isArray(item.transform) ? item.transform : null
+          const curY = transform && typeof transform[5] === 'number' ? transform[5] : null
+          if (prevY !== null && curY !== null && Math.abs(curY - prevY) > 2 && currentLine.length > 0) {
+            flushLine()
+          }
+          if (str.trim().length > 0) {
+            currentLine.push(str.trim())
+          }
+          if (item.hasEOL) {
+            flushLine()
+            prevY = null
+          } else if (curY !== null) {
+            prevY = curY
+          }
+        }
+        flushLine()
+
+        const pageText = lines.join('\n').trim()
+        if (pageText.length > 0) {
+          const remaining = maxChars - totalChars
+          const slice = pageText.length > remaining ? pageText.slice(0, remaining) : pageText
+          pageTexts.push(slice)
+          totalChars += slice.length
+        }
+      } finally {
+        page.cleanup()
+      }
+    }
+
+    return {
+      text: pageTexts.join('\n\n').trim(),
+      pageCount,
+      title
+    }
+  } catch (err) {
+    if (err instanceof ExtractionSecurityError) throw err
+    const message = err instanceof Error ? err.message : String(err)
+    throw new ExtractionSecurityError('invalid_archive', `Invalid or unreadable PDF: ${message}`)
+  } finally {
+    await loadingTask.destroy().catch(() => {})
   }
 }
 
@@ -604,14 +562,22 @@ export function parseZipSafely(buffer: Buffer, limits: ZipSafetyLimits = DEFAULT
   return entries
 }
 
+const MAX_XLSX_COLS = 256
+
+function safeFromCodePoint(codePoint: number): string {
+  if (!Number.isInteger(codePoint) || codePoint < 0 || codePoint > 0x10ffff) return ''
+  if (codePoint >= 0xd800 && codePoint <= 0xdfff) return ''
+  return String.fromCodePoint(codePoint)
+}
+
 function decodeXmlEntities(input: string): string {
   return input
     .replace(/&lt;/g, '<')
     .replace(/&gt;/g, '>')
     .replace(/&quot;/g, '"')
     .replace(/&apos;/g, "'")
-    .replace(/&#x([0-9a-fA-F]+);/g, (_, hex: string) => String.fromCodePoint(parseInt(hex, 16)))
-    .replace(/&#(\d+);/g, (_, dec: string) => String.fromCodePoint(parseInt(dec, 10)))
+    .replace(/&#x([0-9a-fA-F]+);/g, (_, hex: string) => safeFromCodePoint(parseInt(hex, 16)))
+    .replace(/&#(\d+);/g, (_, dec: string) => safeFromCodePoint(parseInt(dec, 10)))
     .replace(/&amp;/g, '&')
 }
 
@@ -621,6 +587,166 @@ function decodeXmlText(xml: string): string {
     .trim()
 }
 
+function extractXmlAttr(attrs: string, attrName: string): string | undefined {
+  const escaped = attrName.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
+  const match = new RegExp(`(?:^|\\s)${escaped}\\s*=\\s*(?:"([^"]*)"|'([^']*)')`).exec(attrs)
+  if (!match) return undefined
+  return decodeXmlEntities(match[1] ?? match[2] ?? '')
+}
+
+function extractDocxParagraphText(pXml: string, allowLineBreaks: boolean): string {
+  const parts: string[] = []
+  const tokenRegex = /<w:t\b[^>]*>([\s\S]*?)<\/w:t>|<w:(tab|br|cr)\b[^>]*\/?>/g
+  let match: RegExpExecArray | null
+  while ((match = tokenRegex.exec(pXml)) !== null) {
+    if (match[1] !== undefined) {
+      parts.push(decodeXmlEntities(match[1]))
+    } else if (match[2] === 'tab') {
+      parts.push('\t')
+    } else {
+      parts.push(allowLineBreaks ? '\n' : ' ')
+    }
+  }
+  const raw = parts.join('')
+  if (!allowLineBreaks) {
+    return raw.replace(/\s+/g, ' ').trim()
+  }
+  return raw
+    .split('\n')
+    .map((line) => line.replace(/[ \t]+/g, ' ').trim())
+    .filter((line) => line.length > 0)
+    .join('\n')
+}
+
+function extractDocxTableMarkdown(tblXml: string): string {
+  const tagRegex = /<\/?w:(tbl|tr|tc)(?=[>\s/])[^>]*>/g
+  const rows: string[][] = []
+  let tblDepth = 0
+  let trDepth = 0
+  let tcDepth = 0
+  let currentRow: string[] | null = null
+  let tcStart = -1
+  let match: RegExpExecArray | null
+
+  while ((match = tagRegex.exec(tblXml)) !== null) {
+    const token = match[0]
+    const tag = match[1]!
+    const isClosing = token.startsWith('</')
+    const isSelfClosing = !isClosing && token.endsWith('/>')
+    if (isSelfClosing) continue
+
+    if (tag === 'tbl') {
+      tblDepth += isClosing ? -1 : 1
+      continue
+    }
+    if (tblDepth !== 1) continue
+
+    if (tag === 'tr') {
+      if (!isClosing) {
+        if (trDepth === 0) currentRow = []
+        trDepth += 1
+      } else if (trDepth > 0) {
+        trDepth -= 1
+        if (trDepth === 0 && currentRow && currentRow.some((cell) => cell.length > 0)) {
+          rows.push(currentRow)
+          currentRow = null
+        }
+      }
+      continue
+    }
+
+    if (tag === 'tc' && trDepth === 1 && currentRow) {
+      if (!isClosing) {
+        if (tcDepth === 0) tcStart = match.index
+        tcDepth += 1
+      } else if (tcDepth > 0) {
+        tcDepth -= 1
+        if (tcDepth === 0 && tcStart >= 0) {
+          const tcInner = tblXml.slice(tcStart, tagRegex.lastIndex)
+          const cellParts: string[] = []
+          const pRegex = /<w:p(?=[>\s])[^>]*>([\s\S]*?)<\/w:p>/g
+          let pMatch: RegExpExecArray | null
+          while ((pMatch = pRegex.exec(tcInner)) !== null) {
+            const pText = extractDocxParagraphText(pMatch[1]!, false)
+            if (pText.length > 0) cellParts.push(pText)
+          }
+          if (cellParts.length === 0) {
+            const fallbackText = extractDocxParagraphText(tcInner, false)
+            if (fallbackText.length > 0) cellParts.push(fallbackText)
+          }
+          currentRow.push(cellParts.join(' ').replace(/\s+/g, ' ').trim())
+          tcStart = -1
+        }
+      }
+    }
+  }
+
+  const colCount = Math.max(...rows.map((r) => r.length), 0)
+  if (colCount === 0) return ''
+  const padRow = (row: string[]) => Array.from({ length: colCount }, (_, i) => (row[i] ?? '').replace(/\|/g, '\\|'))
+  const header = padRow(rows[0]!)
+  return [
+    `| ${header.join(' | ')} |`,
+    `| ${Array(colCount).fill('---').join(' | ')} |`,
+    ...rows.slice(1).map((row) => `| ${padRow(row).join(' | ')} |`)
+  ].join('\n')
+}
+
+function extractDocxBlocks(xml: string): string[] {
+  const blocks: string[] = []
+  const tagRegex = /<\/?w:(p|tbl)(?=[>\s/])[^>]*>/g
+  let tblDepth = 0
+  let tblStart = -1
+  let pDepth = 0
+  let pStart = -1
+  let match: RegExpExecArray | null
+
+  while ((match = tagRegex.exec(xml)) !== null) {
+    const token = match[0]
+    const tag = match[1]!
+    const isClosing = token.startsWith('</')
+    const isSelfClosing = !isClosing && token.endsWith('/>')
+    if (isSelfClosing) continue
+
+    if (tag === 'tbl') {
+      if (!isClosing) {
+        if (tblDepth === 0) tblStart = match.index
+        tblDepth += 1
+      } else if (tblDepth > 0) {
+        tblDepth -= 1
+        if (tblDepth === 0 && tblStart >= 0) {
+          const tableMd = extractDocxTableMarkdown(xml.slice(tblStart, tagRegex.lastIndex))
+          if (tableMd.length > 0) blocks.push(tableMd)
+          tblStart = -1
+        }
+      }
+      continue
+    }
+
+    if (tblDepth > 0) continue
+
+    if (!isClosing) {
+      if (pDepth === 0) pStart = match.index
+      pDepth += 1
+    } else if (pDepth > 0) {
+      pDepth -= 1
+      if (pDepth === 0 && pStart >= 0) {
+        const line = extractDocxParagraphText(xml.slice(pStart, tagRegex.lastIndex), true)
+        if (line.length > 0) blocks.push(line)
+        pStart = -1
+      }
+    }
+  }
+
+  return blocks
+}
+
+function sortNumberedPartPaths(paths: Iterable<string>, pattern: RegExp): string[] {
+  return [...paths]
+    .filter((k) => pattern.test(k))
+    .sort((a, b) => Number(pattern.exec(a)![1]) - Number(pattern.exec(b)![1]))
+}
+
 function extractDocxFromZip(entries: Map<string, Buffer>): { text: string; paragraphs: string[] } {
   const docXml = entries.get('word/document.xml')?.toString('utf8')
   if (!docXml) {
@@ -628,20 +754,93 @@ function extractDocxFromZip(entries: Map<string, Buffer>): { text: string; parag
   }
 
   const paragraphs: string[] = []
-  const pRegex = /<w:p\b[^>]*>([\s\S]*?)<\/w:p>/g
-  let pMatch: RegExpExecArray | null
-  while ((pMatch = pRegex.exec(docXml)) !== null) {
-    const runs: string[] = []
-    const tRegex = /<w:t\b[^>]*>([\s\S]*?)<\/w:t>/g
-    let tMatch: RegExpExecArray | null
-    while ((tMatch = tRegex.exec(pMatch[1]!)) !== null) {
-      runs.push(decodeXmlEntities(tMatch[1]!))
+  for (const headerPath of sortNumberedPartPaths(entries.keys(), /^word\/header(\d+)\.xml$/)) {
+    const headerXml = entries.get(headerPath)!.toString('utf8')
+    paragraphs.push(...extractDocxBlocks(headerXml))
+  }
+
+  const bodyMatch = /<w:body\b[^>]*>([\s\S]*?)<\/w:body>/.exec(docXml)
+  paragraphs.push(...extractDocxBlocks(bodyMatch ? bodyMatch[1]! : docXml))
+
+  for (const footerPath of sortNumberedPartPaths(entries.keys(), /^word\/footer(\d+)\.xml$/)) {
+    const footerXml = entries.get(footerPath)!.toString('utf8')
+    paragraphs.push(...extractDocxBlocks(footerXml))
+  }
+
+  const footnotesXml = entries.get('word/footnotes.xml')?.toString('utf8')
+  if (footnotesXml) {
+    const fnRegex = /<w:footnote\b([^>]*)>([\s\S]*?)<\/w:footnote>/g
+    let fnMatch: RegExpExecArray | null
+    while ((fnMatch = fnRegex.exec(footnotesXml)) !== null) {
+      const attrs = fnMatch[1]!
+      const fnType = extractXmlAttr(attrs, 'w:type')
+      if (fnType === 'separator' || fnType === 'continuationSeparator') continue
+      const fnId = extractXmlAttr(attrs, 'w:id')
+      const fnBlocks = extractDocxBlocks(fnMatch[2]!)
+      if (fnBlocks.length === 0) continue
+      const combined = fnBlocks.join(' ')
+      paragraphs.push(fnId ? `[Footnote ${fnId}] ${combined}` : combined)
     }
-    const line = runs.join('').trim()
-    if (line.length > 0) paragraphs.push(line)
   }
 
   return { text: paragraphs.join('\n\n'), paragraphs }
+}
+
+function parseXlsxColRef(ref: string | undefined): number | null {
+  if (!ref) return null
+  const match = /^([A-Za-z]+)\d+$/.exec(ref.trim())
+  if (!match) return null
+  const letters = match[1]!.toUpperCase()
+  let col = 0
+  for (let i = 0; i < letters.length; i += 1) {
+    col = col * 26 + (letters.charCodeAt(i) - 64)
+  }
+  const zeroBased = col - 1
+  return zeroBased >= 0 && zeroBased < MAX_XLSX_COLS ? zeroBased : null
+}
+
+function resolveXlsxSheets(entries: Map<string, Buffer>): Array<{ name: string; path: string }> {
+  const relsXml = entries.get('xl/_rels/workbook.xml.rels')?.toString('utf8')
+  const workbookXml = entries.get('xl/workbook.xml')?.toString('utf8')
+  const relTargets = new Map<string, string>()
+
+  if (relsXml) {
+    const relRegex = /<Relationship\b([^>]*?)\/?>/g
+    let relMatch: RegExpExecArray | null
+    while ((relMatch = relRegex.exec(relsXml)) !== null) {
+      const attrs = relMatch[1]!
+      const id = extractXmlAttr(attrs, 'Id')
+      const target = extractXmlAttr(attrs, 'Target')
+      if (!id || !target) continue
+      const cleaned = target.replace(/^\/+/, '').replace(/^(?:\.\.\/)+/, '')
+      const fullPath = cleaned.startsWith('xl/') ? cleaned : `xl/${cleaned}`
+      relTargets.set(id, fullPath)
+    }
+  }
+
+  const resolved: Array<{ name: string; path: string }> = []
+  const seenPaths = new Set<string>()
+  if (workbookXml) {
+    const sheetRegex = /<sheet\b([^>]*?)\/?>/g
+    let sheetMatch: RegExpExecArray | null
+    while ((sheetMatch = sheetRegex.exec(workbookXml)) !== null) {
+      const attrs = sheetMatch[1]!
+      const relId = extractXmlAttr(attrs, 'r:id') ?? extractXmlAttr(attrs, 'id')
+      if (!relId) continue
+      const targetPath = relTargets.get(relId)
+      if (!targetPath || seenPaths.has(targetPath) || !entries.has(targetPath)) continue
+      seenPaths.add(targetPath)
+      const name = extractXmlAttr(attrs, 'name')?.trim() || `Sheet ${resolved.length + 1}`
+      resolved.push({ name, path: targetPath })
+    }
+  }
+
+  if (resolved.length > 0) return resolved
+
+  return sortNumberedPartPaths(entries.keys(), /^xl\/worksheets\/sheet(\d+)\.xml$/).map((path, index) => ({
+    name: `Sheet ${index + 1}`,
+    path
+  }))
 }
 
 function extractXlsxFromZip(entries: Map<string, Buffer>): {
@@ -654,65 +853,87 @@ function extractXlsxFromZip(entries: Map<string, Buffer>): {
     const siRegex = /<si\b[^>]*>([\s\S]*?)<\/si>/g
     let siMatch: RegExpExecArray | null
     while ((siMatch = siRegex.exec(sstXml)) !== null) {
+      const siBody = siMatch[1]!.replace(/<rPh\b[^>]*>[\s\S]*?<\/rPh>/g, '')
       const parts: string[] = []
       const tRegex = /<t\b[^>]*>([\s\S]*?)<\/t>/g
       let tMatch: RegExpExecArray | null
-      while ((tMatch = tRegex.exec(siMatch[1]!)) !== null) {
+      while ((tMatch = tRegex.exec(siBody)) !== null) {
         parts.push(decodeXmlEntities(tMatch[1]!))
       }
       sharedStrings.push(parts.join(''))
     }
   }
 
-  const sheetPaths = [...entries.keys()]
-    .filter((k) => /^xl\/worksheets\/sheet\d+\.xml$/.test(k))
-    .sort((a, b) => {
-      const na = Number(/sheet(\d+)\.xml$/.exec(a)![1])
-      const nb = Number(/sheet(\d+)\.xml$/.exec(b)![1])
-      return na - nb
-    })
-
-  if (sheetPaths.length === 0) {
+  const sheetSpecs = resolveXlsxSheets(entries)
+  if (sheetSpecs.length === 0) {
     throw new ExtractionSecurityError('invalid_archive', 'XLSX archive has no worksheets')
   }
 
   const sheets: Array<{ name: string; rows: string[][] }> = []
   const textParts: string[] = []
 
-  for (let i = 0; i < sheetPaths.length; i += 1) {
-    const path = sheetPaths[i]!
-    const xml = entries.get(path)!.toString('utf8')
+  for (const spec of sheetSpecs) {
+    const xml = entries.get(spec.path)!.toString('utf8')
     const rows: string[][] = []
     const rowRegex = /<row\b[^>]*>([\s\S]*?)<\/row>/g
     let rMatch: RegExpExecArray | null
     while ((rMatch = rowRegex.exec(xml)) !== null) {
       const cells: string[] = []
-      const cellRegex = /<c\b([^>]*)>([\s\S]*?)<\/c>/g
+      let seqIdx = 0
+      const cellRegex = /<c\b([^>]*?)(?:\/>|>([\s\S]*?)<\/c>)/g
       let cMatch: RegExpExecArray | null
       while ((cMatch = cellRegex.exec(rMatch[1]!)) !== null) {
         const attrs = cMatch[1]!
-        const inner = cMatch[2]!
-        const typeMatch = /\bt="([^"]+)"/.exec(attrs)
-        const cellType = typeMatch?.[1]
+        const inner = cMatch[2] ?? ''
+        const cellRef = extractXmlAttr(attrs, 'r')
+        const cellType = extractXmlAttr(attrs, 't')
+        const targetIdx = parseXlsxColRef(cellRef) ?? seqIdx
+        seqIdx = Math.max(seqIdx + 1, targetIdx + 1)
+
+        let value = ''
         if (cellType === 'inlineStr') {
-          const tMatch = /<t\b[^>]*>([\s\S]*?)<\/t>/.exec(inner)
-          cells.push(tMatch ? decodeXmlEntities(tMatch[1]!) : '')
+          const isBody = inner.replace(/<rPh\b[^>]*>[\s\S]*?<\/rPh>/g, '')
+          const parts: string[] = []
+          const tRegex = /<t\b[^>]*>([\s\S]*?)<\/t>/g
+          let tMatch: RegExpExecArray | null
+          while ((tMatch = tRegex.exec(isBody)) !== null) {
+            parts.push(decodeXmlEntities(tMatch[1]!))
+          }
+          value = parts.join('')
         } else {
           const vMatch = /<v\b[^>]*>([\s\S]*?)<\/v>/.exec(inner)
           const rawVal = vMatch ? decodeXmlEntities(vMatch[1]!) : ''
-          if (cellType === 's') {
+          if (cellType === 's' && rawVal.length > 0) {
             const idx = Number(rawVal)
-            cells.push(Number.isInteger(idx) && sharedStrings[idx] !== undefined ? sharedStrings[idx]! : rawVal)
+            value = Number.isInteger(idx) && sharedStrings[idx] !== undefined ? sharedStrings[idx]! : rawVal
+          } else if (cellType === 'b') {
+            value = rawVal === '1' ? 'TRUE' : rawVal === '0' ? 'FALSE' : rawVal
+          } else if (rawVal.length > 0) {
+            value = rawVal
           } else {
-            cells.push(rawVal)
+            const fMatch = /<f\b[^>]*>([\s\S]*?)<\/f>/.exec(inner)
+            if (fMatch) {
+              const formula = decodeXmlEntities(fMatch[1]!).trim()
+              if (formula.length > 0) value = `=${formula}`
+            }
           }
         }
+
+        if (targetIdx >= 0 && targetIdx < MAX_XLSX_COLS) {
+          cells[targetIdx] = value
+        }
       }
-      if (cells.some((c) => c.length > 0)) rows.push(cells)
+
+      let lastNonEmpty = cells.length - 1
+      while (lastNonEmpty >= 0 && (!cells[lastNonEmpty] || cells[lastNonEmpty]!.length === 0)) {
+        lastNonEmpty -= 1
+      }
+      if (lastNonEmpty >= 0) {
+        rows.push(Array.from({ length: lastNonEmpty + 1 }, (_, i) => cells[i] ?? ''))
+      }
     }
-    const name = `Sheet ${i + 1}`
-    sheets.push({ name, rows })
-    textParts.push(`## ${name}`, ...rows.map((r) => r.join('\t')))
+    sheets.push({ name: spec.name, rows })
+    textParts.push(`## ${spec.name}`, ...rows.map((r) => r.join('\t')))
   }
 
   return { text: textParts.join('\n'), sheets }
@@ -760,13 +981,13 @@ function extractPptxFromZip(entries: Map<string, Buffer>): {
   return { text: textParts.join('\n\n'), slides }
 }
 
-export function extractDocumentContent(input: {
+export async function extractDocumentContent(input: {
   buffer: Buffer
   mimeType?: string
   filename: string
   documentId?: string
   limits?: ZipSafetyLimits
-}): ExtractedDocument {
+}): Promise<ExtractedDocument> {
   const mimeType = inferMimeType(input.filename, input.mimeType)
   const limits = input.limits ?? DEFAULT_ZIP_LIMITS
   const frame = (text: string) =>
@@ -876,7 +1097,7 @@ export function extractDocumentContent(input: {
   }
 
   if (mimeType === 'application/pdf') {
-    const pdf = extractPdf(input.buffer, limits)
+    const pdf = await extractPdf(input.buffer, limits)
     const text = pdf.text || `PDF document ${input.filename} (${pdf.pageCount} page(s))`
     return {
       kind: 'pdf',
