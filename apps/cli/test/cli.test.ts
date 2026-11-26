@@ -21,7 +21,7 @@ import { generateToken, hashToken, principalForToken } from '@opendkg/identity'
 import { doctor } from '../src/doctor.js'
 import { init } from '../src/init.js'
 import { join, setup } from '../src/onboard.js'
-import { serve } from '../src/serve.js'
+import { checkDatabaseReady, serve } from '../src/serve.js'
 import { generateServiceConfig, writeServiceConfig } from '../src/service.js'
 import { exportToFile, importFromFile } from '../src/transfer.js'
 
@@ -255,6 +255,10 @@ describe('opendkg setup, join, and serve (#47)', () => {
       expect(health.status).toBe(200)
       expect(await health.json()).toEqual({ status: 'ok', version: '0.0.0' })
 
+      const ready = await fetch(`${running.url}/readyz`)
+      expect(ready.status).toBe(200)
+      expect(await ready.json()).toEqual({ status: 'ready' })
+
       const workspacesRes = await fetch(`${running.url}/api/v1/workspaces`, {
         headers: { authorization: `Bearer ${setupResult.token}` }
       })
@@ -300,6 +304,48 @@ describe('opendkg setup, join, and serve (#47)', () => {
       expect(secondStatus.encryptionPublicKey).toBe(firstStatusRes.encryptionPublicKey)
     } finally {
       await s2.close()
+    }
+  })
+
+  it('/readyz returns 503 when the database handle fails readiness probe', async () => {
+    const path = dbPath()
+    await init({ databaseUrl: path })
+    const handle = openSqliteDatabase(path)
+    const server = createApiServer({
+      version: '0.0.0',
+      store: createNodeStore(handle),
+      identity: createIdentityStore(handle),
+      teams: createTeamStore(handle),
+      proposals: createProposalStore(handle),
+      tasks: createTaskStore(handle),
+      github: createGithubStore(handle),
+      ledger: createLedgerStore(handle),
+      notes: createNoteStore(handle),
+      isReady: () => checkDatabaseReady(handle)
+    })
+
+    await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve))
+    try {
+      const { port } = server.address() as AddressInfo
+      const base = `http://127.0.0.1:${port}`
+
+      expect(await checkDatabaseReady(handle)).toBe(true)
+      const ok = await fetch(`${base}/readyz`)
+      expect(ok.status).toBe(200)
+      expect(await ok.json()).toEqual({ status: 'ready' })
+
+      handle.raw.close()
+      expect(await checkDatabaseReady(handle)).toBe(false)
+      const down = await fetch(`${base}/readyz`)
+      expect(down.status).toBe(503)
+      expect(await down.json()).toMatchObject({ status: 503 })
+    } finally {
+      await new Promise<void>((resolve) => server.close(() => resolve()))
+      try {
+        handle.raw.close()
+      } catch {
+        // already closed in test body
+      }
     }
   })
 

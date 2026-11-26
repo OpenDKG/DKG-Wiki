@@ -11,7 +11,7 @@ function arg(name) {
 
 async function main() {
   const baseUrl = arg('url') ?? process.env.DKG_URL
-  const apiKey = arg('api-key') ?? process.env.DKG_API_KEY
+  const apiKey = arg('api-key') ?? process.env.DKG_API_KEY ?? process.env.DKG_TOKEN
   if (!baseUrl || !baseUrl.trim()) {
     console.error('Usage: tsx scripts/dkg-live-smoke.mjs --url <http://host:8900> [--api-key <key>] (or set DKG_URL)')
     process.exit(1)
