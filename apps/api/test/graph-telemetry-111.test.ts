@@ -1,7 +1,7 @@
 import { generateKeyPairSync } from 'node:crypto'
-import { createServer, type Server } from 'node:http'
+import type { Server } from 'node:http'
 import type { AddressInfo } from 'node:net'
-import { afterEach, describe, expect, it } from 'vitest'
+import { afterEach, describe, expect, it, vi } from 'vitest'
 import WebSocket from 'ws'
 import {
   createDocumentStore,
@@ -27,7 +27,8 @@ import {
   buildAckPayload,
   createFederationNodeIdentity,
   signAck,
-  signFederationAck
+  signFederationAck,
+  verifyDeltaBundleSignature
 } from '@opendkg/dkg-memory'
 import { generateToken, hashToken } from '@opendkg/identity'
 import type { WorkspaceGraphResponse } from '../src/routes/graph.js'
@@ -705,9 +706,13 @@ describe('Visual DKG Knowledge Graph API & live sync telemetry (#111)', () => {
       content: pageB.body
     })
 
-    // Trigger federation signed push via HTTP (goes through proxied federationEngine)
+    // Trigger federation signed push via HTTP (goes through proxied federationEngine).
+    // The server runs with strict federation rules, which require an HTTPS relay on a public
+    // address. 192.0.2.0/24 is reserved for documentation and is never routed; the relay itself
+    // is stood in for at the fetch boundary below.
     const remoteIdentity = createFederationNodeIdentity('remote-peer-1')
-    await fetch(`${f.base}/api/v1/federation/peers`, {
+    const relayUrl = 'https://192.0.2.10'
+    const pinPeerRes = await fetch(`${f.base}/api/v1/federation/peers`, {
       method: 'POST',
       headers: auth(f.tokens.alice),
       body: JSON.stringify({
@@ -715,9 +720,11 @@ describe('Visual DKG Knowledge Graph API & live sync telemetry (#111)', () => {
         peerId: remoteIdentity.nodeId,
         publicKey: remoteIdentity.signingPublicKeyPem,
         encryptionPublicKey: remoteIdentity.encryptionPublicKeyPem,
-        relayUrl: 'http://127.0.0.1:4099'
+        relayUrl
       })
     })
+    // Without a pinned key the signed push below is refused, so a failed pin must show here.
+    expect(pinPeerRes.status).toBe(201)
 
     const remoteDb = openSqliteDatabase(':memory:')
     await migrate(remoteDb)
@@ -762,59 +769,46 @@ describe('Visual DKG Knowledge Graph API & live sync telemetry (#111)', () => {
       nodeIds: [replicatedNode.id]
     })
 
+    expect(verifyDeltaBundleSignature(bundle, remoteIdentity.signingPublicKeyPem)).toBe(true)
+
     const pushRes = await fetch(`${f.base}/api/v1/federation/sync/push`, {
       method: 'POST',
       headers: auth(f.tokens.alice),
       body: JSON.stringify({ bundle })
     })
     expect(pushRes.status).toBe(200)
+    expect(((await pushRes.json()) as { appliedCount: number }).appliedCount).toBeGreaterThanOrEqual(1)
 
-    // Queue + replay ACK via HTTP /federation/sync/replay against mock peer relay
-    const relayServer = createServer((req, res) => {
-      const chunks: Buffer[] = []
-      req.on('data', (c) => chunks.push(c as Buffer))
-      req.on('end', () => {
-        const body = JSON.parse(Buffer.concat(chunks).toString('utf8')) as {
-          envelope: {
-            bundleId: string
-            bundleDigest: string
-            workspaceId: string
-            lamportClock: number
-          }
+    // Queue + replay ACK via HTTP /federation/sync/push against a stand-in for the peer relay
+    const realFetch = globalThis.fetch
+    const relayRequests: Array<{ url: string; authorization: string | null }> = []
+    const relaySpy = vi.spyOn(globalThis, 'fetch').mockImplementation(async (input, init) => {
+      const url = input instanceof Request ? input.url : String(input)
+      if (!url.startsWith(`${relayUrl}/`)) return realFetch(input, init)
+      relayRequests.push({ url, authorization: new Headers(init?.headers).get('authorization') })
+      const env = (
+        JSON.parse(String(init?.body)) as {
+          envelope: { bundleId: string; bundleDigest: string; workspaceId: string; lamportClock: number }
         }
-        const env = body.envelope
-        const ack = signFederationAck(remoteIdentity, {
-          ackVersion: 1,
-          bundleId: env.bundleId,
-          bundleDigest: env.bundleDigest,
-          workspaceId: env.workspaceId,
-          peerId: remoteIdentity.nodeId,
-          peerPublicKey: remoteIdentity.signingPublicKeyPem,
-          appliedCount: 1,
-          conflictCount: 0,
-          lamportClock: env.lamportClock,
-          receivedAt: new Date().toISOString()
-        })
-        res.writeHead(200, { 'content-type': 'application/json' })
-        res.end(JSON.stringify({ status: 'applied', ack }))
-      })
-    })
-    await new Promise<void>((resolve) => relayServer.listen(0, '127.0.0.1', resolve))
-    cleanups.push(async () => new Promise<void>((resolve) => relayServer.close(() => resolve())))
-    const relayPort = (relayServer.address() as AddressInfo).port
-
-    const updatePeerRes = await fetch(`${f.base}/api/v1/federation/peers`, {
-      method: 'POST',
-      headers: auth(f.tokens.alice),
-      body: JSON.stringify({
-        workspaceId: f.wsId,
+      ).envelope
+      const ack = signFederationAck(remoteIdentity, {
+        ackVersion: 1,
+        bundleId: env.bundleId,
+        bundleDigest: env.bundleDigest,
+        workspaceId: env.workspaceId,
         peerId: remoteIdentity.nodeId,
-        publicKey: remoteIdentity.signingPublicKeyPem,
-        encryptionPublicKey: remoteIdentity.encryptionPublicKeyPem,
-        relayUrl: `http://127.0.0.1:${relayPort}`
+        peerPublicKey: remoteIdentity.signingPublicKeyPem,
+        appliedCount: 1,
+        conflictCount: 0,
+        lamportClock: env.lamportClock,
+        receivedAt: new Date().toISOString()
+      })
+      return new Response(JSON.stringify({ status: 'applied', ack }), {
+        status: 200,
+        headers: { 'content-type': 'application/json' }
       })
     })
-    expect(updatePeerRes.status).toBe(201)
+    cleanups.push(async () => relaySpy.mockRestore())
 
     const replayRes = await fetch(`${f.base}/api/v1/federation/sync/push`, {
       method: 'POST',
@@ -826,6 +820,9 @@ describe('Visual DKG Knowledge Graph API & live sync telemetry (#111)', () => {
       })
     })
     expect(replayRes.status).toBe(200)
+    expect(((await replayRes.json()) as { replay: { delivered: number } }).replay.delivered).toBe(1)
+    // Delivered once, to the pinned relay, without forwarding the caller's session token.
+    expect(relayRequests).toEqual([{ url: `${relayUrl}/api/v1/federation/relay`, authorization: null }])
 
     await waitFor(() => {
       const adminTelemetry = adminMessages.filter((m) => m.type === 'sync.telemetry')
