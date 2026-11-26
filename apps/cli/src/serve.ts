@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
 import { existsSync, readFileSync, statSync } from 'node:fs'
 import type { IncomingMessage, ServerResponse } from 'node:http'
 import type { AddressInfo } from 'node:net'
@@ -12,6 +13,7 @@ import {
   startOutboxWorker
 } from '@opendkg/api'
 import {
+  createAiSettingsStore,
   createDocumentStore,
   createFederationStore,
   createGithubStore,
@@ -25,7 +27,8 @@ import {
   createTaskStore,
   createTeamStore,
   createWhiteboardStore,
-  migrate
+  migrate,
+  type DbHandle
 } from '@opendkg/db'
 import {
   FakeDkgAdapter,
@@ -33,7 +36,7 @@ import {
   GraphComputerClient,
   HttpDkgV10Adapter,
   MemoryService,
-  createFederationNodeIdentity,
+  loadOrCreateFederationIdentity,
   type DkgAdapter,
   type FederationNodeIdentity
 } from '@opendkg/dkg-memory'
@@ -51,6 +54,10 @@ export interface ServeOptions {
   dkgAdapter?: DkgAdapter
   workerIntervalMs?: number
   federationIdentity?: FederationNodeIdentity
+  federationKeySecret?: string
+  federationRelayToken?: string
+  federationRelayAllowedHosts?: string[]
+  allowInsecureFederationDev?: boolean
 }
 
 export interface ServeHandle {
@@ -122,6 +129,20 @@ function tryServeStatic(
   return true
 }
 
+/** Probe database connectivity for `/readyz` health checks. */
+export async function checkDatabaseReady(handle: DbHandle): Promise<boolean> {
+  try {
+    if (handle.dialect === 'sqlite') {
+      handle.raw.prepare('SELECT 1').get()
+    } else {
+      await handle.pool.query('SELECT 1')
+    }
+    return true
+  } catch {
+    return false
+  }
+}
+
 /**
  * Start the modular-monolith HTTP + WebSocket server, outbox worker, and
  * optional static SPA bundle (`apps/web/dist`) from a single command.
@@ -149,6 +170,7 @@ export async function serve(options: ServeOptions = {}): Promise<ServeHandle> {
   const notebooks = createNotebookStore(handle)
   const whiteboards = createWhiteboardStore(handle)
   const documents = createDocumentStore(handle)
+  const aiSettings = createAiSettingsStore(handle)
   const storage = createObjectStorageFromEnv()
   const dkgUrl = options.dkgUrl ?? process.env.DKG_URL
   const adapter =
@@ -166,7 +188,11 @@ export async function serve(options: ServeOptions = {}): Promise<ServeHandle> {
   })
   const federationIdentity =
     options.federationIdentity ??
-    createFederationNodeIdentity(process.env.FEDERATION_NODE_ID ?? `node-${host}:${port}`)
+    (await loadOrCreateFederationIdentity({
+      federation,
+      nodeId: process.env.FEDERATION_NODE_ID ?? `node-${host}:${port}`,
+      keySecret: options.federationKeySecret ?? process.env.FEDERATION_KEY_SECRET
+    }))
   const federationEngine = new FederationSyncEngine({
     identity: federationIdentity,
     federation,
@@ -190,14 +216,24 @@ export async function serve(options: ServeOptions = {}): Promise<ServeHandle> {
     memoryStore,
     federation,
     federationEngine,
+    federationRelayToken: options.federationRelayToken ?? process.env.FEDERATION_RELAY_TOKEN,
+    federationRelayAllowedHosts:
+      options.federationRelayAllowedHosts ??
+      (process.env.FEDERATION_RELAY_ALLOWED_HOSTS ?? '')
+        .split(',')
+        .map((s) => s.trim())
+        .filter(Boolean),
+    allowInsecureFederationDev:
+      options.allowInsecureFederationDev ?? process.env.FEDERATION_ALLOW_INSECURE_DEV === 'true',
     notebooks,
     whiteboards,
     documents,
+    aiSettings,
     storage,
     graphComputer,
     githubSecret: options.githubSecret ?? process.env.GITHUB_WEBHOOK_SECRET,
     corsOrigin: options.corsOrigin ?? process.env.CORS_ORIGIN,
-    isReady: async () => true,
+    isReady: () => checkDatabaseReady(handle),
     bus
   })
 

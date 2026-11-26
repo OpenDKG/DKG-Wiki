@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
 import { useId, useMemo, useState } from 'react'
 import type { AnalyticsDailyPoint } from '../../api/types'
 

@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
 import { authorize } from '@opendkg/identity'
 import type { LedgerEventRow } from '@opendkg/db'
 import type { NodeEnvelope } from '@opendkg/shared'

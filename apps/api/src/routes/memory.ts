@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
 import type { IncomingMessage, ServerResponse } from 'node:http'
 import { canonicalJson } from '@opendkg/core'
 import type { MemoryStore, NodeStore, PeerAckRow, PrincipalRow } from '@opendkg/db'

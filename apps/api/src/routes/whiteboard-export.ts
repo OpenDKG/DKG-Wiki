@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
 import { deflateSync } from 'node:zlib'
 import * as Y from 'yjs'
 import type { WhiteboardElement } from '@opendkg/shared'

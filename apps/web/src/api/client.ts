@@ -1,6 +1,8 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
 import type {
   AgentRow,
   AnnotationItem,
+  ArchiveManifestInfo,
   BacklinkItem,
   DocumentDetailResponse,
   DocumentExtractionRow,
@@ -25,6 +27,7 @@ import type {
   LedgerVerifyResult,
   LinkRelation,
   MemberRow,
+  MemoryRehydrateResult,
   ModuleRow,
   ModuleSubscriptionRow,
   ModuleSummaryRow,
@@ -58,6 +61,10 @@ import type {
   SmartCardLabel,
   StructuredNoteMeta,
   StudioArtifactKind,
+  SynthesisMode,
+  AiEndpointClass,
+  AiSettingsResponse,
+  LlmEgressPolicy,
   TreeNode,
   VerificationStatus,
   WasmKernelMetadata,
@@ -308,7 +315,7 @@ export class ApiClient {
   updateNode(
     id: string,
     version: number,
-    patch: { title?: string; body?: string; status?: string; meta?: Record<string, unknown> }
+    patch: { key?: string; title?: string; body?: string; status?: string; meta?: Record<string, unknown> }
   ): Promise<NodeEnvelope> {
     return this.request(`/api/v1/nodes/${encodeURIComponent(id)}`, {
       method: 'PATCH',
@@ -341,6 +348,20 @@ export class ApiClient {
 
   getProvenance(nodeId: string): Promise<ProvenanceInfo> {
     return this.request(`/api/v1/nodes/${encodeURIComponent(nodeId)}/provenance`)
+  }
+
+  publishNodeToArchive(nodeId: string): Promise<{ manifest: ArchiveManifestInfo; node: NodeEnvelope }> {
+    return this.request(`/api/v1/nodes/${encodeURIComponent(nodeId)}/publish`, {
+      method: 'POST',
+      body: JSON.stringify({})
+    })
+  }
+
+  rehydrateMemory(revisionId: string): Promise<MemoryRehydrateResult> {
+    return this.request('/api/v1/memory/rehydrate', {
+      method: 'POST',
+      body: JSON.stringify({ revisionId })
+    })
   }
 
   getBacklinks(nodeId: string): Promise<{ items: BacklinkItem[] }> {
@@ -821,11 +842,36 @@ export class ApiClient {
   askNotebook(
     notebookId: string,
     question: string
-  ): Promise<{ userMessage: NotebookMessageRow; assistantMessage: NotebookMessageRow; citations: NotebookCitation[] }> {
+  ): Promise<{
+    userMessage: NotebookMessageRow
+    assistantMessage: NotebookMessageRow
+    citations: NotebookCitation[]
+    mode?: SynthesisMode
+    provider?: string | null
+    model?: string | null
+    egressPolicy?: LlmEgressPolicy
+    endpointClass?: AiEndpointClass
+  }> {
     return this.request(`/api/v1/notebooks/${encodeURIComponent(notebookId)}/chat`, {
       method: 'POST',
       body: JSON.stringify({ question })
     })
+  }
+
+  getAiSettings(workspaceId: string, moduleId?: string | null): Promise<AiSettingsResponse> {
+    const params = new URLSearchParams({ workspaceId })
+    if (moduleId) params.set('moduleId', moduleId)
+    return this.request(`/api/v1/ai/settings?${params.toString()}`)
+  }
+
+  /** Workspace-level when `moduleId` is absent; a module override can only narrow the workspace policy. */
+  setAiEgressPolicy(input: {
+    workspaceId: string
+    moduleId?: string | null
+    llmEgressPolicy: LlmEgressPolicy | null
+    consent?: boolean
+  }): Promise<AiSettingsResponse> {
+    return this.request('/api/v1/ai/settings', { method: 'PUT', body: JSON.stringify(input) })
   }
 
   pinNotebookNote(
@@ -846,6 +892,11 @@ export class ApiClient {
     title: string
     body: string
     citations: NotebookCitation[]
+    mode?: SynthesisMode
+    provider?: string | null
+    model?: string | null
+    egressPolicy?: LlmEgressPolicy
+    endpointClass?: AiEndpointClass
     notebookNote?: NotebookNoteRow
     node?: NodeEnvelope
   }> {

@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
 import * as Y from 'yjs'
 import type { PoolClient } from 'pg'
 import { uuidv7 } from '@opendkg/core'

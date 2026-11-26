@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
 import {
   DKG_RDF_LITERAL_SAFE_MUTF8_BYTES,
   chunkMarkdown,

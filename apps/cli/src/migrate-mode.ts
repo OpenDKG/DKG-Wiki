@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
 import { canonicalJson, sha256Hex } from '@opendkg/core'
 import {
   createFederationStore,

@@ -64,6 +64,13 @@ Requirements: 2 vCPU, 4 GB RAM, 20 GB disk for a five-person team. Add 100 MB pe
 | `GITHUB_APP_ID`, `GITHUB_PRIVATE_KEY_PATH`, `GITHUB_WEBHOOK_SECRET` | optional | GitHub integration |
 | `STORAGE_KIND`, `STORAGE_PATH` / `S3_*` | yes | files |
 | `PORT`, `HOST` | no | defaults 3929, 127.0.0.1 |
+| `OPENDKG_LLM_PROVIDER`, `OPENDKG_LLM_MODEL`, `OPENDKG_EMBED_MODEL` | no | built-in AI: `openai`, `anthropic`, `gemini`, `ollama`; unset = deterministic extractive fallback, no network |
+| `OPENDKG_LLM_API_KEY` (or `OPENAI_API_KEY` / `ANTHROPIC_API_KEY` / `GEMINI_API_KEY`), `OPENDKG_LLM_BASE_URL` | no | developer API key and endpoint; consumer tokens and non-allowlisted hosts are refused |
+| `OPENDKG_LLM_ALLOW_PRIVATE_URL`, `OPENDKG_LLM_ALLOW_CUSTOM_GATEWAY` | no | private-LAN local runtime opt-in; enterprise gateway opt-in |
+| `OPENDKG_MASTER_SECRET` / `OPENDKG_MASTER_SECRET_FILE` | for BYOK | ≥ 32 characters; encrypts per-workspace/per-user BYOK keys. Never stored in the database or backups: keep it in your secret store; losing it makes stored BYOK ciphertext unreadable (re-enter the keys) |
+| `OPENDKG_ENRICH_URL`, `OPENDKG_ENRICH_API_KEY` | no | optional enrichment webhook, same allowlist and egress policy |
+
+AI egress defaults to `local_only` per workspace; an admin must choose `byok_approved` and record consent before any external API is called (`PUT /api/v1/ai/settings`). See [`PROVIDER_TOS_COMPLIANCE.md`](PROVIDER_TOS_COMPLIANCE.md) and ADR-0019. AI settings and BYOK keys are deployment-local: they are excluded from the logical export used by `opendkg export`, the restore drill and Local → Self-hosted migration (§6, §8), so after those you re-enter keys and re-grant consent. A physical backup (`pg_dump`, SQLite file) contains the BYOK ciphertext only and is useless without `OPENDKG_MASTER_SECRET`.
 
 Invalid configuration fails at startup with the variable name and the reason. The app never starts in a half-configured state.
 

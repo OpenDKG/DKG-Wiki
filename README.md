@@ -2,7 +2,7 @@
 
 **A lightweight, collaborative human-and-AI workspace where small teams and their agents share verifiable project memory.**
 
-Repository: `OpenDKG/DKG-Wiki` · Organization: OpenDKG · License: Apache-2.0
+Repository: `OpenDKG/DKG-Wiki` · Organization: OpenDKG · License: GPL-3.0-or-later
 
 > This is a **new product**. The repository previously shipped `wikijs-dkg`, a Wiki.js ↔ OriginTrail DKG bridge. That bridge has been **removed** — it is not the product and will not be implemented. Its code and history remain in git for reference only. The workspace is specified in `docs/architecture/`; the first foundation slice (workspace layout, entity model, core primitives, API skeleton, CI) is landing under [#39](https://github.com/OpenDKG/DKG-Wiki/issues/39).
 
@@ -228,4 +228,4 @@ Read the wave you are working in before opening a pull request. A change that ad
 
 ## License
 
-Licensed under the Apache License 2.0 (see `LICENSE`).
+Licensed under **GPL-3.0-or-later** (see `LICENSE`, `NOTICE` and `docs/LICENSING.md`). Earlier versions were released under Apache-2.0 and stay available under it.

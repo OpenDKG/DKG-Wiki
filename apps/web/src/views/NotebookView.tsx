@@ -1,14 +1,20 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
 import { useCallback, useEffect, useMemo, useRef, useState, type FormEvent } from 'react'
 import { formatErrorSentence, type ApiClient } from '../api/client'
+import { AiEgressBanner } from '../components/AiEgressBanner'
 import type {
+  AiEndpointClass,
+  LlmEgressPolicy,
   NodeEnvelope,
+  NotebookAiStatus,
   NotebookChunkRow,
   NotebookCitation,
   NotebookMessageRow,
   NotebookNoteRow,
   NotebookRow,
   NotebookSourceRow,
-  StudioArtifactKind
+  StudioArtifactKind,
+  SynthesisMode
 } from '../api/types'
 
 interface NotebookViewProps {
@@ -36,12 +42,48 @@ const SYNC_LABELS: Record<NotebookSourceRow['syncStatus'], string> = {
   error: 'Error'
 }
 
+interface ModeBadgeInfo {
+  mode: SynthesisMode
+  provider?: string | null
+  model?: string | null
+  endpointClass?: AiEndpointClass
+  egressPolicy?: LlmEgressPolicy
+}
+
+function SynthesisModeBadge({ info }: { info: ModeBadgeInfo }) {
+  const isLlm = info.mode === 'llm_synthesized'
+  const detail = info.provider
+    ? `${info.provider}${info.model ? ` (${info.model})` : ''}`
+    : isLlm
+      ? 'Configured LLM provider'
+      : 'Local deterministic extractive synthesis'
+  return (
+    <span
+      data-synthesis-mode={info.mode}
+      data-endpoint-class={info.endpointClass}
+      data-egress-policy={info.egressPolicy}
+      title={detail}
+      className="inline-flex items-center px-1.5 py-0.5 rounded border text-[10px] font-mono"
+      style={{
+        borderColor: isLlm ? 'var(--accent)' : 'var(--border)',
+        color: isLlm ? 'var(--accent)' : 'var(--text-secondary)',
+        backgroundColor: 'var(--surface-2)'
+      }}
+    >
+      {isLlm ? 'LLM synthesized' : 'Extractive fallback'}
+    </span>
+  )
+}
+
 export function NotebookView(props: NotebookViewProps) {
   const [notebooks, setNotebooks] = useState<NotebookRow[]>([])
   const [activeNotebook, setActiveNotebook] = useState<NotebookRow | null>(null)
   const [sources, setSources] = useState<NotebookSourceRow[]>([])
   const [messages, setMessages] = useState<NotebookMessageRow[]>([])
   const [notebookNotes, setNotebookNotes] = useState<NotebookNoteRow[]>([])
+  const [aiStatus, setAiStatus] = useState<NotebookAiStatus | null>(null)
+  const [messageModes, setMessageModes] = useState<Record<string, ModeBadgeInfo>>({})
+  const [noteModes, setNoteModes] = useState<Record<string, ModeBadgeInfo>>({})
 
   const [centerTab, setCenterTab] = useState<'chat' | 'editor'>('chat')
   const [prompt, setPrompt] = useState('')
@@ -65,6 +107,7 @@ export function NotebookView(props: NotebookViewProps) {
       setSources(detail.sources)
       setMessages(detail.messages)
       setNotebookNotes(detail.notes)
+      setAiStatus(detail.aiStatus ?? null)
       setEditorDraft(detail.notebook.editorDraft)
       setInspectedChunk(null)
     },
@@ -220,6 +263,24 @@ export function NotebookView(props: NotebookViewProps) {
     }
   }
 
+  const changeEgressPolicy = async (policy: LlmEgressPolicy, consent: boolean) => {
+    if (!activeNotebook) return
+    setBusy(true)
+    setError(null)
+    try {
+      await props.api.setAiEgressPolicy({
+        workspaceId: props.workspaceId,
+        llmEgressPolicy: policy,
+        consent
+      })
+      await hydrateNotebook(activeNotebook.id)
+    } catch (err) {
+      setError(formatErrorSentence(err))
+    } finally {
+      setBusy(false)
+    }
+  }
+
   const askGrounded = async (event: FormEvent) => {
     event.preventDefault()
     if (!prompt.trim() || !activeNotebook) return
@@ -229,6 +290,17 @@ export function NotebookView(props: NotebookViewProps) {
     setError(null)
     try {
       const res = await props.api.askNotebook(activeNotebook.id, question)
+      const resolvedMode: SynthesisMode = res.mode ?? aiStatus?.mode ?? 'extractive_fallback'
+      setMessageModes((prev) => ({
+        ...prev,
+        [res.assistantMessage.id]: {
+          mode: resolvedMode,
+          provider: res.provider ?? (resolvedMode === 'llm_synthesized' ? aiStatus?.provider ?? null : null),
+          model: res.model ?? (resolvedMode === 'llm_synthesized' ? aiStatus?.model ?? null : null),
+          endpointClass: res.endpointClass ?? aiStatus?.endpointClass,
+          egressPolicy: res.egressPolicy ?? aiStatus?.egressPolicy
+        }
+      }))
       setMessages((prev) => [...prev, res.userMessage, res.assistantMessage])
     } catch (err) {
       setPrompt(question)
@@ -291,6 +363,18 @@ export function NotebookView(props: NotebookViewProps) {
     try {
       const res = await props.api.generateNotebookStudio(activeNotebook.id, kind)
       if (res.notebookNote) {
+        const resolvedMode: SynthesisMode = res.mode ?? aiStatus?.mode ?? 'extractive_fallback'
+        const noteId = res.notebookNote.id
+        setNoteModes((prev) => ({
+          ...prev,
+          [noteId]: {
+            mode: resolvedMode,
+            provider: res.provider ?? (resolvedMode === 'llm_synthesized' ? aiStatus?.provider ?? null : null),
+            model: res.model ?? (resolvedMode === 'llm_synthesized' ? aiStatus?.model ?? null : null),
+            endpointClass: res.endpointClass ?? aiStatus?.endpointClass,
+            egressPolicy: res.egressPolicy ?? aiStatus?.egressPolicy
+          }
+        }))
         setNotebookNotes((prev) => [res.notebookNote!, ...prev])
       }
       await props.onCreatedNote()
@@ -487,6 +571,7 @@ export function NotebookView(props: NotebookViewProps) {
             >
               + New
             </button>
+            {aiStatus && <SynthesisModeBadge info={aiStatus} />}
           </div>
           <div className="flex gap-1" role="tablist">
             <button
@@ -517,6 +602,7 @@ export function NotebookView(props: NotebookViewProps) {
             </button>
           </div>
         </div>
+        <AiEgressBanner status={aiStatus} busy={busy} onChangePolicy={changeEgressPolicy} />
 
         {centerTab === 'chat' ? (
           <div className="flex-1 flex flex-col justify-between p-4 gap-3 overflow-y-auto">
@@ -526,7 +612,23 @@ export function NotebookView(props: NotebookViewProps) {
                   Ask a question grounded only in the checked sources on the left.
                 </p>
               ) : (
-                messages.map((entry) => (
+                messages.map((entry) => {
+                  const assistantModeInfo: ModeBadgeInfo | null =
+                    entry.role !== 'assistant'
+                      ? null
+                      : messageModes[entry.id] ??
+                        (entry.mode
+                          ? { mode: entry.mode, provider: entry.provider, model: entry.model }
+                          : aiStatus
+                            ? {
+                                mode: aiStatus.mode,
+                                provider: aiStatus.provider,
+                                model: aiStatus.model,
+                                endpointClass: aiStatus.endpointClass,
+                                egressPolicy: aiStatus.egressPolicy
+                              }
+                            : null)
+                  return (
                   <div
                     key={entry.id}
                     className="rounded-[10px] border p-3 text-xs space-y-2"
@@ -535,6 +637,14 @@ export function NotebookView(props: NotebookViewProps) {
                       borderColor: 'var(--border)'
                     }}
                   >
+                    {assistantModeInfo && (
+                      <div className="flex items-center justify-between gap-2">
+                        <span className="text-[10px] uppercase tracking-wider" style={{ color: 'var(--text-disabled)' }}>
+                          Answer
+                        </span>
+                        <SynthesisModeBadge info={assistantModeInfo} />
+                      </div>
+                    )}
                     <p className="whitespace-pre-wrap">{entry.body}</p>
                     {entry.citations.length > 0 && (
                       <div className="flex flex-wrap gap-1.5 items-center pt-1">
@@ -564,7 +674,8 @@ export function NotebookView(props: NotebookViewProps) {
                       </div>
                     )}
                   </div>
-                ))
+                  )
+                })
               )}
 
               {inspectedChunk && (
@@ -682,30 +793,54 @@ export function NotebookView(props: NotebookViewProps) {
           <h3 className="text-xs uppercase tracking-wider font-semibold" style={{ color: 'var(--text-secondary)' }}>
             Saved Notes ({notebookNotes.length})
           </h3>
-          {notebookNotes.slice(0, 8).map((note) => (
-            <div
-              key={note.id}
-              className="rounded-[6px] border p-2 text-xs space-y-1"
-              style={{ backgroundColor: 'var(--surface-2)', borderColor: 'var(--border)' }}
-            >
-              <div className="font-medium truncate">{note.title}</div>
-              {note.promotedSourceId ? (
-                <span className="text-[11px]" style={{ color: 'var(--text-disabled)' }}>
-                  Promoted to sources
-                </span>
-              ) : (
-                <button
-                  type="button"
-                  disabled={busy}
-                  onClick={() => void promoteNote(note.id)}
-                  className="text-[11px] cursor-pointer"
-                  style={{ color: 'var(--accent)' }}
-                >
-                  Promote to selected sources
-                </button>
-              )}
-            </div>
-          ))}
+          {notebookNotes.slice(0, 8).map((note) => {
+            const noteNodeMeta = note.noteNodeId
+              ? (props.notes.find((n) => n.id === note.noteNodeId)?.meta as
+                  | { synthesisMode?: SynthesisMode; synthesisProvider?: string | null; synthesisModel?: string | null }
+                  | undefined)
+              : undefined
+            const studioModeInfo: ModeBadgeInfo | null = note.originType.startsWith('studio_')
+              ? noteModes[note.id] ??
+                (note.mode
+                  ? { mode: note.mode, provider: note.provider, model: note.model }
+                  : noteNodeMeta?.synthesisMode
+                    ? {
+                        mode: noteNodeMeta.synthesisMode,
+                        provider: noteNodeMeta.synthesisProvider ?? null,
+                        model: noteNodeMeta.synthesisModel ?? null
+                      }
+                    : null)
+              : null
+            return (
+              <div
+                key={note.id}
+                className="rounded-[6px] border p-2 text-xs space-y-1"
+                style={{ backgroundColor: 'var(--surface-2)', borderColor: 'var(--border)' }}
+              >
+                <div className="font-medium truncate">{note.title}</div>
+                {studioModeInfo && (
+                  <div>
+                    <SynthesisModeBadge info={studioModeInfo} />
+                  </div>
+                )}
+                {note.promotedSourceId ? (
+                  <span className="text-[11px]" style={{ color: 'var(--text-disabled)' }}>
+                    Promoted to sources
+                  </span>
+                ) : (
+                  <button
+                    type="button"
+                    disabled={busy}
+                    onClick={() => void promoteNote(note.id)}
+                    className="text-[11px] cursor-pointer"
+                    style={{ color: 'var(--accent)' }}
+                  >
+                    Promote to selected sources
+                  </button>
+                )}
+              </div>
+            )
+          })}
         </div>
       </div>
     </section>

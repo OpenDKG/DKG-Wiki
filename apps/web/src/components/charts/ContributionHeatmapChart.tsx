@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
 import { useMemo, useState } from 'react'
 import type { AnalyticsContributor, HeatmapCell, MemberRow, ModuleRow } from '../../api/types'
 

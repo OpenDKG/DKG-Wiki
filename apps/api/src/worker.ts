@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
 import type { NodeStore, OutboxClaim } from '@opendkg/db'
 
 export type OutboxHandler = (claim: OutboxClaim) => Promise<void>

@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
 import type { Server } from 'node:http'
 
 export interface WhiteboardAwarenessPayload {

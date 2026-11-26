@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
 export * from './schema.js'
 export * from './client.js'
 export * from './store/index.js'
@@ -13,4 +14,5 @@ export * from './store/notebooks.js'
 export * from './store/whiteboards.js'
 export * from './store/federation.js'
 export * from './store/documents.js'
+export * from './store/ai-settings.js'
 export * from './export.js'
