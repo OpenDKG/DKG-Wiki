@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
 import Database from 'better-sqlite3'
 import { drizzle as sqliteDrizzle, type BetterSQLite3Database } from 'drizzle-orm/better-sqlite3'
 import { drizzle as pgDrizzle, type NodePgDatabase } from 'drizzle-orm/node-postgres'

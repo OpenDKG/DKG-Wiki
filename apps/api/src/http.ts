@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
 import type { IncomingMessage, ServerResponse } from 'node:http'
 import type {
   DocumentStore,

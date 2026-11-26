@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
 import type { NodeEnvelope, NodeType } from '@opendkg/shared'
 import type { DbHandle } from '../client.js'
 import { buildFtsQuery, normalizeTimestamp, readJson } from './contract.js'

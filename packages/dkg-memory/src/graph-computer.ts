@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
 import { randomUUID } from 'node:crypto'
 import { canonicalDigest, canonicalJson, chunkMarkdown, contentHash, sha256Hex, type Chunk } from '@opendkg/core'
 import type { NodeEnvelope, NodeRevision } from '@opendkg/shared'

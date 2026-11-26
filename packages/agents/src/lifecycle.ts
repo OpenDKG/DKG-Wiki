@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
 /**
  * Task lifecycle and handoff rules from 05-AGENT_COLLABORATION_ARCHITECTURE.
  * Pure functions: the API supplies the node, the actor and the evidence.

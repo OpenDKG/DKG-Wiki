@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
 import type { NodeEnvelope, NodeLink, NodeRevision } from '@opendkg/shared'
 
 export class OpenDkgError extends Error {

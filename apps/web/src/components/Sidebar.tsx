@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
 import type { ModuleRow, ProjectRow, WorkspaceRow } from '../api/types'
 import type { AppRoute } from '../lib/routes'
 import {

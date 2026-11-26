@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
 import { createIdentityStore } from '@opendkg/db'
 import { init, openFromUrl, type InitOptions, type InitResult } from './init.js'
 

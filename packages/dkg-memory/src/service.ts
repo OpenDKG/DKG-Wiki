@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
 import { contentHash } from '@opendkg/core'
 import type { ArchiveManifestRow, MemoryReceipt, MemoryStore, PeerRow } from '@opendkg/db'
 import type { DeliveryState, Fidelity } from '@opendkg/shared'

@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
 import type { DbHandle } from './client.js'
 
 /** Parents before children so a plain INSERT sequence satisfies every foreign key. */

@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
 import { sha256Hex } from './hash.js'
 
 /** DKG RDF literal ceiling for one term, in Java modified UTF-8 bytes. */

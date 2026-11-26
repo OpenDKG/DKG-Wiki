@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
 export * from './acks.js'
 export * from './adapter.js'
 export * from './federation.js'

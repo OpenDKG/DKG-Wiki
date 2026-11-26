@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
 import { StdioServerTransport } from '@modelcontextprotocol/sdk/server/stdio.js'
 import { OpenDkgClient } from './client.js'
 import { createMcpServer } from './server.js'

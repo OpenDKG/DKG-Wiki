@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
 import type { SmartCardLabel } from './entity.js'
 
 export type WhiteboardElementKind =

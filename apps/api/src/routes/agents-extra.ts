@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
 import { asRecord, optionalString, readJsonBody, sendJson, sendProblem, type RouteContext } from '../http.js'
 import type { AgentPresence } from '../presence.js'
 

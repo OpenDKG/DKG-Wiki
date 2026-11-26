@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
 import { pathToFileURL } from 'node:url'
 import { runDkgLiveSmoke } from '../packages/dkg-memory/src/index.js'
 
