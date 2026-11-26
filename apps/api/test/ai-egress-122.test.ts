@@ -1,6 +1,6 @@
 import { createServer, type IncomingMessage, type ServerResponse } from 'node:http'
 import type { AddressInfo } from 'node:net'
-import { afterEach, beforeEach, describe, expect, it } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import {
   createAiSettingsStore,
   createGithubStore,
@@ -719,6 +719,31 @@ describe('sanitized Activity Ledger audit (#122)', () => {
     expect(Object.keys(inference[0]!.payload).sort()).toEqual(
       ['endpointClass', 'egressPolicy', 'inputTokens', 'keySource', 'mode', 'model', 'moduleId', 'operation', 'outputTokens', 'provider'].sort()
     )
+  })
+
+  it('wires default aiRuntime from aiSettings when aiRuntime is omitted', async () => {
+    vi.stubEnv('OPENDKG_MASTER_SECRET', MASTER)
+    cleanups.push(async () => {
+      vi.unstubAllEnvs()
+    })
+
+    const w = await boot()
+    const settingsRes = await w.policy('alice', {
+      workspaceId: w.A.ws,
+      llmEgressPolicy: 'byok_approved',
+      consent: true
+    })
+    expect(settingsRes.status).toBe(200)
+    expect(settingsRes.json.byok.enabled).toBe(true)
+
+    const byokRes = await w.call('PUT', '/api/v1/ai/byok', 'alice', {
+      workspaceId: w.A.ws,
+      scope: 'workspace',
+      provider: 'anthropic',
+      apiKey: KEY_A
+    })
+    expect(byokRes.status).toBe(200)
+    expect(byokRes.json).toMatchObject({ scope: 'workspace', configured: true, provider: 'anthropic' })
   })
 
   it('does not audit calls that never reached a provider', async () => {
