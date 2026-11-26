@@ -4,7 +4,7 @@
 
 Repository: `OpenDKG/DKG-Wiki` · Organization: OpenDKG · License: GPL-3.0-or-later
 
-> This is a **new product**. The repository previously shipped `wikijs-dkg`, a Wiki.js ↔ OriginTrail DKG bridge. That bridge has been **removed** — it is not the product and will not be implemented. Its code and history remain in git for reference only. The workspace is specified in `docs/architecture/`; the first foundation slice (workspace layout, entity model, core primitives, API skeleton, CI) is landing under [#39](https://github.com/OpenDKG/DKG-Wiki/issues/39).
+> This is a **new product**. The repository previously shipped `wikijs-dkg`, a Wiki.js ↔ OriginTrail DKG bridge. That bridge has been **removed** — it is not the product and will not be implemented. Its code and history remain in git for reference only. The workspace is specified in `docs/architecture/` and implemented in `apps/` and `packages/`; the phase status is below.
 
 ---
 
@@ -29,6 +29,40 @@ Repository: `OpenDKG/DKG-Wiki` · Organization: OpenDKG · License: GPL-3.0-or-l
 | **Release 2 — Whiteboard, federation, rich docs** | Yjs infinite whiteboard & smart cards ([#48](https://github.com/OpenDKG/DKG-Wiki/issues/48)), hybrid P2P/relay federation ([#49](https://github.com/OpenDKG/DKG-Wiki/issues/49)), documents extraction pipeline ([#50](https://github.com/OpenDKG/DKG-Wiki/issues/50)) | Merged & Closed ([#48](https://github.com/OpenDKG/DKG-Wiki/issues/48)–[#50](https://github.com/OpenDKG/DKG-Wiki/issues/50)) |
 
 The gate is deliberate: schemas, memory contracts and permission boundaries are specified and reviewed before any production code is written.
+
+---
+
+## Quick Start
+
+Requirements: **Node.js >= 22.13**, **pnpm 11.21.0** (enable it with `corepack enable`), and a POSIX shell. No paid infrastructure is needed for local mode.
+
+### Local SQLite
+
+```bash
+corepack enable
+pnpm install
+pnpm build
+pnpm exec tsx apps/cli/src/main.ts init --workspace "My team" --slug my-team --admin "Your Name"
+pnpm exec tsx apps/cli/src/main.ts serve
+```
+
+1. `init` creates the SQLite database (`./opendkg.db` by default), the first workspace and an admin principal, then prints a JSON result. Copy the `token` value: it is the one-time bearer token and only its hash is stored.
+2. `serve` starts the API and the built Web UI on <http://127.0.0.1:3929>.
+3. Open that URL, paste the token into the **Access Token** field of the sign-in screen, and continue into the workspace.
+
+Pass `--database` (or `DATABASE_URL`) to `init` and `serve` to use another SQLite file or a `postgres://` URL. `init` refuses to run against an already-initialised database; use `pnpm exec tsx apps/cli/src/main.ts doctor` to inspect it instead.
+
+For UI development, run `pnpm dev:api` and `pnpm dev:web` in two terminals; Vite serves <http://127.0.0.1:5173> and proxies `/api`, `/healthz` and `/readyz` to the API on port 3929.
+
+### Docker Compose
+
+```bash
+POSTGRES_PASSWORD=change-me docker compose up -d postgres
+docker compose run --rm api tsx apps/cli/src/main.ts init
+docker compose up -d
+```
+
+The `run` step prints the same one-time token; copy it before the container is removed. The stack then serves the API and Web UI on <http://127.0.0.1:3929>. Set `DKG_URL`/`DKG_API_KEY` in the environment only when you want shared DKG memory; local mode runs with SQLite/PostgreSQL alone. The optional `dkg-edge` service starts with `docker compose --profile dkg up -d`.
 
 ---
 
@@ -122,7 +156,7 @@ opendkg-workspace/
   apps/
     api/          HTTP + WebSocket API, auth, policy evaluation
     web/          React UI: notebook, cards, wiki tree, board, whiteboard
-    cli/          setup, join, doctor, sync, backup, migrate
+    cli/          opendkg init / setup / serve / join / doctor / export / import / migrate / service
   packages/
     shared/       Unified Entity types, Zod contracts, error model
     core/         canonical JCS, chunking, revision envelopes, logging
@@ -211,9 +245,7 @@ packages/mcp        MCP server and HTTP client for external coding agents
 docs/architecture   00-12 specifications, including the founder sign-off
 ```
 
-Every request now carries `Authorization: Bearer <token>`; tokens are stored as SHA-256 hashes and resolve to a principal. The first-token bootstrap (`opendkg init`) lands with packaging at [#47](https://github.com/OpenDKG/DKG-Wiki/issues/47).
-
-Next: teams and module management endpoints, invitations and the module radar at [#41](https://github.com/OpenDKG/DKG-Wiki/issues/41), then page bodies at [#42](https://github.com/OpenDKG/DKG-Wiki/issues/42).
+Every request carries `Authorization: Bearer <token>`; tokens are stored as SHA-256 hashes and resolve to a principal. `opendkg init` creates the first workspace and prints the only plaintext copy of the first token; see [Quick Start](#quick-start).
 
 ---
 
