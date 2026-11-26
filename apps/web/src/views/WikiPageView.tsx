@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
 import { useEffect, useMemo, useState, type DragEvent } from 'react'
 import { formatErrorSentence, type ApiClient } from '../api/client'
 import type { AnnotationItem, BacklinkItem, NodeEnvelope, ProposalRow, TreeNode } from '../api/types'
@@ -62,12 +63,14 @@ function TreeBranch({
 export function WikiPageView(props: WikiPageViewProps) {
   const [tree, setTree] = useState<TreeNode[]>([])
   const [treeQuery, setTreeQuery] = useState('')
+  const [pageKey, setPageKey] = useState('')
   const [title, setTitle] = useState('')
   const [body, setBody] = useState('')
   const [proposals, setProposals] = useState<ProposalRow[]>([])
   const [backlinks, setBacklinks] = useState<BacklinkItem[]>([])
   const [annotations, setAnnotations] = useState<AnnotationItem[]>([])
   const [annotationFilter, setAnnotationFilter] = useState<'all' | 'open' | 'resolved'>('all')
+  const [activeAnnotationId, setActiveAnnotationId] = useState<string | null>(null)
   const [annotationBody, setAnnotationBody] = useState('')
   const [anchorQuote, setAnchorQuote] = useState('')
   const [lineStart, setLineStart] = useState('')
@@ -116,6 +119,7 @@ export function WikiPageView(props: WikiPageViewProps) {
 
   useEffect(() => {
     if (!currentPage) return
+    setPageKey(currentPage.key)
     setTitle(currentPage.title)
     setBody(currentPage.body)
     setProposalDraft(currentPage.body)
@@ -124,6 +128,7 @@ export function WikiPageView(props: WikiPageViewProps) {
     setLineStart('')
     setLineEnd('')
     setSelectedText(null)
+    setActiveAnnotationId(null)
     setNotice(null)
     setError(null)
     let cancelled = false
@@ -155,17 +160,33 @@ export function WikiPageView(props: WikiPageViewProps) {
 
   const savePage = async (status?: string) => {
     if (!currentPage) return
+    const trimmedKey = pageKey.trim()
+    if (!trimmedKey) {
+      setError('Page key cannot be empty.')
+      return
+    }
+    const keyChanged = trimmedKey !== currentPage.key
     setBusy(true)
     setError(null)
     setNotice(null)
     try {
-      await props.api.updateNode(currentPage.id, currentPage.version, {
+      const updated = await props.api.updateNode(currentPage.id, currentPage.version, {
+        ...(keyChanged ? { key: trimmedKey } : {}),
         title,
         body,
         ...(status ? { status } : {})
       })
+      if (updated.key !== currentPage.key) {
+        props.onSelectNodeKey(updated.key)
+      }
       await props.onNodeChanged()
-      setNotice(status === 'published' ? 'Published revision saved.' : 'Draft saved.')
+      setNotice(
+        status === 'published'
+          ? 'Published revision saved.'
+          : keyChanged
+            ? 'Page moved and saved.'
+            : 'Draft saved.'
+      )
     } catch (err) {
       setError(formatErrorSentence(err))
     } finally {
@@ -384,7 +405,24 @@ export function WikiPageView(props: WikiPageViewProps) {
           {/* Toolbar */}
           <div className="flex flex-wrap items-center justify-between gap-2 pb-3 border-b" style={{ borderColor: 'var(--border)' }}>
             <div className="flex items-center gap-2 text-xs" style={{ color: 'var(--text-secondary)' }}>
-              <span className="font-mono">{currentPage.key}</span>
+              <input
+                type="text"
+                value={pageKey}
+                onChange={(e) => setPageKey(e.target.value)}
+                aria-label="Page key"
+                disabled={
+                  proposeMode ||
+                  busy ||
+                  (props.principalKind !== 'human' &&
+                    ['published', 'approved', 'archived'].includes(currentPage.status))
+                }
+                className="font-mono rounded-[6px] border px-2 py-0.5 text-xs min-w-[160px]"
+                style={{
+                  backgroundColor: 'var(--surface-2)',
+                  borderColor: 'var(--border)',
+                  color: 'var(--text-primary)'
+                }}
+              />
               <span className="px-2 py-0.5 rounded border" style={{ borderColor: 'var(--border)' }}>
                 {currentPage.status} · v{currentPage.version}
               </span>
@@ -599,6 +637,12 @@ export function WikiPageView(props: WikiPageViewProps) {
                   else props.onSelectNodeKey(key)
                 }}
                 onSelectionInfo={setSelectedText}
+                annotations={annotations}
+                activeAnnotationId={activeAnnotationId}
+                onSelectAnnotation={(ann) => {
+                  setActiveAnnotationId(ann.id)
+                  if (ann.meta.resolved === true) setAnnotationFilter('all')
+                }}
               />
             </div>
           )}
@@ -728,10 +772,18 @@ export function WikiPageView(props: WikiPageViewProps) {
                   return (
                     <li
                       key={item.id}
-                      className="rounded-[8px] border p-2.5 space-y-1.5"
+                      data-annotation-card-id={item.id}
+                      data-active={activeAnnotationId === item.id ? 'true' : undefined}
+                      onClick={() => setActiveAnnotationId(item.id)}
+                      className="rounded-[8px] border p-2.5 space-y-1.5 cursor-pointer"
                       style={{
                         backgroundColor: 'var(--surface-2)',
-                        borderColor: isResolved ? 'var(--border)' : 'var(--accent)'
+                        borderColor:
+                          activeAnnotationId === item.id
+                            ? 'var(--warning)'
+                            : isResolved
+                              ? 'var(--border)'
+                              : 'var(--accent)'
                       }}
                     >
                       <div className="flex flex-wrap items-center justify-between gap-2">

@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
 import Database from 'better-sqlite3'
 import { drizzle as sqliteDrizzle, type BetterSQLite3Database } from 'drizzle-orm/better-sqlite3'
 import { drizzle as pgDrizzle, type NodePgDatabase } from 'drizzle-orm/node-postgres'
@@ -39,8 +40,13 @@ const MIGRATIONS = [
   '0010_notebooks.sql',
   '0011_whiteboards.sql',
   '0012_federation.sql',
-  '0013_documents.sql'
+  '0013_documents.sql',
+  '0014_federation_identity.sql',
+  '0016_ai_egress_byok.sql'
 ]
+
+/** Migrations applied only on PostgreSQL (e.g. optional extension enhancements). */
+const PG_ONLY_MIGRATIONS = ['0015_pgvector.sql']
 
 /** Local mode: one file, WAL, foreign keys enforced. */
 export function openSqliteDatabase(path = ':memory:'): SqliteHandle {
@@ -97,7 +103,7 @@ async function migratePg(handle: PgHandle): Promise<void> {
     const { rows } = await client.query<{ name: string }>('SELECT name FROM schema_migrations')
     const applied = new Set(rows.map((row) => row.name))
 
-    for (const name of MIGRATIONS) {
+    for (const name of [...MIGRATIONS, ...PG_ONLY_MIGRATIONS]) {
       if (applied.has(name)) continue
       const sql = readFileSync(join(migrationsDir, 'pg', name), 'utf8')
       try {

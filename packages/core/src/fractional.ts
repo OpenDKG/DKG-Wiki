@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
 /**
  * Collision-free lexicographical fractional indexing for manual note ordering.
  *

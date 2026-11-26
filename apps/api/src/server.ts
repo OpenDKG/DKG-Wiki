@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
 import { randomUUID } from 'node:crypto'
 import { createServer, type IncomingMessage, type Server } from 'node:http'
 import { canonicalJson, fractionalMidpoint, numberToPinKey, sha256Hex } from '@opendkg/core'
@@ -18,6 +19,10 @@ import {
   type VerificationStatus
 } from '@opendkg/db'
 import { GraphComputerClient } from '@opendkg/dkg-memory'
+import { createAiProvidersFromEnv } from './ai-provider.js'
+import { createByokVault, loadMasterSecret } from './ai-byok.js'
+import { createAiRuntime } from './ai-runtime.js'
+import { handleAiSettingsRoutes } from './routes/ai-settings.js'
 import { createNoteEnrichmentWorker } from './enrichment.js'
 import {
   asRecord,
@@ -33,7 +38,7 @@ import {
   type ApiOptions,
   type RouteContext
 } from './http.js'
-import { reconcileMentions } from './mentions.js'
+import { reconcileMentions, rewriteReferencesOnKeyRename } from './mentions.js'
 import { PresenceTracker } from './presence.js'
 import { ExtractionSecurityError } from './extractors.js'
 import { FileTooLargeError, StorageBackendError, StoragePathError } from './storage.js'
@@ -132,7 +137,26 @@ const VALID_NOTE_SORTS = new Set<NoteSortMode>(['pinned', 'relevance', 'updated'
 export function createApiServer(options: ApiOptions): Server {
   const { store, identity, teams, proposals, tasks, github, ledger, notes } = options
   const presence = options.presence ?? new PresenceTracker()
-  const enrichment = notes ? createNoteEnrichmentWorker({ store, notes, enricher: options.noteEnricher }) : null
+  const envAiProviders =
+    options.llmProvider === undefined || options.embeddingProvider === undefined
+      ? createAiProvidersFromEnv()
+      : null
+  const llmProvider = options.llmProvider !== undefined ? options.llmProvider : envAiProviders?.llm ?? null
+  const embeddingProvider =
+    options.embeddingProvider !== undefined ? options.embeddingProvider : envAiProviders?.embedding ?? null
+  const masterSecret = loadMasterSecret()
+  const aiRuntime =
+    options.aiRuntime ??
+    createAiRuntime({
+      settings: options.aiSettings ?? null,
+      llm: llmProvider,
+      embedding: embeddingProvider,
+      defaultSource: options.llmProvider !== undefined || options.embeddingProvider !== undefined ? 'injected' : 'env',
+      vault: masterSecret ? createByokVault(masterSecret) : null
+    })
+  const enrichment = notes
+    ? createNoteEnrichmentWorker({ store, notes, enricher: options.noteEnricher, aiRuntime })
+    : null
   let defaultGithubReconciler: GithubReconciler | undefined = options.githubReconciler
   const getGithubReconciler = (): GithubReconciler => {
     if (!defaultGithubReconciler) {
@@ -670,13 +694,13 @@ export function createApiServer(options: ApiOptions): Server {
         if (!workspaceId || !q) {
           return sendProblem(response, 400, 'missing_query', 'workspaceId and q are required')
         }
-        const moduleId = url.searchParams.get('moduleId') || undefined
-        if (await denied('read', workspaceId, moduleId)) return
-        if (moduleId && !(await verifyHierarchy(workspaceId, undefined, moduleId))) return
+        const scope = await resolveReadableScope(workspaceId, url.searchParams.get('moduleId'))
+        if (!scope.ok) return
         sendJson(response, 200, {
           items: await store.search({
             workspaceId,
-            moduleId,
+            moduleId: scope.moduleId,
+            allowedModuleIds: scope.allowedModuleIds,
             q,
             limit: parseLimitQuery(url.searchParams.get('limit'), 20)
           })
@@ -862,6 +886,15 @@ export function createApiServer(options: ApiOptions): Server {
             enrichment?.enqueue(updated.id)
           }
           await reconcileMentions({ store, identity, principalId: principal!.id, node: updated })
+          if (updated.key !== node.key) {
+            await rewriteReferencesOnKeyRename({
+              store,
+              identity,
+              principal: principal!,
+              oldKey: node.key,
+              newNode: updated
+            })
+          }
           await publishLatest(options.bus, store, updated.workspaceId)
           sendJson(response, 200, updated, { etag: `"${updated.version}"` })
           return
@@ -927,6 +960,7 @@ export function createApiServer(options: ApiOptions): Server {
             acks: prov.acks,
             latestRevision: latest
               ? {
+                  id: latest.id,
                   version: latest.version,
                   authorPrincipalId: latest.authorPrincipalId,
                   createdAt: latest.createdAt,
@@ -1228,6 +1262,7 @@ export function createApiServer(options: ApiOptions): Server {
           store,
           notes,
           notebooks: options.notebooks,
+          memory: options.memory,
           enrichment,
           bus: options.bus,
           denied,
@@ -1236,7 +1271,26 @@ export function createApiServer(options: ApiOptions): Server {
           sendJson,
           sendProblem,
           readJsonBody,
-          publishLatest
+          publishLatest,
+          aiRuntime
+        })
+        if (handled) return
+      }
+
+      if (isV1 && segments[2] === 'ai') {
+        const handled = await handleAiSettingsRoutes({
+          request,
+          response,
+          url,
+          segments,
+          principal,
+          aiRuntime,
+          aiSettings: options.aiSettings ?? null,
+          denied,
+          verifyHierarchy,
+          sendJson,
+          sendProblem,
+          readJsonBody
         })
         if (handled) return
       }
@@ -1276,6 +1330,7 @@ export function createApiServer(options: ApiOptions): Server {
           documents: options.documents,
           storage: options.storage,
           memory: options.memory,
+          memoryStore: options.memoryStore,
           bus: options.bus,
           denied,
           verifyHierarchy,

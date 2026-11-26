@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
 import { TASK_STATUSES, type TaskStatus } from '@opendkg/agents'
 import { ROLES, type Role } from '@opendkg/identity'
 import { LINK_RELATIONS, NODE_TYPES, type LinkRelation, type NodeType } from '@opendkg/shared'
@@ -63,6 +64,28 @@ export function validateOptionalNonEmptyString(
 ): string | undefined {
   if (value === undefined) return undefined
   return validateNonEmptyString(value, field, maxLength)
+}
+
+export function validateOptionalNodeKey(
+  value: unknown,
+  field: string,
+  maxLength = 512
+): string | undefined {
+  if (value === undefined) return undefined
+  if (typeof value !== 'string') {
+    throw new ValidationError(`${field} must be a non-empty string`)
+  }
+  const trimmed = value.trim()
+  if (trimmed.length === 0) {
+    throw new ValidationError(`${field} must be a non-empty string`)
+  }
+  if (trimmed.length > maxLength) {
+    throw new ValidationError(`${field} must not exceed ${maxLength} characters`)
+  }
+  if (/[#|]|\[\[|\]\]/.test(trimmed)) {
+    throw new ValidationError(`${field} must not contain #, |, [[, or ]]`)
+  }
+  return trimmed
 }
 
 export function validateOptionalString(value: unknown, field: string): string | undefined {
@@ -168,7 +191,7 @@ export interface PatchNodeInputValidated {
 export function validatePatchNodeBody(body: Record<string, unknown>): PatchNodeInputValidated {
   const hasModuleId = Object.prototype.hasOwnProperty.call(body, 'moduleId')
   return {
-    key: validateOptionalNonEmptyString(body.key, 'key', 512),
+    key: validateOptionalNodeKey(body.key, 'key', 512),
     title: validateOptionalNonEmptyString(body.title, 'title', 1024),
     body: validateOptionalString(body.body, 'body'),
     status: validateOptionalNonEmptyString(body.status, 'status', 64),

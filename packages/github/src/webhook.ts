@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
 import { createHmac, timingSafeEqual } from 'node:crypto'
 import { sha256Hex } from '@opendkg/core'
 

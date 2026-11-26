@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
 import { mkdirSync, writeFileSync } from 'node:fs'
 import { dirname, posix, resolve } from 'node:path'
 

@@ -1,4 +1,6 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
 import {
+  createAiSettingsStore,
   createDocumentStore,
   createFederationStore,
   createGithubStore,
@@ -23,9 +25,10 @@ import {
   GraphComputerClient,
   HttpDkgV10Adapter,
   MemoryService,
-  createFederationNodeIdentity
+  loadOrCreateFederationIdentity
 } from '@opendkg/dkg-memory'
 import { createMemoryOutboxHandlers } from './routes/memory.js'
+import { resolveDatabaseUrl } from './paths.js'
 import { createApiServer } from './server.js'
 import { createObjectStorageFromEnv } from './storage.js'
 import { startOutboxWorker } from './worker.js'
@@ -33,7 +36,7 @@ import { attachWebSocket, createEventBus } from './ws.js'
 
 const port = Number(process.env.PORT ?? 3929)
 const host = process.env.HOST ?? '127.0.0.1'
-const databaseUrl = process.env.DATABASE_URL ?? './opendkg.db'
+const databaseUrl = resolveDatabaseUrl(process.env.DATABASE_URL)
 
 const handle: DbHandle = databaseUrl.startsWith('postgres')
   ? openPgDatabase(databaseUrl)
@@ -53,6 +56,7 @@ const federation = createFederationStore(handle)
 const notebooks = createNotebookStore(handle)
 const whiteboards = createWhiteboardStore(handle)
 const documents = createDocumentStore(handle)
+const aiSettings = createAiSettingsStore(handle)
 const storage = createObjectStorageFromEnv()
 
 const adapter = process.env.DKG_URL
@@ -66,7 +70,11 @@ const graphComputer = new GraphComputerClient({
   baseUrl: process.env.DKG_URL,
   authToken: process.env.DKG_API_KEY ?? process.env.DKG_TOKEN
 })
-const federationIdentity = createFederationNodeIdentity(process.env.FEDERATION_NODE_ID ?? `node-${host}:${port}`)
+const federationIdentity = await loadOrCreateFederationIdentity({
+  federation,
+  nodeId: process.env.FEDERATION_NODE_ID ?? `node-${host}:${port}`,
+  keySecret: process.env.FEDERATION_KEY_SECRET
+})
 const federationEngine = new FederationSyncEngine({
   identity: federationIdentity,
   federation,
@@ -91,9 +99,16 @@ const server = createApiServer({
   memoryStore,
   federation,
   federationEngine,
+  federationRelayToken: process.env.FEDERATION_RELAY_TOKEN,
+  federationRelayAllowedHosts: (process.env.FEDERATION_RELAY_ALLOWED_HOSTS ?? '')
+    .split(',')
+    .map((s) => s.trim())
+    .filter(Boolean),
+  allowInsecureFederationDev: process.env.FEDERATION_ALLOW_INSECURE_DEV === 'true',
   notebooks,
   whiteboards,
   documents,
+  aiSettings,
   storage,
   graphComputer,
   githubSecret: process.env.GITHUB_WEBHOOK_SECRET,

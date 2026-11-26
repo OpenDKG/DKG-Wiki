@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
 import type { NodeEnvelope, NodeType } from '@opendkg/shared'
 import type { DbHandle } from '../client.js'
 import { buildFtsQuery, normalizeTimestamp, readJson } from './contract.js'
@@ -12,6 +13,9 @@ export interface StructuredNoteMeta {
   auto_tags?: string[]
   related_note_ids?: string[]
   semantic_terms?: Record<string, number>
+  enrichment_mode?: 'llm_synthesized' | 'extractive_fallback'
+  enrichment_provider?: string | null
+  enrichment_model?: string | null
 }
 
 const SEMANTIC_STOP_WORDS = new Set([

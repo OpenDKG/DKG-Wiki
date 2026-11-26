@@ -1,5 +1,6 @@
 {
   "name": "@opendkg/web",
+  "license": "GPL-3.0-or-later",
   "version": "0.0.0",
   "private": true,
   "type": "module",
@@ -13,6 +14,15 @@
   },
   "dependencies": {
     "@opendkg/shared": "workspace:*",
+    "@tiptap/core": "^3.35.0",
+    "@tiptap/extension-highlight": "^3.35.0",
+    "@tiptap/extension-list": "^3.35.0",
+    "@tiptap/extension-table": "^3.35.0",
+    "@tiptap/extension-task-item": "^3.35.0",
+    "@tiptap/extension-task-list": "^3.35.0",
+    "@tiptap/pm": "^3.35.0",
+    "@tiptap/react": "^3.35.0",
+    "@tiptap/starter-kit": "^3.35.0",
     "@xyflow/react": "^13.0.3",
     "react": "^19.3.1",
     "react-dom": "^19.3.1",

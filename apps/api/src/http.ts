@@ -1,5 +1,7 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
 import type { IncomingMessage, ServerResponse } from 'node:http'
 import type {
+  AiSettingsStore,
   DocumentStore,
   FederationStore,
   GithubObjectRow,
@@ -24,6 +26,8 @@ import type { PresenceTracker } from './presence.js'
 import type { NoteEnricher } from './enrichment.js'
 import type { ObjectStorage } from './storage.js'
 import type { WhiteboardHub } from './whiteboard-hub.js'
+import type { EmbeddingProvider, LlmProvider } from './ai-provider.js'
+import type { AiRuntime } from './ai-runtime.js'
 
 export interface GithubActionExecutionInput {
   workspaceId: string
@@ -45,10 +49,22 @@ export interface ApiOptions {
   readonly ledger: LedgerStore
   readonly notes?: NoteStore
   readonly noteEnricher?: NoteEnricher
+  readonly llmProvider?: LlmProvider | null
+  readonly embeddingProvider?: EmbeddingProvider | null
+  /** Workspace/module `llm_egress_policy`, consent and encrypted BYOK keys. Absent = `local_only` everywhere. */
+  readonly aiSettings?: AiSettingsStore
+  /** Pre-built runtime (tests); otherwise assembled from `aiSettings`, the providers above and the env master secret. */
+  readonly aiRuntime?: AiRuntime
   readonly memory?: MemoryService
   readonly memoryStore?: MemoryStore
   readonly federation?: FederationStore
   readonly federationEngine?: FederationSyncEngine
+  /** Dedicated node-to-node bearer token accepted by `/relay` and forwarded only to explicitly allowlisted relay hosts (or loopback in dev). */
+  readonly federationRelayToken?: string
+  /** Hostnames/hosts/origins allowed to receive outbound `FEDERATION_RELAY_TOKEN` headers. */
+  readonly federationRelayAllowedHosts?: string[]
+  /** Opt-in dev flag allowing plain HTTP/loopback federation relay URLs and explicit admin `allowUnverified` pushes. */
+  readonly allowInsecureFederationDev?: boolean
   readonly notebooks?: NotebookStore
   readonly whiteboards?: WhiteboardStore
   readonly whiteboardHub?: WhiteboardHub

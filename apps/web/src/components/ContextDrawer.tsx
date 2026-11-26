@@ -1,7 +1,9 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
 import { useEffect, useState, type FormEvent } from 'react'
 import { formatErrorSentence, type ApiClient } from '../api/client'
 import type {
   LinkRelation,
+  MemberRow,
   NodeEnvelope,
   NodeLink,
   NodeRevision,
@@ -10,6 +12,7 @@ import type {
 } from '../api/types'
 import { connectNodeStream } from '../api/ws'
 import { CloseIcon } from './Icons'
+import { PrincipalBadge } from './PrincipalBadge'
 
 export type DrawerTab = 'chat' | 'history' | 'links' | 'provenance'
 
@@ -21,6 +24,7 @@ interface ContextDrawerProps {
   allNodes: NodeEnvelope[]
   principalKind?: 'human' | 'agent' | 'system'
   telemetry?: NodeSyncTelemetry | null
+  members?: MemberRow[]
   onSelectTab: (tab: DrawerTab) => void
   onClose: () => void
   onNodeUpdated: (node: NodeEnvelope) => void
@@ -227,7 +231,12 @@ export function ContextDrawer(props: ContextDrawerProps) {
     setError(null)
     setActionNotice(null)
     try {
-      let targetRevId = latestRevisionId ?? props.telemetry?.peerAcks[0]?.revisionId ?? provenance?.acks?.[0]?.revisionId ?? null
+      let targetRevId =
+        provenance?.latestRevision?.id ??
+        latestRevisionId ??
+        props.telemetry?.peerAcks[0]?.revisionId ??
+        provenance?.acks?.[0]?.revisionId ??
+        null
       if (!targetRevId) {
         const revRes = await props.api.getRevisions(node.id)
         targetRevId = revRes.items[0]?.id ?? null
@@ -237,8 +246,12 @@ export function ContextDrawer(props: ContextDrawerProps) {
         setError('No revision ID available to re-hydrate into SWM.')
         return
       }
-      await props.api.rehydrateMemory(targetRevId)
-      setActionNotice('Re-hydrated node revision from archive into Shared Working Memory.')
+      const res = await props.api.rehydrateMemory(targetRevId)
+      setActionNotice(
+        res.fidelity
+          ? `SWM re-hydration: ${res.fidelity}${res.hashMatches ? ' (hash verified)' : ' (hash mismatch)'}.`
+          : 'Re-hydrated node revision from archive into Shared Working Memory.'
+      )
       await refreshProvenanceAndGraph()
     } catch (err) {
       setError(formatErrorSentence(err))
@@ -283,14 +296,14 @@ export function ContextDrawer(props: ContextDrawerProps) {
   }
 
   const handlePublishToArchive = async () => {
-    if (props.principalKind !== 'human') return
+    if (props.principalKind === 'agent' || props.principalKind === 'system') return
     setBusy(true)
     setError(null)
     setActionNotice(null)
     try {
       const published = await props.api.publishNodeToArchive(node.id)
       props.onNodeUpdated(published.node)
-      setActionNotice(`Published to DKG Archive (${published.node.dkgRef ?? 'confirmed'}).`)
+      setActionNotice(`Published to DKG Archive (${published.manifest?.dkgRef ?? published.node.dkgRef ?? 'confirmed'}).`)
       await refreshProvenanceAndGraph()
     } catch (err) {
       setError(formatErrorSentence(err))
@@ -406,7 +419,7 @@ export function ContextDrawer(props: ContextDrawerProps) {
                     style={{ backgroundColor: 'var(--surface-2)', borderColor: 'var(--border)' }}
                   >
                     <div className="flex items-center justify-between" style={{ color: 'var(--text-disabled)' }}>
-                      <span className="font-mono">{msg.createdBy.slice(0, 10)}</span>
+                      <PrincipalBadge principalId={msg.createdBy} members={props.members} showBadge={false} />
                       <span>{new Date(msg.createdAt).toLocaleTimeString()}</span>
                     </div>
                     <p className="whitespace-pre-wrap" style={{ color: 'var(--text-primary)' }}>
@@ -453,7 +466,7 @@ export function ContextDrawer(props: ContextDrawerProps) {
                   </span>
                 </div>
                 <div style={{ color: 'var(--text-secondary)' }}>
-                  Author: <span className="font-mono">{rev.authorPrincipalId.slice(0, 12)}</span>
+                  Author: <PrincipalBadge principalId={rev.authorPrincipalId} members={props.members} />
                 </div>
                 {rev.version !== node.version && (
                   <button
@@ -606,7 +619,7 @@ export function ContextDrawer(props: ContextDrawerProps) {
               )}
               <button
                 type="button"
-                disabled={busy}
+                disabled={busy || !provenance}
                 onClick={() => void handleRehydrateSwm()}
                 className="px-2.5 py-1 rounded-[6px] border text-xs cursor-pointer disabled:opacity-50"
                 style={{ borderColor: 'var(--border-strong)', backgroundColor: 'var(--surface-2)', color: 'var(--text-primary)' }}
@@ -622,18 +635,37 @@ export function ContextDrawer(props: ContextDrawerProps) {
               >
                 Retry Sync
               </button>
-              {props.principalKind === 'human' && (
+              {props.telemetry ? (
+                props.principalKind !== 'agent' &&
+                props.principalKind !== 'system' && (
+                  <button
+                    type="button"
+                    disabled={busy}
+                    onClick={() => void handlePublishToArchive()}
+                    className="px-2.5 py-1 rounded-[6px] text-xs font-medium text-white cursor-pointer disabled:opacity-50"
+                    style={{ backgroundColor: 'var(--success)' }}
+                  >
+                    Publish to Archive
+                  </button>
+                )
+              ) : (
                 <button
                   type="button"
-                  disabled={busy}
+                  disabled={busy || props.principalKind === 'agent' || props.principalKind === 'system'}
                   onClick={() => void handlePublishToArchive()}
                   className="px-2.5 py-1 rounded-[6px] text-xs font-medium text-white cursor-pointer disabled:opacity-50"
-                  style={{ backgroundColor: 'var(--success)' }}
+                  style={{ backgroundColor: 'var(--accent)' }}
                 >
-                  Publish to Archive
+                  Publish to DKG Archive
                 </button>
               )}
             </div>
+
+            {(props.principalKind === 'agent' || props.principalKind === 'system') && (
+              <p className="text-[11px]" style={{ color: 'var(--text-secondary)' }}>
+                Human principal required to publish to DKG Archive.
+              </p>
+            )}
 
             <div className="grid grid-cols-4 gap-1">
               {(
@@ -679,7 +711,11 @@ export function ContextDrawer(props: ContextDrawerProps) {
                     </div>
                     <div>
                       <span style={{ color: 'var(--text-secondary)' }}>Author:</span>{' '}
-                      <span className="font-mono">{provenance.latestRevision?.authorPrincipalId ?? '—'}</span>
+                      <PrincipalBadge
+                        principalId={provenance.latestRevision?.authorPrincipalId}
+                        members={props.members}
+                        emptyLabel="—"
+                      />
                     </div>
                     <div className="break-all">
                       <span style={{ color: 'var(--text-secondary)' }}>Canonical JCS Hash:</span>{' '}
@@ -709,7 +745,20 @@ export function ContextDrawer(props: ContextDrawerProps) {
                         }}
                       />
                       <strong>{effectiveDeliveryState}</strong>
+                      {(provenance.tier ?? props.telemetry?.memoryTier) && (
+                        <span className="px-1.5 py-0.5 rounded border text-[10px]" style={{ borderColor: 'var(--border)' }}>
+                          {provenance.tier ?? props.telemetry?.memoryTier}
+                        </span>
+                      )}
                     </div>
+                    {provenance.acks && provenance.acks.length > 0 && (
+                      <div style={{ color: 'var(--text-secondary)' }}>
+                        Verified peer ACKs: <strong>{provenance.acks.length}</strong>
+                      </div>
+                    )}
+                    {provenance.lastError && (
+                      <div style={{ color: 'var(--danger)' }}>Last error: {provenance.lastError}</div>
+                    )}
                     <p style={{ color: 'var(--text-secondary)' }}>
                       {effectiveDeliveryState === 'LOCAL_ONLY'
                         ? 'Stored in the local relational archive. Peer replication and Ed25519 ACKs await a live peer node or DKG edge.'
@@ -750,6 +799,11 @@ export function ContextDrawer(props: ContextDrawerProps) {
                     <div>
                       <span style={{ color: 'var(--text-secondary)' }}>Fidelity:</span>{' '}
                       <strong>{provenance.fidelity}</strong>
+                      {provenance.archiveState && (
+                        <span className="ml-2 text-[11px]" style={{ color: 'var(--text-secondary)' }}>
+                          (Archive: {provenance.archiveState})
+                        </span>
+                      )}
                     </div>
                     <p style={{ color: 'var(--text-secondary)' }}>
                       Honest verification status from the archive without inferred SWM TTL guarantees.

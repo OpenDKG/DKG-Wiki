@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
 import { createHash, randomBytes } from 'node:crypto'
 
 /** `opd_` + 32 random bytes, URL-safe. Shown once, stored only as a hash. */

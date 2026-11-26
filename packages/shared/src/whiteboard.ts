@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
 import type { SmartCardLabel } from './entity.js'
 
 export type WhiteboardElementKind =
@@ -7,8 +8,14 @@ export type WhiteboardElementKind =
   | 'ellipse'
   | 'diamond'
   | 'connector'
+  | 'freehand'
   | 'frame'
   | 'smart_card'
+
+export interface WhiteboardPoint {
+  x: number
+  y: number
+}
 
 export interface WhiteboardElement {
   id: string
@@ -20,6 +27,9 @@ export interface WhiteboardElement {
   text?: string
   fill?: string
   stroke?: string
+  strokeWidth?: number
+  /** Points for `freehand` elements, stored as coordinates relative to `(x, y)`. */
+  points?: WhiteboardPoint[]
   fromElementId?: string | null
   toElementId?: string | null
   endX?: number

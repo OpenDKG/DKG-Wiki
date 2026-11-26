@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
 import { lazy, Suspense, useCallback, useEffect, useMemo, useState, type FormEvent } from 'react'
 import { ApiClient, formatErrorSentence } from './api/client'
 import type {
@@ -555,6 +556,7 @@ export function App() {
           allNodes={nodes}
           principalKind={session.principal.kind}
           telemetry={drawerTelemetry}
+          members={members}
           onSelectTab={setDrawerTab}
           onClose={() => setDrawerOpen(false)}
           onNodeUpdated={(updated) => {

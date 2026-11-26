@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
 import { sha256Hex } from '@opendkg/core'
 
 function encodeUleb128(value: number): number[] {

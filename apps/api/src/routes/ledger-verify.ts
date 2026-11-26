@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
 import { sendJson, sendProblem, type RouteContext } from '../http.js'
 
 /** Handles `GET /api/v1/ledger/verify?workspaceId=...`. */

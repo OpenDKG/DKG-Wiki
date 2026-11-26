@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
 import type { AddressInfo } from 'node:net'
 import type { Server } from 'node:http'
 import { afterEach, describe, expect, it } from 'vitest'
@@ -91,6 +92,7 @@ async function setupApi(githubSecret = 'hook-secret') {
     bot,
     tokens: { alice: aliceTok, bot: botTok, outsider: outsiderTok },
     store,
+    identity,
     github,
     memory
   }
@@ -362,5 +364,85 @@ describe('Graph Computer WASM, Projections, Analytics & Webhook Pipeline (#28, #
     expect(statusJson.configured).toBe(true)
     expect(statusJson.recentDeliveries.length).toBeGreaterThanOrEqual(4)
     expect(statusJson.recentEvents.length).toBeGreaterThanOrEqual(3)
+  })
+
+  it('blocks non-human projection overwrites of published pages and scopes program executions per workspace (#106)', async () => {
+    const ctx = await setupApi()
+
+    // 1. Human publishes a page at the generic projection mountPath (/dkg/core-graph/assets/protected-page.md)
+    const exactPub = await fetch(`${ctx.base}/api/v1/nodes`, {
+      method: 'POST',
+      headers: auth(ctx.tokens.alice),
+      body: JSON.stringify({
+        type: 'page',
+        workspaceId: ctx.wsId,
+        projectId: ctx.projId,
+        moduleId: ctx.modId,
+        key: 'dkg/core-graph/assets/protected-page.md',
+        title: 'Canonical Protected Page',
+        body: 'Human locked body',
+        status: 'published'
+      })
+    })
+    expect(exactPub.status).toBe(201)
+    const lockedId = ((await exactPub.json()) as { id: string }).id
+
+    // 2. Agent attempts projections/ingest onto the published page -> 403 human_approval_required
+    const blockedRes = await fetch(`${ctx.base}/api/v1/projections/ingest`, {
+      method: 'POST',
+      headers: auth(ctx.tokens.bot),
+      body: JSON.stringify({
+        workspaceId: ctx.wsId,
+        projectId: ctx.projId,
+        moduleId: ctx.modId,
+        graphSlug: 'Core Graph',
+        kaName: 'protected-page',
+        quads: [
+          {
+            subject: 'urn:test:subj:1',
+            predicate: 'https://schema.org/name',
+            object: '"Agent Attempt"'
+          }
+        ]
+      })
+    })
+    expect(blockedRes.status).toBe(403)
+    expect(((await blockedRes.json()) as { code: string }).code).toBe('human_approval_required')
+    expect((await ctx.store.get(lockedId))?.body).toBe('Human locked body')
+
+    // 3. Program executions in workspace A never leak into workspace B on the same shared server instance
+    const verifyRes = await fetch(`${ctx.base}/api/v1/programs/verify-node`, {
+      method: 'POST',
+      headers: auth(ctx.tokens.alice),
+      body: JSON.stringify({ nodeId: lockedId })
+    })
+    expect(verifyRes.status).toBe(200)
+
+    const wsB = await ctx.identity.createWorkspace({ slug: 'other-ws', name: 'Other Workspace' })
+    const bob = await ctx.identity.createPrincipal({ kind: 'human', displayName: 'Bob' })
+    await ctx.identity.createMembership({ workspaceId: wsB.id, principalId: bob.id, role: 'admin' })
+    const bobTok = generateToken()
+    await ctx.identity.createToken({ principalId: bob.id, tokenHash: hashToken(bobTok), label: 'bob' })
+
+    const sharedExecsA = (await (
+      await fetch(`${ctx.base}/api/v1/programs?workspaceId=${ctx.wsId}`, { headers: auth(ctx.tokens.alice) })
+    ).json()) as { executions: Array<{ workspaceId?: string }> }
+    expect(sharedExecsA.executions.length).toBeGreaterThanOrEqual(1)
+    expect(sharedExecsA.executions.every((e) => e.workspaceId === ctx.wsId)).toBe(true)
+
+    const progResB = await fetch(`${ctx.base}/api/v1/programs?workspaceId=${wsB.id}`, {
+      headers: auth(bobTok)
+    })
+    expect(progResB.status).toBe(200)
+    const sharedExecsB = (await progResB.json()) as { executions: Array<{ workspaceId?: string }> }
+    expect(sharedExecsB.executions).toEqual([])
+
+    const { GraphComputerClient } = await import('@opendkg/dkg-memory')
+    const multiWsClient = new GraphComputerClient()
+    const nodeA = (await ctx.store.get(lockedId))!
+    const revsA = await ctx.store.revisions(nodeA.id)
+    await multiWsClient.verifyNodeRevisions({ node: nodeA, revisions: revsA })
+    expect(multiWsClient.listExecutions({ workspaceId: 'ws-other', limit: 25 })).toEqual([])
+    expect(multiWsClient.listExecutions({ workspaceId: ctx.wsId, limit: 25 })).toHaveLength(1)
   })
 })

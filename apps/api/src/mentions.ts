@@ -1,6 +1,31 @@
-import { DuplicateLinkError, type IdentityStore, type NodeStore } from '@opendkg/db'
+import { DuplicateLinkError, type IdentityStore, type NodeStore, type PrincipalRow } from '@opendkg/db'
 import { authorize } from '@opendkg/identity'
 import type { NodeEnvelope } from '@opendkg/shared'
+
+const WIKI_LINK_OR_CODE_RE = /(```[\s\S]*?```|~~~[\s\S]*?~~~|`[^`\n]*`|\[\[([^\]]+)\]\])/g
+const PUBLISHED_STATUSES = new Set(['published', 'approved', 'archived'])
+
+/**
+ * Rewrite `[[oldKey]]` / `[[oldKey|label]]` / `[[oldKey#heading|label]]` wiki-links
+ * outside fenced and inline code spans when a page/node key is renamed.
+ */
+export function rewriteWikiLinkKeys(markdown: string, oldKey: string, newKey: string): string {
+  if (!markdown || !markdown.includes('[[')) return markdown
+  const normalizedOld = oldKey.trim().toLowerCase()
+  if (!normalizedOld || oldKey === newKey) return markdown
+
+  return markdown.replace(WIKI_LINK_OR_CODE_RE, (full, _token, inner: string | undefined) => {
+    if (inner === undefined) return full
+    const pipeIdx = inner.indexOf('|')
+    const targetAndAnchor = pipeIdx >= 0 ? inner.slice(0, pipeIdx) : inner
+    const labelSuffix = pipeIdx >= 0 ? inner.slice(pipeIdx) : ''
+    const hashIdx = targetAndAnchor.indexOf('#')
+    const rawTarget = hashIdx >= 0 ? targetAndAnchor.slice(0, hashIdx) : targetAndAnchor
+    const anchorSuffix = hashIdx >= 0 ? targetAndAnchor.slice(hashIdx) : ''
+    if (rawTarget.trim().toLowerCase() !== normalizedOld) return full
+    return `[[${newKey}${anchorSuffix}${labelSuffix}]]`
+  })
+}
 
 /** Extract `[[target]]` or `[[target|label]]` references outside fenced/inline code blocks. */
 export function extractMentions(markdown: string): string[] {
@@ -91,4 +116,77 @@ export async function reconcileMentions(input: {
       if (!(error instanceof DuplicateLinkError)) throw error
     }
   }
+}
+
+/**
+ * Propagate a page/node `key` rename into referencing workspace pages, notes, and decisions,
+ * preserving authorization boundaries, human-approval gates on published knowledge, and links.
+ */
+export async function rewriteReferencesOnKeyRename(input: {
+  store: NodeStore
+  identity: IdentityStore
+  principal: Pick<PrincipalRow, 'id' | 'kind'>
+  oldKey: string
+  newNode: NodeEnvelope
+}): Promise<string[]> {
+  const { store, identity, principal, oldKey, newNode } = input
+  if (oldKey === newNode.key) return []
+
+  const [pages, notes, decisions, links] = await Promise.all([
+    store.list({ workspaceId: newNode.workspaceId, type: 'page', limit: 500 }),
+    store.list({ workspaceId: newNode.workspaceId, type: 'note', limit: 500 }),
+    store.list({ workspaceId: newNode.workspaceId, type: 'decision', limit: 500 }),
+    store.links(newNode.id)
+  ])
+
+  const candidates = new Map<string, NodeEnvelope>()
+  for (const node of [...pages, ...notes, ...decisions]) {
+    if (node.id !== newNode.id && node.deletedAt === null) {
+      candidates.set(node.id, node)
+    }
+  }
+  for (const link of links.incoming) {
+    if (link.fromNodeId === newNode.id || candidates.has(link.fromNodeId)) continue
+    const source = await store.get(link.fromNodeId)
+    if (source && source.deletedAt === null && source.workspaceId === newNode.workspaceId) {
+      candidates.set(source.id, source)
+    }
+  }
+
+  const updatedIds: string[] = []
+  for (const refNode of candidates.values()) {
+    const nextBody = rewriteWikiLinkKeys(refNode.body, oldKey, newNode.key)
+    if (nextBody === refNode.body) continue
+
+    const canWrite = await authorize(identity, principal.id, 'write', {
+      workspaceId: refNode.workspaceId,
+      moduleId: refNode.moduleId
+    })
+    if (!canWrite) continue
+
+    if (
+      principal.kind !== 'human' &&
+      (refNode.type === 'page' || refNode.type === 'decision') &&
+      PUBLISHED_STATUSES.has(refNode.status)
+    ) {
+      continue
+    }
+
+    const updatedRef = await store.update({
+      id: refNode.id,
+      expectedVersion: refNode.version,
+      authorPrincipalId: principal.id,
+      causeNodeId: newNode.id,
+      patch: { body: nextBody }
+    })
+    await reconcileMentions({
+      store,
+      identity,
+      principalId: principal.id,
+      node: updatedRef
+    })
+    updatedIds.push(updatedRef.id)
+  }
+
+  return updatedIds
 }

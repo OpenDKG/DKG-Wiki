@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
 import type {
   LinkRelation,
   NodeEnvelope,
@@ -92,6 +93,9 @@ export interface StructuredNoteMeta {
   auto_tags?: string[]
   related_note_ids?: string[]
   semantic_terms?: Record<string, number>
+  enrichment_mode?: SynthesisMode
+  enrichment_provider?: string | null
+  enrichment_model?: string | null
 }
 
 export interface EnrichedNoteItem extends NodeEnvelope {
@@ -165,6 +169,24 @@ export interface ProvenanceAckInfo {
   verified: boolean
 }
 
+export interface ArchiveManifestInfo {
+  revisionId: string
+  nodeId: string
+  workspaceId: string
+  contentHash: string
+  state: 'PENDING' | 'CONFIRMED' | 'FAILED'
+  dkgRef: string | null
+  createdAt: string
+  confirmedAt: string | null
+}
+
+export interface MemoryRehydrateResult {
+  revisionId: string
+  fidelity: 'restored' | 'partial' | 'missing'
+  content?: string
+  hashMatches: boolean
+}
+
 export interface ProvenanceInfo {
   nodeId: string
   version: number
@@ -177,6 +199,7 @@ export interface ProvenanceInfo {
   manifestDigest?: string | null
   acks?: ProvenanceAckInfo[]
   latestRevision: {
+    id?: string
     version: number
     authorPrincipalId: string
     createdAt: string
@@ -307,6 +330,8 @@ export interface RollbackGroupResponse {
   items: NodeEnvelope[]
 }
 
+export type SynthesisMode = 'llm_synthesized' | 'extractive_fallback'
+
 export type StudioArtifactKind = 'briefing' | 'architecture' | 'timeline' | 'mindmap'
 
 export interface NotebookCitation {
@@ -357,6 +382,9 @@ export interface NotebookNoteRow {
   body: string
   citations: NotebookCitation[]
   promotedSourceId: string | null
+  mode?: SynthesisMode
+  provider?: string | null
+  model?: string | null
   createdBy: string
   createdAt: string
 }
@@ -367,6 +395,9 @@ export interface NotebookMessageRow {
   role: 'user' | 'assistant'
   body: string
   citations: NotebookCitation[]
+  mode?: SynthesisMode
+  provider?: string | null
+  model?: string | null
   createdBy: string
   createdAt: string
 }
@@ -384,11 +415,49 @@ export interface NotebookChunkRow {
   createdAt: string
 }
 
+export type LlmEgressPolicy = 'local_only' | 'byok_approved' | 'disabled'
+export type AiEndpointClass = 'local' | 'external_byok' | 'offline_fallback'
+export type AiBlockedReason = 'policy_disabled' | 'policy_local_only' | 'consent_required'
+
+export interface NotebookAiStatus {
+  configured: boolean
+  mode: SynthesisMode
+  provider: string | null
+  model: string | null
+  /** Effective policy: the more restrictive of the workspace and module policy. */
+  egressPolicy?: LlmEgressPolicy
+  workspacePolicy?: LlmEgressPolicy
+  modulePolicy?: LlmEgressPolicy | null
+  endpointClass?: AiEndpointClass
+  consentRecorded?: boolean
+  blockedReason?: AiBlockedReason | null
+  keySource?: 'none' | 'env' | 'injected' | 'workspace_byok' | 'user_byok'
+  embedding?: { provider: string; model: string; endpointClass: Exclude<AiEndpointClass, 'offline_fallback'> } | null
+  configError?: string | null
+}
+
+export interface AiSettingsResponse {
+  workspaceId: string
+  moduleId: string | null
+  workspacePolicy: LlmEgressPolicy
+  modulePolicy: LlmEgressPolicy | null
+  egressPolicy: LlmEgressPolicy
+  consentRecorded: boolean
+  consentRecordedAt: string | null
+  disclosure: NotebookAiStatus
+  byok: {
+    enabled: boolean
+    workspace: { configured: true; provider: string; model: string | null; updatedAt: string } | null
+    user: { configured: true; provider: string; model: string | null; updatedAt: string } | null
+  }
+}
+
 export interface NotebookDetailResponse {
   notebook: NotebookRow
   sources: NotebookSourceRow[]
   messages: NotebookMessageRow[]
   notes: NotebookNoteRow[]
+  aiStatus?: NotebookAiStatus
 }
 
 export type WhiteboardExportFormat = 'svg' | 'png' | 'pdf'
@@ -732,6 +801,7 @@ export interface WasmKernelMetadata {
 
 export interface GraphComputerExecutionRecord {
   invocationId: string
+  workspaceId?: string
   operationIri: string
   programIri: string
   executionMode: 'dkg-daemon-wasm' | 'local-wasm-sandbox'

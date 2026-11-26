@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
 /**
  * The Unified Entity model (03-SYSTEM_ARCHITECTURE §2).
  *
