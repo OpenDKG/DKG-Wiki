@@ -74,6 +74,8 @@ import type {
   WhiteboardRow,
   WhiteboardSnapshotRow,
   WorkspaceAnalytics,
+  WorkspaceGraphQuery,
+  WorkspaceGraphResponse,
   WorkspaceProgramVerifyResponse,
   WorkspaceRow
 } from './types'
@@ -1251,6 +1253,44 @@ export class ApiClient {
     conclusion?: 'success' | 'failure' | 'pending'
   }): Promise<GithubWebhookSimulateResult> {
     return this.request('/api/v1/github/webhooks/simulate', {
+      method: 'POST',
+      body: JSON.stringify(input)
+    })
+  }
+
+  getWorkspaceGraph(workspaceId: string, query: WorkspaceGraphQuery = {}): Promise<WorkspaceGraphResponse> {
+    const params = new URLSearchParams()
+    if (query.moduleId) params.set('moduleId', query.moduleId)
+    if (query.projectId) params.set('projectId', query.projectId)
+    if (query.rootNodeId) params.set('rootNodeId', query.rootNodeId)
+    if (query.depth) params.set('depth', String(query.depth))
+    if (query.entityTypes && query.entityTypes.length > 0) params.set('entityTypes', query.entityTypes.join(','))
+    if (query.memoryTier && query.memoryTier.length > 0) params.set('memoryTier', query.memoryTier.join(','))
+    if (query.deliveryState && query.deliveryState.length > 0) params.set('deliveryState', query.deliveryState.join(','))
+    if (query.authorId) params.set('authorId', query.authorId)
+    if (query.from) params.set('from', query.from)
+    if (query.to) params.set('to', query.to)
+    if (query.q && query.q.trim()) params.set('q', query.q.trim())
+    if (query.limit) params.set('limit', String(query.limit))
+    if (query.cursor) params.set('cursor', query.cursor)
+    const qs = params.toString()
+    return this.request(`/api/v1/workspaces/${encodeURIComponent(workspaceId)}/graph${qs ? `?${qs}` : ''}`)
+  }
+
+  getFederationStatus(workspaceId: string): Promise<{
+    peers: Array<{ peerId: string; displayName?: string; relayUrl?: string | null; status?: string }>
+  }> {
+    return this.request(`/api/v1/federation/status?workspaceId=${encodeURIComponent(workspaceId)}`)
+  }
+
+  pushFederationSync(input: {
+    workspaceId: string
+    peerId: string
+    nodeIds?: string[]
+    archiveResync?: boolean
+    deliver?: boolean
+  }): Promise<Record<string, unknown>> {
+    return this.request('/api/v1/federation/sync/push', {
       method: 'POST',
       body: JSON.stringify(input)
     })

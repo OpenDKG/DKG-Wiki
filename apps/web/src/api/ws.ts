@@ -1,3 +1,5 @@
+import type { SyncTelemetryEvent } from './types'
+
 export type StreamStatus = 'connecting' | 'connected' | 'disconnected' | 'unauthorized'
 
 export interface StreamEventFrame {
@@ -15,6 +17,11 @@ export interface StreamEventFrame {
   }
 }
 
+export interface SyncTelemetryFrame {
+  type: 'sync.telemetry'
+  telemetry: SyncTelemetryEvent
+}
+
 export interface StreamGapFrame {
   type: 'gap'
   expectedSeq: number
@@ -27,6 +34,7 @@ function connectEventStream(input: {
   token: string
   initialSeq?: number
   onEvent: (frame: StreamEventFrame) => void
+  onTelemetry?: (frame: SyncTelemetryFrame) => void
   onGap?: (gap: StreamGapFrame) => void
   onStatus?: (status: StreamStatus) => void
 }): () => void {
@@ -56,11 +64,14 @@ function connectEventStream(input: {
       try {
         const frame = JSON.parse(String(msg.data)) as
           | StreamEventFrame
+          | SyncTelemetryFrame
           | StreamGapFrame
           | { type: 'ready'; seq: number }
         if (frame.type === 'event') {
           seq = Math.max(seq, frame.seq)
           input.onEvent(frame)
+        } else if (frame.type === 'sync.telemetry') {
+          input.onTelemetry?.(frame)
         } else if (frame.type === 'ready') {
           seq = Math.max(seq, frame.seq)
         } else if (frame.type === 'gap') {
@@ -101,6 +112,7 @@ export function connectWorkspaceStream(input: {
   token: string
   initialSeq?: number
   onEvent: (frame: StreamEventFrame) => void
+  onTelemetry?: (frame: SyncTelemetryFrame) => void
   onGap?: (gap: StreamGapFrame) => void
   onStatus?: (status: StreamStatus) => void
 }): () => void {
@@ -108,6 +120,25 @@ export function connectWorkspaceStream(input: {
     ...input,
     buildUrl: (proto, host, seq) =>
       `${proto}//${host}/api/v1/ws?workspaceId=${encodeURIComponent(input.workspaceId)}&since=${seq}`
+  })
+}
+
+export function connectGraphStream(input: {
+  workspaceId: string
+  moduleId?: string | null
+  token: string
+  initialSeq?: number
+  onEvent: (frame: StreamEventFrame) => void
+  onTelemetry?: (frame: SyncTelemetryFrame) => void
+  onGap?: (gap: StreamGapFrame) => void
+  onStatus?: (status: StreamStatus) => void
+}): () => void {
+  return connectEventStream({
+    ...input,
+    buildUrl: (proto, host, seq) => {
+      const mod = input.moduleId ? `&moduleId=${encodeURIComponent(input.moduleId)}` : ''
+      return `${proto}//${host}/api/v1/ws?workspaceId=${encodeURIComponent(input.workspaceId)}&since=${seq}${mod}`
+    }
   })
 }
 

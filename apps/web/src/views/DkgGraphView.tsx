@@ -1,19 +1,27 @@
-import { useEffect, useMemo, useState } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { formatErrorSentence, type ApiClient } from '../api/client'
 import type {
   GraphComputerExecutionRecord,
   GraphComputerProgramInfo,
+  GraphDeliveryState,
+  GraphEntityType,
+  GraphMemoryTier,
   HeatmapCell,
   MemberRow,
   ModuleRow,
   NodeEnvelope,
+  NodeSyncTelemetry,
   PublicationBoundaryDecision,
   PublicationBoundaryPolicy,
   RevisionVerificationReport,
   WasmKernelMetadata,
   WorkspaceAnalytics,
+  WorkspaceGraphNode,
+  WorkspaceGraphResponse,
   WorkspaceProgramVerifyResponse
 } from '../api/types'
+import { connectGraphStream } from '../api/ws'
+import { ContextDrawer, type DrawerTab } from '../components/ContextDrawer'
 import { ActivityAreaChart } from '../components/charts/ActivityAreaChart'
 import { ContributionHeatmapChart } from '../components/charts/ContributionHeatmapChart'
 import { ContributorSwimlane } from '../components/charts/ContributorSwimlane'
@@ -25,10 +33,15 @@ interface DkgGraphViewProps {
   workspaceId: string
   projectId: string
   moduleId: string | null
+  token?: string
+  principalKind?: 'human' | 'agent' | 'system'
+  initialRootNodeId?: string | null
+  initialDepth?: 1 | 2 | 3
   nodes: NodeEnvelope[]
   members: MemberRow[]
   modules: ModuleRow[]
   onOpenNode: (node: NodeEnvelope) => void
+  onOpenDrawer?: (node: NodeEnvelope, tab: DrawerTab, telemetry?: NodeSyncTelemetry) => void
   onChanged: () => Promise<void>
 }
 
@@ -70,16 +83,72 @@ function nodeTypeColor(type: string): string {
   }
 }
 
+function envelopeForGraphNode(gNode: WorkspaceGraphNode, existingNodes: NodeEnvelope[]): NodeEnvelope {
+  const existing = existingNodes.find((n) => n.id === gNode.id)
+  if (existing) return existing
+  const mappedType =
+    gNode.entityType === 'document'
+      ? 'file'
+      : gNode.entityType === 'page' ||
+          gNode.entityType === 'note' ||
+          gNode.entityType === 'task' ||
+          gNode.entityType === 'handoff' ||
+          gNode.entityType === 'decision' ||
+          gNode.entityType === 'github_issue' ||
+          gNode.entityType === 'github_pull_request' ||
+          gNode.entityType === 'whiteboard'
+        ? gNode.entityType
+        : 'page'
+  return {
+    id: gNode.id,
+    type: mappedType,
+    workspaceId: gNode.workspaceId,
+    projectId: gNode.projectId ?? '',
+    moduleId: gNode.moduleId,
+    key: gNode.key,
+    title: gNode.title,
+    body: '',
+    status: gNode.status,
+    version: typeof gNode.meta.version === 'number' ? gNode.meta.version : 1,
+    createdBy: gNode.authorId ?? 'system',
+    updatedBy: gNode.updatedBy ?? gNode.authorId ?? 'system',
+    createdAt: gNode.createdAt ?? new Date().toISOString(),
+    updatedAt: gNode.updatedAt ?? gNode.createdAt ?? new Date().toISOString(),
+    deletedAt: null,
+    dkgRef: gNode.dkgRef,
+    leaseOwner: null,
+    leaseExpiresAt: null,
+    meta: gNode.meta
+  }
+}
+
 export function DkgGraphView(props: DkgGraphViewProps) {
   const [tab, setTab] = useState<GraphSubTab>('graph')
   const [days, setDays] = useState<7 | 14 | 30>(30)
   const [analytics, setAnalytics] = useState<WorkspaceAnalytics | null>(null)
+  const [graphResponse, setGraphResponse] = useState<WorkspaceGraphResponse | null>(null)
   const [heatmap, setHeatmap] = useState<HeatmapCell[]>([])
   const [programs, setPrograms] = useState<GraphComputerProgramInfo[]>([])
   const [kernel, setKernel] = useState<WasmKernelMetadata | null>(null)
   const [executions, setExecutions] = useState<GraphComputerExecutionRecord[]>([])
   const [policy, setPolicy] = useState<PublicationBoundaryPolicy | null>(null)
   const [selectedPrincipalId, setSelectedPrincipalId] = useState<string | null>(null)
+
+  // Interactive graph filter & overlay state
+  const [rootNodeId, setRootNodeId] = useState<string | null>(props.initialRootNodeId ?? null)
+  const [depth, setDepth] = useState<1 | 2 | 3>(props.initialDepth ?? 2)
+  const [telemetryOverlay, setTelemetryOverlay] = useState(false)
+  const [entityTypeFilter, setEntityTypeFilter] = useState<string>('all')
+  const [memoryTierFilter, setMemoryTierFilter] = useState<string>('all')
+  const [deliveryStateFilter, setDeliveryStateFilter] = useState<string>('all')
+  const [searchQuery, setSearchQuery] = useState('')
+
+  // Live WS pulse & standalone fallback drawer
+  const [pulsingNodeIds, setPulsingNodeIds] = useState<Set<string>>(new Set())
+  const [liveSyncNotice, setLiveSyncNotice] = useState<string | null>(null)
+  const [localDrawerNode, setLocalDrawerNode] = useState<NodeEnvelope | null>(null)
+  const [localDrawerTab, setLocalDrawerTab] = useState<DrawerTab>('provenance')
+  const [localDrawerTelemetry, setLocalDrawerTelemetry] = useState<NodeSyncTelemetry | null>(null)
 
   const [wsVerify, setWsVerify] = useState<WorkspaceProgramVerifyResponse | null>(null)
   const [nodeReport, setNodeReport] = useState<RevisionVerificationReport | null>(null)
@@ -99,7 +168,80 @@ export function DkgGraphView(props: DkgGraphViewProps) {
   const [loading, setLoading] = useState(true)
   const [error, setError] = useState<string | null>(null)
 
-  const loadAll = async () => {
+  const pulseTimersRef = useRef<Map<string, number>>(new Map())
+
+  useEffect(() => {
+    setRootNodeId(props.initialRootNodeId ?? null)
+  }, [props.initialRootNodeId])
+
+  useEffect(() => {
+    if (props.initialDepth) setDepth(props.initialDepth)
+  }, [props.initialDepth])
+
+  useEffect(() => {
+    return () => {
+      for (const t of pulseTimersRef.current.values()) window.clearTimeout(t)
+      pulseTimersRef.current.clear()
+    }
+  }, [])
+
+  const triggerPulse = useCallback((ids: Array<string | null | undefined>) => {
+    const valid = ids.filter((id): id is string => Boolean(id))
+    if (valid.length === 0) return
+    setPulsingNodeIds((prev) => {
+      const next = new Set(prev)
+      for (const id of valid) next.add(id)
+      return next
+    })
+    for (const id of valid) {
+      const prevTimer = pulseTimersRef.current.get(id)
+      if (prevTimer) window.clearTimeout(prevTimer)
+      const timer = window.setTimeout(() => {
+        setPulsingNodeIds((prev) => {
+          if (!prev.has(id)) return prev
+          const next = new Set(prev)
+          next.delete(id)
+          return next
+        })
+        pulseTimersRef.current.delete(id)
+      }, 2500)
+      pulseTimersRef.current.set(id, timer)
+    }
+  }, [])
+
+  const fetchGraphOnly = useCallback(async () => {
+    const res = await props.api
+      .getWorkspaceGraph(props.workspaceId, {
+        moduleId: props.moduleId,
+        projectId: props.projectId || undefined,
+        rootNodeId,
+        depth: rootNodeId ? depth : undefined,
+        entityTypes: entityTypeFilter !== 'all' ? [entityTypeFilter as GraphEntityType] : undefined,
+        memoryTier: memoryTierFilter !== 'all' ? [memoryTierFilter as GraphMemoryTier] : undefined,
+        deliveryState: deliveryStateFilter !== 'all' ? [deliveryStateFilter as GraphDeliveryState] : undefined,
+        q: searchQuery.trim() || undefined,
+        limit: 200
+      })
+      .catch(() => null)
+    if (res && Array.isArray(res.nodes)) {
+      setGraphResponse(res)
+    } else {
+      setGraphResponse(null)
+    }
+  }, [
+    props.api,
+    props.workspaceId,
+    props.moduleId,
+    props.projectId,
+    rootNodeId,
+    depth,
+    entityTypeFilter,
+    memoryTierFilter,
+    deliveryStateFilter,
+    searchQuery
+  ])
+
+  const loadAll = useCallback(async () => {
     setLoading(true)
     setError(null)
     try {
@@ -107,7 +249,8 @@ export function DkgGraphView(props: DkgGraphViewProps) {
         props.api.getWorkspaceAnalytics(props.workspaceId, days, props.moduleId),
         props.api.getHeatmap(props.workspaceId, 'principal').catch(() => ({ items: [] as HeatmapCell[] })),
         props.api.listPrograms(props.workspaceId).catch(() => null),
-        props.api.getPrivacyPolicy().catch(() => null)
+        props.api.getPrivacyPolicy().catch(() => null),
+        fetchGraphOnly()
       ])
       setAnalytics(analyticsRes)
       setHeatmap(Array.isArray(heatRes?.items) ? heatRes.items : [])
@@ -122,15 +265,151 @@ export function DkgGraphView(props: DkgGraphViewProps) {
     } finally {
       setLoading(false)
     }
-  }
+  }, [props.api, props.workspaceId, props.moduleId, days, fetchGraphOnly])
 
   useEffect(() => {
     void loadAll()
-  }, [props.workspaceId, props.moduleId, days])
+  }, [loadAll])
+
+  // Refresh graph smoothly when subgraph root/depth or server filters change
+  useEffect(() => {
+    if (!analytics && !graphResponse) return
+    void fetchGraphOnly()
+  }, [fetchGraphOnly])
+
+  // Real-time /api/v1/ws subscription for node events & sync telemetry pulses
+  useEffect(() => {
+    const authToken = props.token ?? (typeof props.api.getToken === 'function' ? props.api.getToken() : '')
+    if (!authToken || !props.workspaceId) return
+    return connectGraphStream({
+      workspaceId: props.workspaceId,
+      moduleId: props.moduleId,
+      token: authToken,
+      onEvent: (frame) => {
+        triggerPulse([frame.event.nodeId, frame.event.principalId])
+        setLiveSyncNotice(`Live event: ${frame.event.type}${frame.event.nodeId ? ` (${frame.event.nodeId.slice(0, 10)})` : ''}`)
+        void fetchGraphOnly()
+      },
+      onTelemetry: (frame) => {
+        const t = frame.telemetry
+        const targetIds = [t.nodeId, ...(t.nodeIds ?? []), t.peerId ? `peer:${t.peerId}` : null]
+        triggerPulse(targetIds)
+        setLiveSyncNotice(`Sync telemetry: ${t.kind}${t.deliveryState ? ` · ${t.deliveryState}` : ''}`)
+        setGraphResponse((prev) => {
+          if (!prev) return prev
+          const matchedSet = new Set(targetIds.filter((id): id is string => Boolean(id)))
+          return {
+            ...prev,
+            nodes: prev.nodes.map((node) => {
+              if (!matchedSet.has(node.id)) return node
+              return {
+                ...node,
+                dkgRef: t.dkgRef !== undefined ? t.dkgRef : node.dkgRef,
+                telemetry: {
+                  ...node.telemetry,
+                  memoryTier: t.tier ?? node.telemetry.memoryTier,
+                  deliveryState: (t.deliveryState as GraphDeliveryState | undefined) ?? node.telemetry.deliveryState,
+                  dkgRef: t.dkgRef !== undefined ? t.dkgRef : node.telemetry.dkgRef,
+                  archiveState: t.archiveState !== undefined ? t.archiveState : node.telemetry.archiveState,
+                  lastError: t.lastError !== undefined ? t.lastError : node.telemetry.lastError,
+                  verifiedAckCount: t.verifiedAckCount ?? node.telemetry.verifiedAckCount,
+                  expectedPeerCount: t.expectedPeerCount ?? node.telemetry.expectedPeerCount
+                }
+              }
+            })
+          }
+        })
+      }
+    })
+  }, [props.token, props.api, props.workspaceId, props.moduleId, triggerPulse, fetchGraphOnly])
 
   const openNodeById = (nodeId: string) => {
     const found = props.nodes.find((n) => n.id === nodeId)
-    if (found) props.onOpenNode(found)
+    if (found) {
+      props.onOpenNode(found)
+      return
+    }
+    const gNode = graphResponse?.nodes.find((n) => n.id === nodeId)
+    if (gNode) {
+      props.onOpenNode(envelopeForGraphNode(gNode, props.nodes))
+    }
+  }
+
+  const handleSelectGraphNode = (gNode: WorkspaceGraphNode) => {
+    const envelope = envelopeForGraphNode(gNode, props.nodes)
+    if (props.onOpenDrawer) {
+      props.onOpenDrawer(envelope, 'provenance', gNode.telemetry)
+    } else {
+      setLocalDrawerNode(envelope)
+      setLocalDrawerTab('provenance')
+      setLocalDrawerTelemetry(gNode.telemetry)
+    }
+  }
+
+  const handleRehydrateNode = async (nodeId: string) => {
+    setError(null)
+    try {
+      const gNode = graphResponse?.nodes.find((n) => n.id === nodeId)
+      let revId = gNode?.telemetry.peerAcks[0]?.revisionId ?? null
+      if (!revId) {
+        const revRes = await props.api.getRevisions(nodeId)
+        revId = revRes.items[0]?.id ?? null
+      }
+      if (!revId) {
+        setError('No revision found to re-hydrate into SWM.')
+        return
+      }
+      await props.api.rehydrateMemory(revId)
+      setLiveSyncNotice(`Re-hydrated ${nodeId.slice(0, 10)} into Shared Working Memory.`)
+      await fetchGraphOnly()
+    } catch (err) {
+      setError(formatErrorSentence(err))
+    }
+  }
+
+  const handleRetrySyncNode = async (nodeId: string) => {
+    setError(null)
+    try {
+      const gNode = graphResponse?.nodes.find((n) => n.id === nodeId)
+      const status = await props.api.getFederationStatus(props.workspaceId)
+      const peerIds = Array.from(
+        new Set([
+          ...(gNode?.telemetry.peerAcks.map((a) => a.peerId) ?? []),
+          ...status.peers.map((p) => p.peerId)
+        ])
+      ).filter(Boolean)
+      if (peerIds.length === 0) {
+        setError('No federation peers configured for this workspace.')
+        return
+      }
+      await Promise.all(
+        peerIds.map((peerId) =>
+          props.api.pushFederationSync({
+            workspaceId: props.workspaceId,
+            peerId,
+            nodeIds: [nodeId],
+            deliver: true
+          })
+        )
+      )
+      setLiveSyncNotice(`Retried replication sync for ${nodeId.slice(0, 10)} to ${peerIds.length} peer(s).`)
+      await fetchGraphOnly()
+    } catch (err) {
+      setError(formatErrorSentence(err))
+    }
+  }
+
+  const handlePublishNode = async (nodeId: string) => {
+    if (props.principalKind !== 'human') return
+    setError(null)
+    try {
+      const res = await props.api.publishNodeToArchive(nodeId)
+      setLiveSyncNotice(`Published ${res.node.key} to DKG Archive (${res.node.dkgRef ?? 'confirmed'}).`)
+      await props.onChanged()
+      await fetchGraphOnly()
+    } catch (err) {
+      setError(formatErrorSentence(err))
+    }
   }
 
   const runVerifyNode = async (nodeId: string) => {
@@ -231,11 +510,25 @@ export function DkgGraphView(props: DkgGraphViewProps) {
         <div>
           <h1 className="text-xl font-semibold">DKG Visual Graph &amp; Activity Analytics</h1>
           <p className="text-xs mt-0.5" style={{ color: 'var(--text-secondary)' }}>
-            Interactive knowledge graph, contributor activity timelines, memory tier health, and WASM Graph Computer verification.
+            Interactive knowledge graph, contributor activity timelines, live sync telemetry, and WASM Graph Computer verification.
           </p>
         </div>
 
         <div className="flex flex-wrap items-center gap-2 text-xs">
+          {liveSyncNotice && (
+            <span
+              data-testid="live-sync-notice"
+              className="px-2.5 py-1 rounded-[6px] border font-mono text-[11px]"
+              style={{
+                backgroundColor: 'var(--surface-1)',
+                borderColor: 'var(--chart-dkg-swm)',
+                color: 'var(--chart-dkg-swm)'
+              }}
+            >
+              {liveSyncNotice}
+            </span>
+          )}
+
           {analytics && (
             <span
               className="px-2.5 py-1 rounded-[6px] border font-medium"
@@ -329,8 +622,8 @@ export function DkgGraphView(props: DkgGraphViewProps) {
           {[
             {
               label: 'Knowledge Nodes',
-              value: analytics.summary.totalNodes,
-              detail: `${analytics.summary.totalLinks} links · ${analytics.summary.openTasks} open / ${analytics.summary.doneTasks} done tasks`,
+              value: graphResponse?.totalNodes ?? analytics.summary.totalNodes,
+              detail: `${graphResponse?.totalEdges ?? analytics.summary.totalLinks} links · ${analytics.summary.openTasks} open / ${analytics.summary.doneTasks} done tasks`,
               accent: 'var(--chart-page)'
             },
             {
@@ -402,23 +695,73 @@ export function DkgGraphView(props: DkgGraphViewProps) {
         })}
       </div>
 
-      {loading && !analytics ? (
+      {loading && !analytics && !graphResponse ? (
         <div className="py-12 text-center text-xs" style={{ color: 'var(--text-secondary)' }}>
           Loading DKG graph and workspace analytics…
         </div>
-      ) : !analytics ? null : (
+      ) : !analytics && !graphResponse ? null : (
         <>
           {tab === 'graph' && (
-            <DkgActivityGraph
-              nodes={analytics.graph.nodes}
-              edges={analytics.graph.edges}
-              timeline={analytics.graph.timeline}
-              onOpenNodeId={openNodeById}
-              onVerifyNode={(nodeId) => void runVerifyNode(nodeId)}
-            />
+            <div className="flex gap-4 items-start">
+              <div className="flex-1 min-w-0">
+                <DkgActivityGraph
+                  graphNodes={graphResponse?.nodes}
+                  graphEdges={graphResponse?.edges}
+                  nodes={analytics?.graph.nodes}
+                  edges={analytics?.graph.edges}
+                  timeline={analytics?.graph.timeline ?? []}
+                  rootNodeId={rootNodeId}
+                  depth={depth}
+                  telemetryOverlay={telemetryOverlay}
+                  onToggleTelemetryOverlay={setTelemetryOverlay}
+                  pulsingNodeIds={pulsingNodeIds}
+                  entityTypeFilter={entityTypeFilter}
+                  onEntityTypeFilterChange={setEntityTypeFilter}
+                  memoryTierFilter={memoryTierFilter}
+                  onMemoryTierFilterChange={setMemoryTierFilter}
+                  deliveryStateFilter={deliveryStateFilter}
+                  onDeliveryStateFilterChange={setDeliveryStateFilter}
+                  searchQuery={searchQuery}
+                  onSearchQueryChange={setSearchQuery}
+                  onSelectGraphNode={handleSelectGraphNode}
+                  onFocusSubgraph={(nextRoot, nextDepth) => {
+                    setRootNodeId(nextRoot)
+                    setDepth(nextDepth)
+                  }}
+                  onOpenNodeId={openNodeById}
+                  onVerifyNode={(nodeId) => void runVerifyNode(nodeId)}
+                  onRehydrateNode={(nodeId) => void handleRehydrateNode(nodeId)}
+                  onRetrySyncNode={(nodeId) => void handleRetrySyncNode(nodeId)}
+                  onPublishNode={(nodeId) => void handlePublishNode(nodeId)}
+                  principalKind={props.principalKind}
+                />
+              </div>
+
+              {/* Standalone ContextDrawer fallback when DkgGraphView is mounted directly without App shell */}
+              {!props.onOpenDrawer && localDrawerNode && (
+                <ContextDrawer
+                  open={true}
+                  tab={localDrawerTab}
+                  node={localDrawerNode}
+                  api={props.api}
+                  allNodes={props.nodes}
+                  principalKind={props.principalKind}
+                  telemetry={localDrawerTelemetry}
+                  onSelectTab={setLocalDrawerTab}
+                  onClose={() => setLocalDrawerNode(null)}
+                  onNodeUpdated={(updated) => {
+                    setLocalDrawerNode(updated)
+                    void props.onChanged()
+                  }}
+                  onOpenNode={props.onOpenNode}
+                  onExploreSubgraph={(nodeId) => setRootNodeId(nodeId)}
+                  onRefreshGraph={fetchGraphOnly}
+                />
+              )}
+            </div>
           )}
 
-          {tab === 'analytics' && (
+          {tab === 'analytics' && analytics && (
             <div className="space-y-4">
               <ActivityAreaChart
                 data={analytics.dailyActivity}

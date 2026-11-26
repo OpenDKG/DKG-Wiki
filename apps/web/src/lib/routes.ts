@@ -10,7 +10,7 @@ export type AppRoute =
   | { view: 'board' }
   | { view: 'inbox' }
   | { view: 'github' }
-  | { view: 'graph' }
+  | { view: 'graph'; rootNodeId?: string; depth?: 1 | 2 | 3 }
   | { view: 'ledger' }
   | { view: 'settings' }
 
@@ -50,7 +50,12 @@ export function parseRoute(pathname: string): AppRoute {
   if (parts[0] === 'board') return { view: 'board' }
   if (parts[0] === 'inbox') return { view: 'inbox' }
   if (parts[0] === 'github') return { view: 'github' }
-  if (parts[0] === 'graph') return { view: 'graph' }
+  if (parts[0] === 'graph') {
+    const rootNodeId = parts[1] || undefined
+    const parsedDepth = parts[2] ? Number(parts[2]) : undefined
+    const depth = parsedDepth === 1 || parsedDepth === 2 || parsedDepth === 3 ? parsedDepth : undefined
+    return rootNodeId ? { view: 'graph', rootNodeId, ...(depth ? { depth } : {}) } : { view: 'graph' }
+  }
   if (parts[0] === 'ledger') return { view: 'ledger' }
   if (parts[0] === 'settings') return { view: 'settings' }
   return { view: 'overview' }
@@ -81,7 +86,9 @@ export function routeToPath(route: AppRoute): string {
     case 'github':
       return '/github'
     case 'graph':
-      return '/graph'
+      return route.rootNodeId
+        ? `/graph/${encodeURIComponent(route.rootNodeId)}${route.depth ? `/${route.depth}` : ''}`
+        : '/graph'
     case 'ledger':
       return '/ledger'
     case 'settings':

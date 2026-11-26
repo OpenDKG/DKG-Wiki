@@ -17,6 +17,7 @@ interface WikiPageViewProps {
   onSelectNodeKey: (key: string) => void
   onOpenNode: (node: NodeEnvelope) => void
   onOpenDrawer: (node: NodeEnvelope, tab: 'chat' | 'history' | 'links' | 'provenance') => void
+  onExploreGraph?: (nodeId: string) => void
   onNodeChanged: () => Promise<void>
   onNewPage: () => void
 }
@@ -468,6 +469,16 @@ export function WikiPageView(props: WikiPageViewProps) {
               >
                 Provenance
               </button>
+              {props.onExploreGraph && (
+                <button
+                  type="button"
+                  onClick={() => props.onExploreGraph!(currentPage.id)}
+                  className="px-2.5 py-1 rounded-[6px] border text-xs cursor-pointer"
+                  style={{ borderColor: 'var(--border)', color: 'var(--accent)' }}
+                >
+                  Subgraph
+                </button>
+              )}
               <button
                 type="button"
                 disabled={busy}

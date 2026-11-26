@@ -5,6 +5,7 @@ import type {
   MemberRow,
   ModuleRow,
   NodeEnvelope,
+  NodeSyncTelemetry,
   ProjectRow,
   RadarEntry,
   SessionInfo,
@@ -69,6 +70,7 @@ export function App() {
   const [drawerOpen, setDrawerOpen] = useState(false)
   const [drawerTab, setDrawerTab] = useState<DrawerTab>('chat')
   const [drawerNode, setDrawerNode] = useState<NodeEnvelope | null>(null)
+  const [drawerTelemetry, setDrawerTelemetry] = useState<NodeSyncTelemetry | null>(null)
 
   const [streamStatus, setStreamStatus] = useState<StreamStatus>('disconnected')
   const [streamGapNotice, setStreamGapNotice] = useState<string | null>(null)
@@ -225,9 +227,10 @@ export function App() {
     [navigate]
   )
 
-  const openDrawer = useCallback((node: NodeEnvelope, tab: DrawerTab) => {
+  const openDrawer = useCallback((node: NodeEnvelope, tab: DrawerTab, telemetry?: NodeSyncTelemetry) => {
     setDrawerNode(node)
     setDrawerTab(tab)
+    setDrawerTelemetry(telemetry ?? null)
     setDrawerOpen(true)
   }, [])
 
@@ -394,6 +397,7 @@ export function App() {
               onSelectNodeKey={(key) => navigate({ view: 'page', nodeKey: key })}
               onOpenNode={openNode}
               onOpenDrawer={openDrawer}
+              onExploreGraph={(nodeId) => navigate({ view: 'graph', rootNodeId: nodeId, depth: 2 })}
               onNodeChanged={refreshWorkspace}
               onNewPage={() => setNewPageOpen(true)}
             />
@@ -421,6 +425,7 @@ export function App() {
               sources={sources}
               notes={notes}
               onOpenNode={openNode}
+              onExploreGraph={(notebookId) => navigate({ view: 'graph', rootNodeId: notebookId, depth: 2 })}
               onCreatedNote={refreshWorkspace}
             />
           )}
@@ -507,10 +512,15 @@ export function App() {
               workspaceId={selectedWorkspaceId}
               projectId={selectedProjectId}
               moduleId={selectedModuleId}
+              token={token}
+              principalKind={session.principal.kind}
+              initialRootNodeId={route.rootNodeId ?? null}
+              initialDepth={route.depth}
               nodes={nodes}
               members={members}
               modules={modules}
               onOpenNode={openNode}
+              onOpenDrawer={openDrawer}
               onChanged={refreshWorkspace}
             />
           )}
@@ -545,6 +555,7 @@ export function App() {
           api={api}
           allNodes={nodes}
           principalKind={session.principal.kind}
+          telemetry={drawerTelemetry}
           members={members}
           onSelectTab={setDrawerTab}
           onClose={() => setDrawerOpen(false)}
@@ -553,6 +564,7 @@ export function App() {
             void refreshWorkspace()
           }}
           onOpenNode={openNode}
+          onExploreSubgraph={(nodeId) => navigate({ view: 'graph', rootNodeId: nodeId, depth: 2 })}
         />
       </div>
 

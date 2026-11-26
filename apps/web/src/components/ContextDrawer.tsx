@@ -1,7 +1,15 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 import { useEffect, useState, type FormEvent } from 'react'
 import { formatErrorSentence, type ApiClient } from '../api/client'
-import type { LinkRelation, MemberRow, NodeEnvelope, NodeLink, NodeRevision, ProvenanceInfo } from '../api/types'
+import type {
+  LinkRelation,
+  MemberRow,
+  NodeEnvelope,
+  NodeLink,
+  NodeRevision,
+  NodeSyncTelemetry,
+  ProvenanceInfo
+} from '../api/types'
 import { connectNodeStream } from '../api/ws'
 import { CloseIcon } from './Icons'
 import { PrincipalBadge } from './PrincipalBadge'
@@ -15,11 +23,14 @@ interface ContextDrawerProps {
   api: ApiClient
   allNodes: NodeEnvelope[]
   principalKind?: 'human' | 'agent' | 'system'
+  telemetry?: NodeSyncTelemetry | null
   members?: MemberRow[]
   onSelectTab: (tab: DrawerTab) => void
   onClose: () => void
   onNodeUpdated: (node: NodeEnvelope) => void
   onOpenNode: (node: NodeEnvelope) => void
+  onExploreSubgraph?: (nodeId: string) => void
+  onRefreshGraph?: () => Promise<void>
 }
 
 const RELATIONS: LinkRelation[] = [
@@ -40,6 +51,37 @@ const mergeChatMessages = (prev: NodeEnvelope[], incoming: NodeEnvelope[]): Node
   return Array.from(byId.values())
 }
 
+function formatRemainingTtl(expiresAt: string | null | undefined, nowMs: number): {
+  text: string
+  expired: boolean
+} | null {
+  if (!expiresAt) return null
+  const expMs = Date.parse(expiresAt)
+  if (Number.isNaN(expMs)) return null
+  const sec = Math.max(0, Math.floor((expMs - nowMs) / 1000))
+  if (sec === 0) return { text: 'Expired (0s)', expired: true }
+  const mins = Math.floor(sec / 60)
+  const hrs = Math.floor(mins / 60)
+  const days = Math.floor(hrs / 24)
+  if (days > 0) return { text: `${days}d ${hrs % 24}h`, expired: false }
+  if (hrs > 0) return { text: `${hrs}h ${mins % 60}m`, expired: false }
+  if (mins > 0) return { text: `${mins}m ${sec % 60}s`, expired: false }
+  return { text: `${sec}s`, expired: false }
+}
+
+function tierBadgeLabel(tier: string | null | undefined): string {
+  switch (tier) {
+    case 'archive':
+      return 'Persistent Archive'
+    case 'swm':
+      return 'Shared Memory (SWM)'
+    case 'wm':
+      return 'Working Memory (WM)'
+    default:
+      return 'Local Storage'
+  }
+}
+
 export function ContextDrawer(props: ContextDrawerProps) {
   const [chatItems, setChatItems] = useState<NodeEnvelope[]>([])
   const [chatText, setChatText] = useState('')
@@ -49,14 +91,16 @@ export function ContextDrawer(props: ContextDrawerProps) {
     incoming: []
   })
   const [provenance, setProvenance] = useState<ProvenanceInfo | null>(null)
+  const [latestRevisionId, setLatestRevisionId] = useState<string | null>(null)
   const [provenanceSubtab, setProvenanceSubtab] = useState<'revision' | 'delivery' | 'fidelity' | 'graph'>(
     'revision'
   )
   const [linkTargetId, setLinkTargetId] = useState('')
   const [linkRelation, setLinkRelation] = useState<LinkRelation>('references')
-  const [provenanceNotice, setProvenanceNotice] = useState<string | null>(null)
+  const [actionNotice, setActionNotice] = useState<string | null>(null)
   const [error, setError] = useState<string | null>(null)
   const [busy, setBusy] = useState(false)
+  const [nowMs, setNowMs] = useState(() => Date.now())
 
   const node = props.node
 
@@ -64,7 +108,7 @@ export function ContextDrawer(props: ContextDrawerProps) {
     if (!props.open || !node) return
     let cancelled = false
     setError(null)
-    setProvenanceNotice(null)
+    setActionNotice(null)
     const load = async () => {
       try {
         if (props.tab === 'chat') {
@@ -77,8 +121,14 @@ export function ContextDrawer(props: ContextDrawerProps) {
           const res = await props.api.getLinks(node.id)
           if (!cancelled) setLinks(res)
         } else if (props.tab === 'provenance') {
-          const res = await props.api.getProvenance(node.id)
-          if (!cancelled) setProvenance(res)
+          const [res, revRes] = await Promise.all([
+            props.api.getProvenance(node.id),
+            props.api.getRevisions(node.id).catch(() => ({ items: [] as NodeRevision[] }))
+          ])
+          if (!cancelled) {
+            setProvenance(res)
+            setLatestRevisionId(res.acks?.[0]?.revisionId ?? revRes.items[0]?.id ?? null)
+          }
         }
       } catch (err) {
         if (!cancelled) setError(formatErrorSentence(err))
@@ -89,6 +139,12 @@ export function ContextDrawer(props: ContextDrawerProps) {
       cancelled = true
     }
   }, [props.open, props.tab, node, props.api])
+
+  useEffect(() => {
+    if (!props.open || props.tab !== 'provenance' || !props.telemetry?.swmExpiresAt) return
+    const timer = window.setInterval(() => setNowMs(Date.now()), 1000)
+    return () => window.clearInterval(timer)
+  }, [props.open, props.tab, props.telemetry?.swmExpiresAt])
 
   useEffect(() => {
     if (!props.open || !node || props.tab !== 'chat') return
@@ -161,16 +217,42 @@ export function ContextDrawer(props: ContextDrawerProps) {
     }
   }
 
-  const publishToArchive = async () => {
+  const refreshProvenanceAndGraph = async () => {
+    const res = await props.api.getProvenance(node.id)
+    setProvenance(res)
+    if (res.acks?.[0]?.revisionId) {
+      setLatestRevisionId(res.acks[0].revisionId)
+    }
+    if (props.onRefreshGraph) await props.onRefreshGraph()
+  }
+
+  const handleRehydrateSwm = async () => {
     setBusy(true)
     setError(null)
-    setProvenanceNotice(null)
+    setActionNotice(null)
     try {
-      const res = await props.api.publishNodeToArchive(node.id)
-      props.onNodeUpdated(res.node)
-      const refreshed = await props.api.getProvenance(node.id)
-      setProvenance(refreshed)
-      setProvenanceNotice(`Published to DKG Archive (${res.manifest.dkgRef ?? 'confirmed'}).`)
+      let targetRevId =
+        provenance?.latestRevision?.id ??
+        latestRevisionId ??
+        props.telemetry?.peerAcks[0]?.revisionId ??
+        provenance?.acks?.[0]?.revisionId ??
+        null
+      if (!targetRevId) {
+        const revRes = await props.api.getRevisions(node.id)
+        targetRevId = revRes.items[0]?.id ?? null
+        setLatestRevisionId(targetRevId)
+      }
+      if (!targetRevId) {
+        setError('No revision ID available to re-hydrate into SWM.')
+        return
+      }
+      const res = await props.api.rehydrateMemory(targetRevId)
+      setActionNotice(
+        res.fidelity
+          ? `SWM re-hydration: ${res.fidelity}${res.hashMatches ? ' (hash verified)' : ' (hash mismatch)'}.`
+          : 'Re-hydrated node revision from archive into Shared Working Memory.'
+      )
+      await refreshProvenanceAndGraph()
     } catch (err) {
       setError(formatErrorSentence(err))
     } finally {
@@ -178,32 +260,74 @@ export function ContextDrawer(props: ContextDrawerProps) {
     }
   }
 
-  const rehydrateSwm = async () => {
+  const handleRetrySync = async () => {
     setBusy(true)
     setError(null)
-    setProvenanceNotice(null)
+    setActionNotice(null)
     try {
-      let revisionId = provenance?.latestRevision?.id
-      if (!revisionId) {
-        const rev = await props.api.getRevisions(node.id)
-        revisionId = rev.items[0]?.id
-      }
-      if (!revisionId) {
-        setError('No revision ID available to re-hydrate.')
+      const status = await props.api.getFederationStatus(node.workspaceId)
+      const peerIds = Array.from(
+        new Set([
+          ...(props.telemetry?.peerAcks.map((a) => a.peerId) ?? []),
+          ...status.peers.map((p) => p.peerId)
+        ])
+      ).filter(Boolean)
+      if (peerIds.length === 0) {
+        setError('No federation peers configured for this workspace.')
         return
       }
-      const res = await props.api.rehydrateMemory(revisionId)
-      const refreshed = await props.api.getProvenance(node.id)
-      setProvenance(refreshed)
-      setProvenanceNotice(
-        `SWM re-hydration: ${res.fidelity}${res.hashMatches ? ' (hash verified)' : ' (hash mismatch)'}.`
+      await Promise.all(
+        peerIds.map((peerId) =>
+          props.api.pushFederationSync({
+            workspaceId: node.workspaceId,
+            peerId,
+            nodeIds: [node.id],
+            deliver: true
+          })
+        )
       )
+      setActionNotice(`Queued replication sync to ${peerIds.length} peer(s).`)
+      await refreshProvenanceAndGraph()
     } catch (err) {
       setError(formatErrorSentence(err))
     } finally {
       setBusy(false)
     }
   }
+
+  const handlePublishToArchive = async () => {
+    if (props.principalKind === 'agent' || props.principalKind === 'system') return
+    setBusy(true)
+    setError(null)
+    setActionNotice(null)
+    try {
+      const published = await props.api.publishNodeToArchive(node.id)
+      props.onNodeUpdated(published.node)
+      setActionNotice(`Published to DKG Archive (${published.manifest?.dkgRef ?? published.node.dkgRef ?? 'confirmed'}).`)
+      await refreshProvenanceAndGraph()
+    } catch (err) {
+      setError(formatErrorSentence(err))
+    } finally {
+      setBusy(false)
+    }
+  }
+
+  const effectiveTier = provenance?.tier ?? props.telemetry?.memoryTier ?? (node.dkgRef ? 'archive' : 'local')
+  const effectiveDeliveryState = provenance?.deliveryState ?? props.telemetry?.deliveryState ?? 'LOCAL_ONLY'
+  const effectiveDkgRef = provenance?.dkgRef ?? props.telemetry?.dkgRef ?? node.dkgRef
+  const effectiveAcks =
+    provenance?.acks && provenance.acks.length > 0
+      ? provenance.acks
+      : (props.telemetry?.peerAcks ?? []).map((ack, idx) => ({
+          id: `${ack.peerId}-${idx}`,
+          revisionId: ack.revisionId,
+          peerId: ack.peerId,
+          contentHash: '',
+          signature: '',
+          receivedAt: ack.receivedAt,
+          verified: ack.verified
+        }))
+  const ttlInfo = formatRemainingTtl(props.telemetry?.swmExpiresAt, nowMs)
 
   return (
     <aside
@@ -267,6 +391,16 @@ export function ContextDrawer(props: ContextDrawerProps) {
             style={{ borderColor: 'var(--danger)', color: 'var(--danger)', backgroundColor: 'var(--surface-2)' }}
           >
             {error}
+          </div>
+        )}
+
+        {actionNotice && (
+          <div
+            role="status"
+            className="rounded-[6px] border px-2.5 py-2 text-xs"
+            style={{ borderColor: 'var(--success)', color: 'var(--success)', backgroundColor: 'var(--surface-2)' }}
+          >
+            {actionNotice}
           </div>
         )}
 
@@ -461,41 +595,76 @@ export function ContextDrawer(props: ContextDrawerProps) {
               DKG Provenance &amp; Node Sync Inspector
             </div>
 
-            <div className="flex flex-wrap items-center gap-1.5">
+            {/* 1-click Entity & Sync Actions */}
+            <div className="flex flex-wrap gap-1.5" data-testid="drawer-provenance-actions">
               <button
                 type="button"
-                disabled={busy || props.principalKind === 'agent' || props.principalKind === 'system'}
-                onClick={() => void publishToArchive()}
+                disabled={busy}
+                onClick={() => props.onOpenNode(node)}
                 className="px-2.5 py-1 rounded-[6px] text-xs font-medium text-white cursor-pointer disabled:opacity-50"
                 style={{ backgroundColor: 'var(--accent)' }}
               >
-                Publish to DKG Archive
+                Open Entity
               </button>
+              {props.onExploreSubgraph && (
+                <button
+                  type="button"
+                  disabled={busy}
+                  onClick={() => props.onExploreSubgraph!(node.id)}
+                  className="px-2.5 py-1 rounded-[6px] border text-xs cursor-pointer disabled:opacity-50"
+                  style={{ borderColor: 'var(--border-strong)', backgroundColor: 'var(--surface-2)', color: 'var(--text-primary)' }}
+                >
+                  Explore Subgraph
+                </button>
+              )}
               <button
                 type="button"
                 disabled={busy || !provenance}
-                onClick={() => void rehydrateSwm()}
+                onClick={() => void handleRehydrateSwm()}
                 className="px-2.5 py-1 rounded-[6px] border text-xs cursor-pointer disabled:opacity-50"
-                style={{ borderColor: 'var(--border)', color: 'var(--text-primary)' }}
+                style={{ borderColor: 'var(--border-strong)', backgroundColor: 'var(--surface-2)', color: 'var(--text-primary)' }}
               >
                 Re-hydrate SWM
               </button>
+              <button
+                type="button"
+                disabled={busy}
+                onClick={() => void handleRetrySync()}
+                className="px-2.5 py-1 rounded-[6px] border text-xs cursor-pointer disabled:opacity-50"
+                style={{ borderColor: 'var(--border-strong)', backgroundColor: 'var(--surface-2)', color: 'var(--text-primary)' }}
+              >
+                Retry Sync
+              </button>
+              {props.telemetry ? (
+                props.principalKind !== 'agent' &&
+                props.principalKind !== 'system' && (
+                  <button
+                    type="button"
+                    disabled={busy}
+                    onClick={() => void handlePublishToArchive()}
+                    className="px-2.5 py-1 rounded-[6px] text-xs font-medium text-white cursor-pointer disabled:opacity-50"
+                    style={{ backgroundColor: 'var(--success)' }}
+                  >
+                    Publish to Archive
+                  </button>
+                )
+              ) : (
+                <button
+                  type="button"
+                  disabled={busy || props.principalKind === 'agent' || props.principalKind === 'system'}
+                  onClick={() => void handlePublishToArchive()}
+                  className="px-2.5 py-1 rounded-[6px] text-xs font-medium text-white cursor-pointer disabled:opacity-50"
+                  style={{ backgroundColor: 'var(--accent)' }}
+                >
+                  Publish to DKG Archive
+                </button>
+              )}
             </div>
 
             {(props.principalKind === 'agent' || props.principalKind === 'system') && (
               <p className="text-[11px]" style={{ color: 'var(--text-secondary)' }}>
                 Human principal required to publish to DKG Archive.
               </p>
-            )}
-
-            {provenanceNotice && (
-              <div
-                role="status"
-                className="rounded-[6px] border px-2.5 py-1.5 text-xs"
-                style={{ borderColor: 'var(--success)', color: 'var(--success)', backgroundColor: 'var(--surface-2)' }}
-              >
-                {provenanceNotice}
-              </div>
             )}
 
             <div className="grid grid-cols-4 gap-1">
@@ -537,6 +706,10 @@ export function ContextDrawer(props: ContextDrawerProps) {
                       {provenance.revisionCount} total)
                     </div>
                     <div>
+                      <span style={{ color: 'var(--text-secondary)' }}>Memory tier:</span>{' '}
+                      <strong>{tierBadgeLabel(effectiveTier)}</strong>
+                    </div>
+                    <div>
                       <span style={{ color: 'var(--text-secondary)' }}>Author:</span>{' '}
                       <PrincipalBadge
                         principalId={provenance.latestRevision?.authorPrincipalId}
@@ -548,6 +721,12 @@ export function ContextDrawer(props: ContextDrawerProps) {
                       <span style={{ color: 'var(--text-secondary)' }}>Canonical JCS Hash:</span>{' '}
                       <code className="font-mono text-[11px]">{provenance.latestRevision?.hash ?? '—'}</code>
                     </div>
+                    {provenance.manifestDigest && (
+                      <div className="break-all">
+                        <span style={{ color: 'var(--text-secondary)' }}>Manifest Digest:</span>{' '}
+                        <code className="font-mono text-[11px]">{provenance.manifestDigest}</code>
+                      </div>
+                    )}
                   </>
                 )}
 
@@ -558,15 +737,17 @@ export function ContextDrawer(props: ContextDrawerProps) {
                         className="w-2 h-2 rounded-full inline-block"
                         style={{
                           backgroundColor:
-                            provenance.deliveryState === 'CONFIRMED' || provenance.deliveryState === 'DELIVERED_ACKED'
+                            effectiveDeliveryState === 'CONFIRMED' || effectiveDeliveryState === 'DELIVERED_ACKED'
                               ? 'var(--success)'
-                              : 'var(--warning)'
+                              : effectiveDeliveryState === 'FAILED_RETRY'
+                                ? 'var(--danger)'
+                                : 'var(--warning)'
                         }}
                       />
-                      <strong>{provenance.deliveryState}</strong>
-                      {provenance.tier && (
+                      <strong>{effectiveDeliveryState}</strong>
+                      {(provenance.tier ?? props.telemetry?.memoryTier) && (
                         <span className="px-1.5 py-0.5 rounded border text-[10px]" style={{ borderColor: 'var(--border)' }}>
-                          {provenance.tier}
+                          {provenance.tier ?? props.telemetry?.memoryTier}
                         </span>
                       )}
                     </div>
@@ -579,10 +760,37 @@ export function ContextDrawer(props: ContextDrawerProps) {
                       <div style={{ color: 'var(--danger)' }}>Last error: {provenance.lastError}</div>
                     )}
                     <p style={{ color: 'var(--text-secondary)' }}>
-                      {provenance.deliveryState === 'LOCAL_ONLY'
-                        ? 'Stored in the local relational archive. Peer replication and Ed25519 ACKs await a live DKG V10 edge node (#40).'
-                        : 'Confirmed against DKG Knowledge Asset archive.'}
+                      {effectiveDeliveryState === 'LOCAL_ONLY'
+                        ? 'Stored in the local relational archive. Peer replication and Ed25519 ACKs await a live peer node or DKG edge.'
+                        : effectiveDeliveryState === 'FAILED_RETRY'
+                          ? provenance.lastError || props.telemetry?.lastError || 'Replication failed; retry sync when peer is reachable.'
+                          : 'Verified against peer/DKG replication receipts.'}
                     </p>
+                    <div className="space-y-1 pt-1">
+                      <div className="text-[11px] font-semibold" style={{ color: 'var(--text-secondary)' }}>
+                        Peer Signed ACKs ({effectiveAcks.length})
+                      </div>
+                      {effectiveAcks.length === 0 ? (
+                        <div className="text-[11px]" style={{ color: 'var(--text-disabled)' }}>
+                          No peer ACKs recorded yet.
+                        </div>
+                      ) : (
+                        <ul className="space-y-1" data-testid="drawer-peer-acks">
+                          {effectiveAcks.map((ack) => (
+                            <li
+                              key={`${ack.peerId}-${ack.revisionId}`}
+                              className="rounded border px-2 py-1 flex items-center justify-between gap-2 text-[11px]"
+                              style={{ borderColor: 'var(--border)', backgroundColor: 'var(--surface-1)' }}
+                            >
+                              <span className="font-mono truncate">{ack.peerId}</span>
+                              <span style={{ color: ack.verified ? 'var(--success)' : 'var(--warning)' }}>
+                                {ack.verified ? 'Verified ACK' : 'Pending'}
+                              </span>
+                            </li>
+                          ))}
+                        </ul>
+                      )}
+                    </div>
                   </>
                 )}
 
@@ -605,12 +813,25 @@ export function ContextDrawer(props: ContextDrawerProps) {
 
                 {provenanceSubtab === 'graph' && (
                   <>
-                    <div>
+                    <div className="break-all">
                       <span style={{ color: 'var(--text-secondary)' }}>UAL / DKG Ref:</span>{' '}
-                      <code className="font-mono">{provenance.dkgRef ?? 'Not published to DKG yet'}</code>
+                      <code className="font-mono">{effectiveDkgRef ?? 'Not published to DKG yet'}</code>
                     </div>
                     <div style={{ color: 'var(--text-secondary)' }}>
-                      SWM TTL state: {provenance.dkgRef ? 'Backed by Knowledge Asset' : 'Local relational storage only'}
+                      SWM TTL state:{' '}
+                      {ttlInfo ? (
+                        <span
+                          data-testid="drawer-swm-ttl"
+                          style={{ color: props.telemetry?.ttlWarning || ttlInfo.expired ? 'var(--warning)' : 'var(--chart-dkg-swm)' }}
+                        >
+                          {ttlInfo.text}
+                          {props.telemetry?.ttlWarning ? ' (Expiring soon)' : ''}
+                        </span>
+                      ) : effectiveDkgRef ? (
+                        'Backed by Knowledge Asset'
+                      ) : (
+                        'Local relational storage only'
+                      )}
                     </div>
                   </>
                 )}

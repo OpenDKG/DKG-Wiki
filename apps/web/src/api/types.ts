@@ -906,3 +906,131 @@ export interface GithubWebhookSimulateResult {
   event: string
   object: GithubObjectRow | null
 }
+
+export type GraphEntityType =
+  | 'module'
+  | 'page'
+  | 'note'
+  | 'notebook'
+  | 'notebook_source'
+  | 'task'
+  | 'handoff'
+  | 'decision'
+  | 'github_issue'
+  | 'github_pull_request'
+  | 'document'
+  | 'whiteboard'
+  | 'actor'
+  | 'knowledge_asset'
+  | 'peer'
+
+export type GraphMemoryTier = 'local' | 'wm' | 'swm' | 'archive'
+
+export type GraphDeliveryState =
+  | 'LOCAL_ONLY'
+  | 'QUEUED_FOR_PEER'
+  | 'DELIVERED_ACKED'
+  | 'FAILED_RETRY'
+
+export interface PeerAckSummary {
+  peerId: string
+  revisionId: string
+  verified: boolean
+  receivedAt: string
+}
+
+export interface NodeSyncTelemetry {
+  memoryTier: GraphMemoryTier
+  deliveryState: GraphDeliveryState
+  dkgRef: string | null
+  archiveState: 'PENDING' | 'CONFIRMED' | 'FAILED' | null
+  swmExpiresAt: string | null
+  swmTtlSecondsRemaining: number | null
+  ttlWarning: boolean
+  verifiedAckCount: number
+  expectedPeerCount: number
+  peerAcks: PeerAckSummary[]
+  lastError: string | null
+}
+
+export interface WorkspaceGraphNode {
+  id: string
+  entityType: GraphEntityType
+  workspaceId: string
+  projectId: string | null
+  moduleId: string | null
+  key: string
+  title: string
+  status: string
+  authorId: string | null
+  updatedBy: string | null
+  createdAt: string | null
+  updatedAt: string | null
+  dkgRef: string | null
+  meta: Record<string, unknown>
+  telemetry: NodeSyncTelemetry
+}
+
+export interface WorkspaceGraphEdge {
+  id: string
+  source: string
+  target: string
+  relation: string
+  meta?: Record<string, unknown>
+}
+
+export interface WorkspaceGraphResponse {
+  workspaceId: string
+  rootNodeId: string | null
+  depth: number | null
+  nodes: WorkspaceGraphNode[]
+  edges: WorkspaceGraphEdge[]
+  totalNodes: number
+  totalEdges: number
+  limit: number
+  cursor: string | null
+  nextCursor: string | null
+  hasMore: boolean
+  counts: {
+    byEntityType: Record<string, number>
+    byMemoryTier: Record<GraphMemoryTier, number>
+    byDeliveryState: Record<GraphDeliveryState, number>
+    ttlWarnings: number
+  }
+}
+
+export interface WorkspaceGraphQuery {
+  moduleId?: string | null
+  projectId?: string | null
+  rootNodeId?: string | null
+  depth?: 1 | 2 | 3
+  entityTypes?: GraphEntityType[]
+  memoryTier?: GraphMemoryTier[]
+  deliveryState?: GraphDeliveryState[]
+  authorId?: string | null
+  from?: string
+  to?: string
+  q?: string
+  limit?: number
+  cursor?: string | null
+}
+
+export interface SyncTelemetryEvent {
+  workspaceId: string
+  nodeId?: string | null
+  moduleId?: string | null
+  kind: string
+  revisionId?: string
+  peerId?: string
+  bundleId?: string
+  tier?: GraphMemoryTier
+  deliveryState?: string
+  dkgRef?: string | null
+  archiveState?: 'PENDING' | 'CONFIRMED' | 'FAILED' | null
+  lastError?: string | null
+  verifiedAckCount?: number
+  expectedPeerCount?: number
+  peerSet?: string[]
+  nodeIds?: string[]
+  timestamp: string
+}
