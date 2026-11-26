@@ -93,6 +93,9 @@ export interface StructuredNoteMeta {
   auto_tags?: string[]
   related_note_ids?: string[]
   semantic_terms?: Record<string, number>
+  enrichment_mode?: SynthesisMode
+  enrichment_provider?: string | null
+  enrichment_model?: string | null
 }
 
 export interface EnrichedNoteItem extends NodeEnvelope {
@@ -327,6 +330,8 @@ export interface RollbackGroupResponse {
   items: NodeEnvelope[]
 }
 
+export type SynthesisMode = 'llm_synthesized' | 'extractive_fallback'
+
 export type StudioArtifactKind = 'briefing' | 'architecture' | 'timeline' | 'mindmap'
 
 export interface NotebookCitation {
@@ -377,6 +382,9 @@ export interface NotebookNoteRow {
   body: string
   citations: NotebookCitation[]
   promotedSourceId: string | null
+  mode?: SynthesisMode
+  provider?: string | null
+  model?: string | null
   createdBy: string
   createdAt: string
 }
@@ -387,6 +395,9 @@ export interface NotebookMessageRow {
   role: 'user' | 'assistant'
   body: string
   citations: NotebookCitation[]
+  mode?: SynthesisMode
+  provider?: string | null
+  model?: string | null
   createdBy: string
   createdAt: string
 }
@@ -404,11 +415,19 @@ export interface NotebookChunkRow {
   createdAt: string
 }
 
+export interface NotebookAiStatus {
+  configured: boolean
+  mode: SynthesisMode
+  provider: string | null
+  model: string | null
+}
+
 export interface NotebookDetailResponse {
   notebook: NotebookRow
   sources: NotebookSourceRow[]
   messages: NotebookMessageRow[]
   notes: NotebookNoteRow[]
+  aiStatus?: NotebookAiStatus
 }
 
 export type WhiteboardExportFormat = 'svg' | 'png' | 'pdf'

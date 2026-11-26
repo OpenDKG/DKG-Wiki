@@ -19,6 +19,7 @@ import {
   type VerificationStatus
 } from '@opendkg/db'
 import { GraphComputerClient } from '@opendkg/dkg-memory'
+import { createAiProvidersFromEnv } from './ai-provider.js'
 import { createNoteEnrichmentWorker } from './enrichment.js'
 import {
   asRecord,
@@ -133,7 +134,16 @@ const VALID_NOTE_SORTS = new Set<NoteSortMode>(['pinned', 'relevance', 'updated'
 export function createApiServer(options: ApiOptions): Server {
   const { store, identity, teams, proposals, tasks, github, ledger, notes } = options
   const presence = options.presence ?? new PresenceTracker()
-  const enrichment = notes ? createNoteEnrichmentWorker({ store, notes, enricher: options.noteEnricher }) : null
+  const envAiProviders =
+    options.llmProvider === undefined || options.embeddingProvider === undefined
+      ? createAiProvidersFromEnv()
+      : null
+  const llmProvider = options.llmProvider !== undefined ? options.llmProvider : envAiProviders?.llm ?? null
+  const embeddingProvider =
+    options.embeddingProvider !== undefined ? options.embeddingProvider : envAiProviders?.embedding ?? null
+  const enrichment = notes
+    ? createNoteEnrichmentWorker({ store, notes, enricher: options.noteEnricher, llmProvider, embeddingProvider })
+    : null
   let defaultGithubReconciler: GithubReconciler | undefined = options.githubReconciler
   const getGithubReconciler = (): GithubReconciler => {
     if (!defaultGithubReconciler) {
@@ -1248,7 +1258,9 @@ export function createApiServer(options: ApiOptions): Server {
           sendJson,
           sendProblem,
           readJsonBody,
-          publishLatest
+          publishLatest,
+          llmProvider,
+          embeddingProvider
         })
         if (handled) return
       }
