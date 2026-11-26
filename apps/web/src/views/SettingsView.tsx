@@ -40,6 +40,12 @@ export function SettingsView(props: SettingsViewProps) {
   const [notice, setNotice] = useState<string | null>(null)
 
   const loadSettingsLists = async () => {
+    if (!props.workspaceId) {
+      setAgents([])
+      setInvitations([])
+      setSubscriptions([])
+      return
+    }
     try {
       const [agentsRes, invRes, subRes] = await Promise.all([
         props.api.listAgents(props.workspaceId),
@@ -49,8 +55,8 @@ export function SettingsView(props: SettingsViewProps) {
       setAgents(agentsRes.items)
       setInvitations(invRes.items)
       setSubscriptions(subRes.items)
-    } catch {
-      // handled on action
+    } catch (err) {
+      setError(formatErrorSentence(err))
     }
   }
 
@@ -160,6 +166,10 @@ export function SettingsView(props: SettingsViewProps) {
 
   const createProject = async (event: FormEvent) => {
     event.preventDefault()
+    if (!props.workspaceId) {
+      setError('Create or select a workspace before adding a project.')
+      return
+    }
     if (!projectName.trim() || !projectSlug.trim()) return
     setBusy(true)
     setError(null)
@@ -299,6 +309,11 @@ export function SettingsView(props: SettingsViewProps) {
           style={{ backgroundColor: 'var(--surface-1)', borderColor: 'var(--border)' }}
         >
           <h2 className="text-sm font-semibold">Projects ({props.projects.length})</h2>
+          {!props.workspaceId && (
+            <p role="status" className="text-xs" style={{ color: 'var(--text-secondary)' }}>
+              Create or select a workspace first; projects cannot be added without one.
+            </p>
+          )}
           <div className="flex gap-2">
             <input
               type="text"
@@ -318,8 +333,8 @@ export function SettingsView(props: SettingsViewProps) {
             />
             <button
               type="submit"
-              disabled={busy}
-              className="px-3 py-1.5 rounded-[6px] text-xs font-medium text-white cursor-pointer"
+              disabled={busy || !props.workspaceId}
+              className="px-3 py-1.5 rounded-[6px] text-xs font-medium text-white cursor-pointer disabled:opacity-50"
               style={{ backgroundColor: 'var(--accent)' }}
             >
               Add

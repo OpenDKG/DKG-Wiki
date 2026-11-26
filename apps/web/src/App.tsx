@@ -168,8 +168,11 @@ export function App() {
       .then((res) => {
         if (!cancelled) setModules(res.items)
       })
-      .catch(() => {
-        if (!cancelled) setModules([])
+      .catch((err) => {
+        if (!cancelled) {
+          setModules([])
+          setLoadError(formatErrorSentence(err))
+        }
       })
     return () => {
       cancelled = true
