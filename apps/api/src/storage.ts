@@ -1,7 +1,9 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
 import { createHash, createHmac, randomUUID } from 'node:crypto'
 import { existsSync, lstatSync, mkdirSync, realpathSync } from 'node:fs'
 import { mkdir, readFile, rename, unlink, writeFile } from 'node:fs/promises'
 import { dirname, resolve, sep } from 'node:path'
+import { resolveStoragePath } from './paths.js'
 
 export const DEFAULT_MAX_FILE_BYTES = 25 * 1024 * 1024 // 25 MiB
 
@@ -414,7 +416,7 @@ export function createObjectStorageFromEnv(env: NodeJS.ProcessEnv = process.env)
   }
 
   return new LocalFsObjectStorage({
-    rootDir: env.STORAGE_PATH ?? './data/objects',
+    rootDir: resolveStoragePath(env.STORAGE_PATH, env),
     maxFileBytes
   })
 }

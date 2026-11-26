@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
 import { randomUUID } from 'node:crypto'
 import { createServer, type IncomingMessage, type Server } from 'node:http'
 import { canonicalJson, fractionalMidpoint, numberToPinKey, sha256Hex } from '@opendkg/core'
@@ -34,7 +35,7 @@ import {
   type ApiOptions,
   type RouteContext
 } from './http.js'
-import { reconcileMentions } from './mentions.js'
+import { reconcileMentions, rewriteReferencesOnKeyRename } from './mentions.js'
 import { PresenceTracker } from './presence.js'
 import { ExtractionSecurityError } from './extractors.js'
 import { FileTooLargeError, StorageBackendError, StoragePathError } from './storage.js'
@@ -43,6 +44,7 @@ import { handleAnalyticsRoutes } from './routes/analytics.js'
 import { handleAnnotationRoutes } from './routes/annotations.js'
 import { handleDocumentRoutes } from './routes/documents.js'
 import { handleFederationRoutes } from './routes/federation.js'
+import { attachSyncTelemetry, handleWorkspaceGraphRoutes } from './routes/graph.js'
 import { handleGithubExtra } from './routes/github-extra.js'
 import { handleGraphComputerRoutes } from './routes/graph-computer.js'
 import { handleLedgerRollbackGroup } from './routes/ledger-rollback-group.js'
@@ -172,6 +174,8 @@ export function createApiServer(options: ApiOptions): Server {
     return webhookSystemPrincipalId
   }
 
+  let effectiveFederationEngine = options.federationEngine
+
   const server = createServer((request, response) => {
     if (options.corsOrigin) {
       response.setHeader('access-control-allow-origin', options.corsOrigin)
@@ -202,20 +206,6 @@ export function createApiServer(options: ApiOptions): Server {
           return true
         }
         return false
-      }
-
-      const routeCtx: RouteContext = {
-        request,
-        response,
-        url,
-        segments,
-        principal,
-        options,
-        presence,
-        denied,
-        publishLatest: (workspaceId) => publishLatest(options.bus, store, workspaceId),
-        getGithubReconciler,
-        getGraphComputer
       }
 
       const verifyHierarchy = async (
@@ -280,6 +270,23 @@ export function createApiServer(options: ApiOptions): Server {
           return { ok: false }
         }
         return { ok: true, allowedModuleIds: allowed }
+      }
+
+      const routeCtx: RouteContext = {
+        request,
+        response,
+        url,
+        segments,
+        principal,
+        options: effectiveFederationEngine !== options.federationEngine
+          ? { ...options, federationEngine: effectiveFederationEngine }
+          : options,
+        presence,
+        denied,
+        resolveReadableScope,
+        publishLatest: (workspaceId) => publishLatest(options.bus, store, workspaceId),
+        getGithubReconciler,
+        getGraphComputer
       }
 
       if (request.method === 'GET' && url.pathname === '/healthz') {
@@ -674,13 +681,13 @@ export function createApiServer(options: ApiOptions): Server {
         if (!workspaceId || !q) {
           return sendProblem(response, 400, 'missing_query', 'workspaceId and q are required')
         }
-        const moduleId = url.searchParams.get('moduleId') || undefined
-        if (await denied('read', workspaceId, moduleId)) return
-        if (moduleId && !(await verifyHierarchy(workspaceId, undefined, moduleId))) return
+        const scope = await resolveReadableScope(workspaceId, url.searchParams.get('moduleId'))
+        if (!scope.ok) return
         sendJson(response, 200, {
           items: await store.search({
             workspaceId,
-            moduleId,
+            moduleId: scope.moduleId,
+            allowedModuleIds: scope.allowedModuleIds,
             q,
             limit: parseLimitQuery(url.searchParams.get('limit'), 20)
           })
@@ -866,6 +873,15 @@ export function createApiServer(options: ApiOptions): Server {
             enrichment?.enqueue(updated.id)
           }
           await reconcileMentions({ store, identity, principalId: principal!.id, node: updated })
+          if (updated.key !== node.key) {
+            await rewriteReferencesOnKeyRename({
+              store,
+              identity,
+              principal: principal!,
+              oldKey: node.key,
+              newNode: updated
+            })
+          }
           await publishLatest(options.bus, store, updated.workspaceId)
           sendJson(response, 200, updated, { etag: `"${updated.version}"` })
           return
@@ -931,6 +947,7 @@ export function createApiServer(options: ApiOptions): Server {
             acks: prov.acks,
             latestRevision: latest
               ? {
+                  id: latest.id,
                   version: latest.version,
                   authorPrincipalId: latest.authorPrincipalId,
                   createdAt: latest.createdAt,
@@ -1232,6 +1249,7 @@ export function createApiServer(options: ApiOptions): Server {
           store,
           notes,
           notebooks: options.notebooks,
+          memory: options.memory,
           enrichment,
           bus: options.bus,
           denied,
@@ -1282,6 +1300,7 @@ export function createApiServer(options: ApiOptions): Server {
           documents: options.documents,
           storage: options.storage,
           memory: options.memory,
+          memoryStore: options.memoryStore,
           bus: options.bus,
           denied,
           verifyHierarchy,
@@ -1779,6 +1798,7 @@ export function createApiServer(options: ApiOptions): Server {
       if (await handleFederationRoutes(routeCtx)) return
       if (await handleGraphComputerRoutes(routeCtx)) return
       if (await handleAnalyticsRoutes(routeCtx)) return
+      if (await handleWorkspaceGraphRoutes(routeCtx)) return
 
       if (isV1 && segments[2] === 'ledger' && segments[3] === 'heatmap' && request.method === 'GET') {
         const workspaceId = url.searchParams.get('workspaceId')
@@ -1957,5 +1977,16 @@ export function createApiServer(options: ApiOptions): Server {
       sendProblem(response, 500, 'internal_error', 'Internal error')
     })
   })
+  const telemetry = attachSyncTelemetry({
+    server,
+    store,
+    memory: options.memory,
+    federationEngine: options.federationEngine,
+    bus: options.bus,
+    documents: options.documents,
+    notebooks: options.notebooks,
+    whiteboards: options.whiteboards
+  })
+  effectiveFederationEngine = telemetry.federationEngine
   return server
 }

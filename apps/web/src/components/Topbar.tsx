@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
 import type { StreamStatus } from '../api/ws'
 import { SearchIcon, SidebarToggleIcon, SunMoonIcon } from './Icons'
 

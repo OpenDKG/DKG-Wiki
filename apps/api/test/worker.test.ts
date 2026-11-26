@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
 import { describe, expect, it } from 'vitest'
 import type { NodeStore, OutboxClaim } from '@opendkg/db'
 import { drainOutbox } from '../src/worker.js'

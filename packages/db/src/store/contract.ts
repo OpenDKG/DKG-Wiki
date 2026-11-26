@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
 import { canonicalJson, sha256Hex, uuidv7 } from '@opendkg/core'
 import type { LinkRelation, NodeEnvelope, NodeLink, NodeRevision, NodeType } from '@opendkg/shared'
 import type { ProposalRow } from './proposals.js'
@@ -44,6 +45,7 @@ export interface RecordEventInput {
 export interface SearchQuery {
   workspaceId: string
   moduleId?: string | null
+  allowedModuleIds?: string[]
   q: string
   limit?: number
 }

@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
 import type { DbHandle } from '../client.js'
 import { createPgStore } from './pg.js'
 import { createSqliteStore } from './sqlite.js'

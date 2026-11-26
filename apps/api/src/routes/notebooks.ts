@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
 import { randomUUID } from 'node:crypto'
 import type { IncomingMessage, ServerResponse } from 'node:http'
 import { sha256Hex } from '@opendkg/core'
@@ -15,6 +16,7 @@ import type {
   NoteStore,
   PrincipalRow
 } from '@opendkg/db'
+import type { MemoryService } from '@opendkg/dkg-memory'
 import type { Action } from '@opendkg/identity'
 import type { NodeEnvelope } from '@opendkg/shared'
 import type { NoteEnrichmentWorker } from '../enrichment.js'
@@ -25,6 +27,7 @@ import {
   synthesizeGroundedAnswer,
   type StudioArtifactKind
 } from '../notebook-engine.js'
+import { revisionRefForNode } from './memory.js'
 
 export interface NotebookRouteContext {
   readonly request: IncomingMessage
@@ -35,6 +38,7 @@ export interface NotebookRouteContext {
   readonly store: NodeStore
   readonly notes?: NoteStore
   readonly notebooks?: NotebookStore
+  readonly memory?: MemoryService
   readonly enrichment: NoteEnrichmentWorker | null
   readonly bus?: { publish(event: unknown): void }
   readonly denied: (action: Action, workspaceId: string, moduleId?: string | null) => Promise<boolean>
@@ -588,13 +592,52 @@ export async function handleNotebookRoutes(ctx: NotebookRouteContext): Promise<b
       return true
     }
 
+    let confirmedDkgRef: string | null = null
+    let archiveManifest: unknown = null
+    if (publishToArchive) {
+      if (!ctx.memory) {
+        sendProblem(response, 503, 'memory_unavailable', 'DKG memory service is not configured')
+        return true
+      }
+      if (!nbNote.noteNodeId) {
+        sendProblem(response, 409, 'note_node_missing', 'Notebook note has no backing knowledge node to publish')
+        return true
+      }
+      const noteNode = await ctx.store.get(nbNote.noteNodeId)
+      if (!noteNode || noteNode.deletedAt !== null || noteNode.workspaceId !== notebook.workspaceId) {
+        sendProblem(response, 409, 'node_deleted', 'Target note node is missing or deleted')
+        return true
+      }
+      if (await ctx.denied('write', noteNode.workspaceId, noteNode.moduleId)) return true
+      const revisions = await ctx.store.revisions(noteNode.id)
+      const latest = revisions[0]
+      if (!latest) {
+        sendProblem(response, 404, 'revision_not_found', 'No revision found for note node')
+        return true
+      }
+
+      const manifest = await ctx.memory.promoteToArchive(revisionRefForNode(noteNode, latest))
+      if (manifest.state !== 'CONFIRMED' || !manifest.dkgRef) {
+        sendJson(response, 502, {
+          type: 'about:blank',
+          title: 'Archive promotion failed',
+          status: 502,
+          code: 'archive_failed',
+          manifest
+        })
+        return true
+      }
+      confirmedDkgRef = manifest.dkgRef
+      archiveManifest = manifest
+    }
+
     const indexed = await indexSourceContent(notebooks, {
       notebookId: notebook.id,
       workspaceId: notebook.workspaceId,
       sourceNodeId: nbNote.noteNodeId,
       sourceType: 'note_promoted',
       title: nbNote.title,
-      dkgUal: null,
+      dkgUal: confirmedDkgRef,
       rawContent: nbNote.body,
       isSelected: true,
       createdBy: principal!.id
@@ -602,14 +645,14 @@ export async function handleNotebookRoutes(ctx: NotebookRouteContext): Promise<b
 
     const updatedNote = await notebooks.markNotePromoted(nbNote.id, indexed.source.id)
 
-    if (publishToArchive && nbNote.noteNodeId) {
+    if (publishToArchive && nbNote.noteNodeId && confirmedDkgRef) {
       const noteNode = await ctx.store.get(nbNote.noteNodeId)
       if (noteNode && noteNode.deletedAt === null) {
         await ctx.store.update({
           id: noteNode.id,
           expectedVersion: noteNode.version,
           authorPrincipalId: principal!.id,
-          patch: { status: 'published' }
+          patch: { status: 'published', dkgRef: confirmedDkgRef }
         })
       }
       if (ctx.notes) {
@@ -620,13 +663,15 @@ export async function handleNotebookRoutes(ctx: NotebookRouteContext): Promise<b
           sourceType: nbNote.originType
         })
       }
+      await ctx.publishLatest(ctx.bus, ctx.store, notebook.workspaceId)
     }
 
     sendJson(response, 201, {
       source: indexed.source,
       chunkCount: indexed.chunkCount,
       notebookNote: updatedNote,
-      publishedToArchive: publishToArchive
+      publishedToArchive: publishToArchive && Boolean(confirmedDkgRef),
+      ...(confirmedDkgRef ? { dkgRef: confirmedDkgRef, manifest: archiveManifest } : {})
     })
     return true
   }

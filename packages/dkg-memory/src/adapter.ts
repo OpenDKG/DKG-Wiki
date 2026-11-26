@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
 /**
  * The only surface through which the memory engine talks to a DKG node.
  *

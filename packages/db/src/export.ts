@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
 import type { DbHandle } from './client.js'
 
 /** Parents before children so a plain INSERT sequence satisfies every foreign key. */
@@ -133,6 +134,14 @@ function toPgParam(column: string, value: unknown): unknown {
   return value
 }
 
+function stripPgDerivedColumns(table: string, row: Record<string, unknown>): Record<string, unknown> {
+  if (table !== 'document_chunks' || !Object.prototype.hasOwnProperty.call(row, 'embedding_vec')) {
+    return row
+  }
+  const { embedding_vec: _vec, ...rest } = row
+  return rest
+}
+
 /** Full logical export: rows only, so it is readable and diffable. */
 export async function dumpDatabase(handle: DbHandle): Promise<Dump> {
   const tables: Record<string, Record<string, unknown>[]> = {}
@@ -142,7 +151,7 @@ export async function dumpDatabase(handle: DbHandle): Promise<Dump> {
       tables[table] = handle.raw.prepare(`SELECT * FROM ${table}`).all() as Record<string, unknown>[]
     } else {
       const { rows } = await handle.pool.query(`SELECT * FROM ${table}`)
-      tables[table] = rows as Record<string, unknown>[]
+      tables[table] = (rows as Record<string, unknown>[]).map((row) => stripPgDerivedColumns(table, row))
     }
   }
 
@@ -174,7 +183,7 @@ export async function restoreDatabase(handle: DbHandle, dump: Dump): Promise<{ r
     handle.raw.transaction(() => {
       for (const table of EXPORT_TABLES) {
         for (const rawRow of dump.tables[table] ?? []) {
-          const row = normalizeRowForDialect(rawRow, 'sqlite')
+          const row = normalizeRowForDialect(stripPgDerivedColumns(table, rawRow), 'sqlite')
           const columns = Object.keys(row)
           if (columns.length === 0) continue
           const placeholders = columns.map(() => '?').join(',')
@@ -201,7 +210,7 @@ export async function restoreDatabase(handle: DbHandle, dump: Dump): Promise<{ r
     await client.query('BEGIN')
     for (const table of EXPORT_TABLES) {
       for (const rawRow of dump.tables[table] ?? []) {
-        const row = normalizeRowForDialect(rawRow, 'postgres')
+        const row = normalizeRowForDialect(stripPgDerivedColumns(table, rawRow), 'postgres')
         const columns = Object.keys(row)
         if (columns.length === 0) continue
         const placeholders = columns
@@ -226,6 +235,27 @@ export async function restoreDatabase(handle: DbHandle, dump: Dump): Promise<{ r
        SELECT id, content, to_tsvector('simple', content)
          FROM document_chunks`
     )
+    const vecColCheck = await client.query<{ present: number }>(
+      `SELECT 1 AS present
+         FROM information_schema.columns
+        WHERE table_schema = current_schema()
+          AND table_name = 'document_chunks'
+          AND column_name = 'embedding_vec'`
+    )
+    if (vecColCheck.rows.length > 0) {
+      await client.query(
+        `UPDATE document_chunks
+            SET embedding_vec = embedding_json::text::vector
+          WHERE embedding_vec IS NULL
+            AND jsonb_typeof(embedding_json) = 'array'
+            AND jsonb_array_length(embedding_json) = 64
+            AND NOT EXISTS (
+              SELECT 1
+                FROM jsonb_array_elements(embedding_json) AS elem
+               WHERE jsonb_typeof(elem) <> 'number'
+            )`
+      )
+    }
     await client.query('COMMIT')
   } catch (error) {
     await client.query('ROLLBACK')

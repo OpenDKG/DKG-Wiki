@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
 import { uuidv7 } from '@opendkg/core'
 import {
   createNodeStore,
@@ -24,6 +25,7 @@ export interface Fixture {
 }
 
 const TABLES = [
+  'federation_node_identity',
   'document_extractions',
   'document_chunks',
   'document_versions',
@@ -66,7 +68,7 @@ const TABLES = [
   'workspaces'
 ]
 
-async function wipe(handle: DbHandle): Promise<void> {
+export async function wipeDatabase(handle: DbHandle): Promise<void> {
   if (handle.dialect === 'sqlite') {
     for (const table of TABLES) handle.raw.exec(`DELETE FROM ${table}`)
     handle.raw.exec('DELETE FROM node_search')
@@ -74,6 +76,10 @@ async function wipe(handle: DbHandle): Promise<void> {
     return
   }
   await handle.pool.query(`TRUNCATE ${TABLES.join(', ')}, node_search, document_chunk_search CASCADE`)
+}
+
+async function wipe(handle: DbHandle): Promise<void> {
+  return wipeDatabase(handle)
 }
 
 async function seed(handle: DbHandle): Promise<Scope> {

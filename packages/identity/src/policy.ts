@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
 import type { IdentityStore, PrincipalRow } from '@opendkg/db'
 
 export const ROLES = ['viewer', 'member', 'maintainer', 'admin'] as const

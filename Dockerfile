@@ -30,6 +30,8 @@ RUN corepack enable && corepack prepare pnpm@11.21.0 --activate
 
 WORKDIR /app
 
+# The image is a distribution, so it carries the license and notices.
+COPY LICENSE NOTICE THIRD_PARTY_NOTICES.md AUTHORS.md ./
 COPY package.json pnpm-lock.yaml pnpm-workspace.yaml tsconfig.base.json ./
 COPY apps/api/package.json ./apps/api/package.json
 COPY apps/api/src ./apps/api/src

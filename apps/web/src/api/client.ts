@@ -1,6 +1,8 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
 import type {
   AgentRow,
   AnnotationItem,
+  ArchiveManifestInfo,
   BacklinkItem,
   DocumentDetailResponse,
   DocumentExtractionRow,
@@ -25,6 +27,7 @@ import type {
   LedgerVerifyResult,
   LinkRelation,
   MemberRow,
+  MemoryRehydrateResult,
   ModuleRow,
   ModuleSubscriptionRow,
   ModuleSummaryRow,
@@ -309,7 +312,7 @@ export class ApiClient {
   updateNode(
     id: string,
     version: number,
-    patch: { title?: string; body?: string; status?: string; meta?: Record<string, unknown> }
+    patch: { key?: string; title?: string; body?: string; status?: string; meta?: Record<string, unknown> }
   ): Promise<NodeEnvelope> {
     return this.request(`/api/v1/nodes/${encodeURIComponent(id)}`, {
       method: 'PATCH',
@@ -342,6 +345,20 @@ export class ApiClient {
 
   getProvenance(nodeId: string): Promise<ProvenanceInfo> {
     return this.request(`/api/v1/nodes/${encodeURIComponent(nodeId)}/provenance`)
+  }
+
+  publishNodeToArchive(nodeId: string): Promise<{ manifest: ArchiveManifestInfo; node: NodeEnvelope }> {
+    return this.request(`/api/v1/nodes/${encodeURIComponent(nodeId)}/publish`, {
+      method: 'POST',
+      body: JSON.stringify({})
+    })
+  }
+
+  rehydrateMemory(revisionId: string): Promise<MemoryRehydrateResult> {
+    return this.request('/api/v1/memory/rehydrate', {
+      method: 'POST',
+      body: JSON.stringify({ revisionId })
+    })
   }
 
   getBacklinks(nodeId: string): Promise<{ items: BacklinkItem[] }> {
