@@ -23,6 +23,7 @@ import {
   type WhiteboardStore
 } from '@opendkg/db'
 import { generateToken, hashToken } from '@opendkg/identity'
+import { extractElementsFromYjs } from '../src/routes/whiteboard-export.js'
 import { createApiServer } from '../src/server.js'
 import { attachWebSocket, createEventBus } from '../src/ws.js'
 
@@ -666,5 +667,92 @@ describe('Whiteboard API, Yjs WS sync/awareness, RBAC Smart Cards, Snapshots, an
       }
     }
     expect(cardTextPixels).toBeGreaterThan(20)
+  })
+
+  it('bounds PNG rasterizer geometry, finite coordinates, strokeWidth, and points count to prevent DoS (#119)', async () => {
+    const ctx = await startWhiteboardApi()
+    activeCtx = ctx
+
+    const wbRes = await req(ctx, 'POST', '/api/v1/whiteboards', ctx.tokens.admin, {
+      workspaceId: ctx.ids.workspaceId,
+      projectId: ctx.ids.projectId,
+      moduleId: ctx.ids.publicModuleId,
+      title: 'Bounded Rasterizer Board'
+    })
+    const wb = wbRes.json.whiteboard as { id: string }
+
+    const manyPoints = Array.from({ length: 5000 }, (_, i) => ({
+      x: (i % 100) * 2,
+      y: Math.floor(i / 100) * 2
+    }))
+
+    const doc = new Y.Doc()
+    doc.transact(() => {
+      doc.getMap('elements').set('bad-nan', { id: 'bad-nan', kind: 'rect', x: Number.NaN, y: 10, w: 80, h: 40 })
+      doc.getMap('elements').set('bad-inf', { id: 'bad-inf', kind: 'ellipse', x: 10, y: Number.POSITIVE_INFINITY, w: 80, h: 40 })
+      doc.getMap('elements').set('bad-conn', {
+        id: 'bad-conn',
+        kind: 'connector',
+        x: 20,
+        y: 20,
+        w: 40,
+        h: 40,
+        endX: Number.POSITIVE_INFINITY,
+        endY: Number.NaN
+      })
+      doc.getMap('elements').set('huge-freehand', {
+        id: 'huge-freehand',
+        kind: 'freehand',
+        x: 40,
+        y: 40,
+        w: 200,
+        h: 120,
+        stroke: '#0f172a',
+        strokeWidth: 10000,
+        points: [...manyPoints, { x: Number.NaN, y: Number.POSITIVE_INFINITY }]
+      })
+      doc.getMap('elements').set('valid-rect', {
+        id: 'valid-rect',
+        kind: 'rect',
+        x: 300,
+        y: 60,
+        w: 120,
+        h: 70,
+        text: 'Safe'
+      })
+      doc.getArray('order').push(['bad-nan', 'bad-inf', 'bad-conn', 'huge-freehand', 'valid-rect'])
+    })
+    const stateBase64 = Buffer.from(Y.encodeStateAsUpdate(doc)).toString('base64')
+    await req(ctx, 'POST', `/api/v1/whiteboards/${wb.id}/updates`, ctx.tokens.admin, {
+      updateBase64: stateBase64
+    })
+    doc.destroy()
+
+    const extracted = extractElementsFromYjs(stateBase64)
+    expect(extracted.map((e) => e.id)).toEqual(['huge-freehand', 'valid-rect'])
+    expect(extracted[0]!.strokeWidth).toBe(24)
+    expect(extracted[0]!.points).toHaveLength(4096)
+
+    const pngExp = await req(ctx, 'POST', `/api/v1/whiteboards/${wb.id}/export`, ctx.tokens.member, {
+      format: 'png',
+      persist: false
+    })
+    expect(pngExp.status).toBe(200)
+    const pngBytes = Buffer.from(String(pngExp.json.contentBase64), 'base64')
+    expect(pngBytes.subarray(0, 8)).toEqual(Buffer.from([137, 80, 78, 71, 13, 10, 26, 10]))
+    expect(pngBytes.includes(Buffer.from('IEND'))).toBe(true)
+
+    const svgExp = await req(ctx, 'POST', `/api/v1/whiteboards/${wb.id}/export`, ctx.tokens.member, {
+      format: 'svg',
+      persist: false
+    })
+    expect(svgExp.status).toBe(200)
+    expect(String(svgExp.json.contentText)).toContain('stroke-width="24"')
+    expect(String(svgExp.json.contentText)).toContain('data-id="valid-rect"')
+    expect(String(svgExp.json.contentText)).not.toContain('bad-nan')
+    expect(String(svgExp.json.contentText)).not.toContain('bad-inf')
+    expect(String(svgExp.json.contentText)).not.toContain('bad-conn')
+    expect(String(svgExp.json.contentText)).not.toContain('NaN')
+    expect(String(svgExp.json.contentText)).not.toContain('Infinity')
   })
 })

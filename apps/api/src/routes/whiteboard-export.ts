@@ -5,6 +5,11 @@ import type { WhiteboardElement } from '@opendkg/shared'
 
 export type WhiteboardExportFormat = 'svg' | 'png' | 'pdf'
 
+const MAX_STROKE_POINTS = 4096
+const MIN_STROKE_WIDTH = 1
+const MAX_STROKE_WIDTH = 24
+const MAX_LINE_RADIUS = 12
+
 export interface ExportResolvedCard {
   elementId: string
   cardId: string
@@ -30,13 +35,24 @@ export interface WhiteboardExportResult {
   elementCount: number
 }
 
+function clampStrokeWidth(raw: unknown): number | undefined {
+  if (typeof raw !== 'number' || !Number.isFinite(raw)) return undefined
+  return Math.min(MAX_STROKE_WIDTH, Math.max(MIN_STROKE_WIDTH, raw))
+}
+
 function parsePoints(raw: unknown): Array<{ x: number; y: number }> | undefined {
   if (!Array.isArray(raw)) return undefined
   const pts: Array<{ x: number; y: number }> = []
   for (const item of raw) {
+    if (pts.length >= MAX_STROKE_POINTS) break
     if (item && typeof item === 'object') {
       const rec = item as Record<string, unknown>
-      if (typeof rec.x === 'number' && typeof rec.y === 'number') {
+      if (
+        typeof rec.x === 'number' &&
+        Number.isFinite(rec.x) &&
+        typeof rec.y === 'number' &&
+        Number.isFinite(rec.y)
+      ) {
         pts.push({ x: rec.x, y: rec.y })
       }
     }
@@ -60,17 +76,32 @@ export function extractElementsFromYjs(stateBase64: string): WhiteboardElement[]
       if (!raw || seen.has(id)) return
       seen.add(id)
       const kind = String(raw.kind ?? 'rect') as WhiteboardElement['kind']
+      const x = Number(raw.x ?? 0)
+      const y = Number(raw.y ?? 0)
+      const rawW = Number(raw.w ?? (kind === 'freehand' ? 20 : 160))
+      const rawH = Number(raw.h ?? (kind === 'freehand' ? 20 : 80))
+      if (!Number.isFinite(x) || !Number.isFinite(y) || !Number.isFinite(rawW) || !Number.isFinite(rawH)) {
+        return
+      }
+      if (raw.endX !== undefined && (typeof raw.endX !== 'number' || !Number.isFinite(raw.endX))) {
+        return
+      }
+      if (raw.endY !== undefined && (typeof raw.endY !== 'number' || !Number.isFinite(raw.endY))) {
+        return
+      }
+      const w = kind === 'freehand' ? Math.max(4, rawW) : Math.max(20, rawW)
+      const h = kind === 'freehand' ? Math.max(4, rawH) : Math.max(20, rawH)
       result.push({
         id,
         kind,
-        x: Number(raw.x ?? 0),
-        y: Number(raw.y ?? 0),
-        w: kind === 'freehand' ? Math.max(4, Number(raw.w ?? 20)) : Math.max(20, Number(raw.w ?? 160)),
-        h: kind === 'freehand' ? Math.max(4, Number(raw.h ?? 20)) : Math.max(20, Number(raw.h ?? 80)),
+        x,
+        y,
+        w,
+        h,
         text: typeof raw.text === 'string' ? raw.text : undefined,
         fill: typeof raw.fill === 'string' ? raw.fill : undefined,
         stroke: typeof raw.stroke === 'string' ? raw.stroke : undefined,
-        strokeWidth: typeof raw.strokeWidth === 'number' ? raw.strokeWidth : undefined,
+        strokeWidth: clampStrokeWidth(raw.strokeWidth),
         points: parsePoints(raw.points),
         fromElementId: typeof raw.fromElementId === 'string' ? raw.fromElementId : null,
         toElementId: typeof raw.toElementId === 'string' ? raw.toElementId : null,
@@ -80,7 +111,7 @@ export function extractElementsFromYjs(stateBase64: string): WhiteboardElement[]
         cardId: typeof raw.cardId === 'string' ? raw.cardId : null,
         refNodeId: typeof raw.refNodeId === 'string' ? raw.refNodeId : null,
         cardLabel: typeof raw.cardLabel === 'string' ? (raw.cardLabel as WhiteboardElement['cardLabel']) : undefined,
-        zIndex: typeof raw.zIndex === 'number' ? raw.zIndex : undefined
+        zIndex: typeof raw.zIndex === 'number' && Number.isFinite(raw.zIndex) ? raw.zIndex : undefined
       })
     }
 
@@ -549,6 +580,15 @@ export function exportWhiteboardPng(input: WhiteboardExportInput): WhiteboardExp
   }
 
   const drawLine = (x0: number, y0: number, x1: number, y1: number, color: Rgb, thickness = 2) => {
+    if (
+      !Number.isFinite(x0) ||
+      !Number.isFinite(y0) ||
+      !Number.isFinite(x1) ||
+      !Number.isFinite(y1) ||
+      !Number.isFinite(thickness)
+    ) {
+      return
+    }
     let ix0 = Math.round(x0)
     let iy0 = Math.round(y0)
     const ix1 = Math.round(x1)
@@ -558,8 +598,10 @@ export function exportWhiteboardPng(input: WhiteboardExportInput): WhiteboardExp
     const sx = ix0 < ix1 ? 1 : -1
     const sy = iy0 < iy1 ? 1 : -1
     let err = dx + dy
-    const r = Math.max(0, Math.floor(thickness / 2))
-    for (;;) {
+    const clampedThickness = Math.min(MAX_STROKE_WIDTH, Math.max(MIN_STROKE_WIDTH, Math.round(thickness)))
+    const r = Math.min(MAX_LINE_RADIUS, Math.max(0, Math.floor(clampedThickness / 2)))
+    const maxSteps = (width + height) * 4 + 64
+    for (let steps = 0; steps < maxSteps; steps += 1) {
       for (let oy = -r; oy <= r; oy += 1) {
         for (let ox = -r; ox <= r; ox += 1) {
           setPixel(ix0 + ox, iy0 + oy, color)
@@ -642,7 +684,11 @@ export function exportWhiteboardPng(input: WhiteboardExportInput): WhiteboardExp
     }
 
     if (el.kind === 'freehand') {
-      const pts = el.points && el.points.length > 0 ? el.points : [{ x: 0, y: 0 }, { x: el.w, y: el.h }]
+      const pts =
+        el.points && el.points.length > 0
+          ? el.points.slice(0, MAX_STROKE_POINTS)
+          : [{ x: 0, y: 0 }, { x: el.w, y: el.h }]
+      const strokeWidth = Math.min(MAX_STROKE_WIDTH, Math.max(2, Math.round(el.strokeWidth ?? 2)))
       const color = parseHexColor(el.stroke === 'none' ? undefined : el.stroke, [15, 23, 42])
       for (let i = 0; i < pts.length - 1; i += 1) {
         const p0 = pts[i]!
@@ -653,7 +699,7 @@ export function exportWhiteboardPng(input: WhiteboardExportInput): WhiteboardExp
           (el.x + p1.x - bounds.minX) * scale,
           (el.y + p1.y - bounds.minY) * scale,
           color,
-          Math.max(2, Math.round(el.strokeWidth ?? 2))
+          strokeWidth
         )
       }
       continue
