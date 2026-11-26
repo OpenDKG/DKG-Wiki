@@ -43,6 +43,7 @@ import { handleAnalyticsRoutes } from './routes/analytics.js'
 import { handleAnnotationRoutes } from './routes/annotations.js'
 import { handleDocumentRoutes } from './routes/documents.js'
 import { handleFederationRoutes } from './routes/federation.js'
+import { attachSyncTelemetry, handleWorkspaceGraphRoutes } from './routes/graph.js'
 import { handleGithubExtra } from './routes/github-extra.js'
 import { handleGraphComputerRoutes } from './routes/graph-computer.js'
 import { handleLedgerRollbackGroup } from './routes/ledger-rollback-group.js'
@@ -163,6 +164,8 @@ export function createApiServer(options: ApiOptions): Server {
     return webhookSystemPrincipalId
   }
 
+  let effectiveFederationEngine = options.federationEngine
+
   const server = createServer((request, response) => {
     if (options.corsOrigin) {
       response.setHeader('access-control-allow-origin', options.corsOrigin)
@@ -193,20 +196,6 @@ export function createApiServer(options: ApiOptions): Server {
           return true
         }
         return false
-      }
-
-      const routeCtx: RouteContext = {
-        request,
-        response,
-        url,
-        segments,
-        principal,
-        options,
-        presence,
-        denied,
-        publishLatest: (workspaceId) => publishLatest(options.bus, store, workspaceId),
-        getGithubReconciler,
-        getGraphComputer
       }
 
       const verifyHierarchy = async (
@@ -271,6 +260,23 @@ export function createApiServer(options: ApiOptions): Server {
           return { ok: false }
         }
         return { ok: true, allowedModuleIds: allowed }
+      }
+
+      const routeCtx: RouteContext = {
+        request,
+        response,
+        url,
+        segments,
+        principal,
+        options: effectiveFederationEngine !== options.federationEngine
+          ? { ...options, federationEngine: effectiveFederationEngine }
+          : options,
+        presence,
+        denied,
+        resolveReadableScope,
+        publishLatest: (workspaceId) => publishLatest(options.bus, store, workspaceId),
+        getGithubReconciler,
+        getGraphComputer
       }
 
       if (request.method === 'GET' && url.pathname === '/healthz') {
@@ -1778,6 +1784,7 @@ export function createApiServer(options: ApiOptions): Server {
       if (await handleFederationRoutes(routeCtx)) return
       if (await handleGraphComputerRoutes(routeCtx)) return
       if (await handleAnalyticsRoutes(routeCtx)) return
+      if (await handleWorkspaceGraphRoutes(routeCtx)) return
 
       if (isV1 && segments[2] === 'ledger' && segments[3] === 'heatmap' && request.method === 'GET') {
         const workspaceId = url.searchParams.get('workspaceId')
@@ -1956,5 +1963,16 @@ export function createApiServer(options: ApiOptions): Server {
       sendProblem(response, 500, 'internal_error', 'Internal error')
     })
   })
+  const telemetry = attachSyncTelemetry({
+    server,
+    store,
+    memory: options.memory,
+    federationEngine: options.federationEngine,
+    bus: options.bus,
+    documents: options.documents,
+    notebooks: options.notebooks,
+    whiteboards: options.whiteboards
+  })
+  effectiveFederationEngine = telemetry.federationEngine
   return server
 }

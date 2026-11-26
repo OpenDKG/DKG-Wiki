@@ -11,6 +11,38 @@ import {
   type AckPayload
 } from './acks.js'
 
+export const DEFAULT_SWM_TTL_SECONDS = 86_400
+
+export type MemoryTelemetryKind =
+  | 'memory.wm_written'
+  | 'memory.swm_promoted'
+  | 'memory.swm_share_failed'
+  | 'memory.ack_accepted'
+  | 'memory.archive_pending'
+  | 'memory.archive_confirmed'
+  | 'memory.archive_failed'
+  | 'memory.swm_rehydrated'
+  | 'memory.retry_succeeded'
+  | 'memory.ack_timed_out'
+
+export interface MemoryTelemetryEvent {
+  kind: MemoryTelemetryKind
+  workspaceId: string
+  nodeId: string
+  revisionId: string
+  tier: 'local' | 'wm' | 'swm' | 'archive'
+  deliveryState: DeliveryState
+  dkgRef: string | null
+  archiveState?: ArchiveManifestRow['state'] | null
+  lastError: string | null
+  peerSet: string[]
+  verifiedAckCount?: number
+  expectedPeerCount?: number
+  timestamp: string
+}
+
+export type MemoryTelemetryListener = (event: MemoryTelemetryEvent) => void
+
 export interface RevisionRef {
   revisionId: string
   nodeId: string
@@ -24,6 +56,7 @@ export interface MemoryServiceOptions {
   retryBaseMs?: number
   ackTimeoutMs?: number
   resolveContent?: (revisionId: string) => Promise<string | null>
+  onTelemetry?: MemoryTelemetryListener
 }
 
 export type AckResult =
@@ -62,11 +95,61 @@ export interface RecoverySummary {
  * peer signs for it. See 04-DKG_MEMORY_ARCHITECTURE.
  */
 export class MemoryService {
+  private readonly telemetryListeners = new Set<MemoryTelemetryListener>()
+
   constructor(
     private readonly store: MemoryStore,
     private readonly adapter: DkgAdapter,
     private readonly options: MemoryServiceOptions = {}
-  ) {}
+  ) {
+    if (options.onTelemetry) {
+      this.telemetryListeners.add(options.onTelemetry)
+    }
+  }
+
+  /** Subscribe to live memory-tier and delivery state transitions. */
+  addTelemetryListener(listener: MemoryTelemetryListener): () => void {
+    this.telemetryListeners.add(listener)
+    return () => {
+      this.telemetryListeners.delete(listener)
+    }
+  }
+
+  private emitTelemetry(event: MemoryTelemetryEvent): void {
+    for (const listener of this.telemetryListeners) {
+      try {
+        listener(event)
+      } catch {
+        // Telemetry observers must never break durable memory persistence.
+      }
+    }
+  }
+
+  private emitReceiptTelemetry(
+    kind: MemoryTelemetryKind,
+    receipt: MemoryReceipt,
+    extra: {
+      archiveState?: ArchiveManifestRow['state'] | null
+      verifiedAckCount?: number
+      timestamp?: string
+    } = {}
+  ): void {
+    this.emitTelemetry({
+      kind,
+      workspaceId: receipt.workspaceId,
+      nodeId: receipt.nodeId,
+      revisionId: receipt.revisionId,
+      tier: receipt.tier,
+      deliveryState: receipt.deliveryState,
+      dkgRef: receipt.dkgRef,
+      archiveState: extra.archiveState,
+      lastError: receipt.lastError,
+      peerSet: [...receipt.peerSet],
+      verifiedAckCount: extra.verifiedAckCount,
+      expectedPeerCount: receipt.peerSet.length,
+      timestamp: extra.timestamp ?? receipt.updatedAt
+    })
+  }
 
   private get maxAttempts(): number {
     return this.options.maxAttempts ?? 5
@@ -103,6 +186,7 @@ export class MemoryService {
       updatedAt: new Date(nowMs).toISOString()
     }
     await this.store.saveReceipt(receipt)
+    this.emitReceiptTelemetry('memory.swm_share_failed', receipt)
     return receipt
   }
 
@@ -136,6 +220,7 @@ export class MemoryService {
       updatedAt: now
     }
     await this.store.saveReceipt(receipt)
+    this.emitReceiptTelemetry('memory.wm_written', receipt)
     return receipt
   }
 
@@ -176,6 +261,7 @@ export class MemoryService {
         updatedAt: now
       }
       await this.store.saveReceipt(receipt)
+      this.emitReceiptTelemetry('memory.swm_promoted', receipt)
       return receipt
     } catch (error) {
       return this.saveShareFailure(existing, { subgraph: ref.subgraph, contentHash: hash, peers }, error)
@@ -222,6 +308,7 @@ export class MemoryService {
       updatedAt: new Date().toISOString()
     }
     await this.store.saveReceipt(updated)
+    this.emitReceiptTelemetry('memory.ack_accepted', updated, { verifiedAckCount: acked.size })
     return { status: 'accepted', receipt: updated }
   }
 
@@ -246,6 +333,20 @@ export class MemoryService {
       confirmedAt: null
     }
     await this.store.saveManifest(pending)
+    this.emitTelemetry({
+      kind: 'memory.archive_pending',
+      workspaceId: pending.workspaceId,
+      nodeId: pending.nodeId,
+      revisionId: pending.revisionId,
+      tier: receipt?.tier ?? 'local',
+      deliveryState: receipt?.deliveryState ?? 'LOCAL_ONLY',
+      dkgRef: null,
+      archiveState: 'PENDING',
+      lastError: null,
+      peerSet: receipt ? [...receipt.peerSet] : [],
+      expectedPeerCount: receipt?.peerSet.length ?? 0,
+      timestamp: pending.createdAt
+    })
 
     try {
       const { dkgRef } = await this.adapter.archive({
@@ -255,35 +356,71 @@ export class MemoryService {
         nodeId: ref.nodeId,
         workspaceId: ref.workspaceId
       })
+      const confirmedAt = new Date().toISOString()
       const confirmed: ArchiveManifestRow = {
         ...pending,
         state: 'CONFIRMED',
         dkgRef,
-        confirmedAt: new Date().toISOString()
+        confirmedAt
       }
       await this.store.saveManifest(confirmed)
 
       if (receipt) {
-        await this.store.saveReceipt({
+        const updatedReceipt: MemoryReceipt = {
           ...receipt,
           tier: 'archive',
           dkgRef,
           lastError: null,
-          updatedAt: new Date().toISOString()
+          updatedAt: confirmedAt
+        }
+        await this.store.saveReceipt(updatedReceipt)
+        this.emitReceiptTelemetry('memory.archive_confirmed', updatedReceipt, { archiveState: 'CONFIRMED' })
+      } else {
+        this.emitTelemetry({
+          kind: 'memory.archive_confirmed',
+          workspaceId: confirmed.workspaceId,
+          nodeId: confirmed.nodeId,
+          revisionId: confirmed.revisionId,
+          tier: 'archive',
+          deliveryState: 'LOCAL_ONLY',
+          dkgRef,
+          archiveState: 'CONFIRMED',
+          lastError: null,
+          peerSet: [],
+          expectedPeerCount: 0,
+          timestamp: confirmedAt
         })
       }
       return confirmed
     } catch (error) {
+      const errorMessage = error instanceof Error ? error.message : String(error)
       const failed: ArchiveManifestRow = {
         ...pending,
         state: 'FAILED'
       }
       await this.store.saveManifest(failed)
       if (receipt) {
-        await this.store.saveReceipt({
+        const updatedReceipt: MemoryReceipt = {
           ...receipt,
-          lastError: error instanceof Error ? error.message : String(error),
+          lastError: errorMessage,
           updatedAt: new Date().toISOString()
+        }
+        await this.store.saveReceipt(updatedReceipt)
+        this.emitReceiptTelemetry('memory.archive_failed', updatedReceipt, { archiveState: 'FAILED' })
+      } else {
+        this.emitTelemetry({
+          kind: 'memory.archive_failed',
+          workspaceId: failed.workspaceId,
+          nodeId: failed.nodeId,
+          revisionId: failed.revisionId,
+          tier: 'local',
+          deliveryState: 'LOCAL_ONLY',
+          dkgRef: null,
+          archiveState: 'FAILED',
+          lastError: errorMessage,
+          peerSet: [],
+          expectedPeerCount: 0,
+          timestamp: new Date().toISOString()
         })
       }
       return failed
@@ -346,14 +483,16 @@ export class MemoryService {
         nodeId: receipt.nodeId,
         workspaceId: receipt.workspaceId
       })
-      await this.store.saveReceipt({
+      const rehydratedReceipt: MemoryReceipt = {
         ...receipt,
         tier: 'swm',
         dkgRef,
         localState: 'written',
         lastError: null,
         updatedAt: new Date().toISOString()
-      })
+      }
+      await this.store.saveReceipt(rehydratedReceipt)
+      this.emitReceiptTelemetry('memory.swm_rehydrated', rehydratedReceipt)
     }
 
     return {
@@ -404,7 +543,7 @@ export class MemoryService {
             nodeId: receipt.nodeId,
             workspaceId: receipt.workspaceId
           })
-          await this.store.saveReceipt({
+          const retriedReceipt: MemoryReceipt = {
             ...receipt,
             tier: 'swm',
             dkgRef,
@@ -413,7 +552,9 @@ export class MemoryService {
             nextAttemptAt: null,
             lastError: null,
             updatedAt: nowIso
-          })
+          }
+          await this.store.saveReceipt(retriedReceipt)
+          this.emitReceiptTelemetry('memory.retry_succeeded', retriedReceipt)
           summary.succeeded += 1
         } catch (error) {
           await this.saveShareFailure(
@@ -432,12 +573,14 @@ export class MemoryService {
         this.ackTimeoutMs > 0 &&
         nowMs - Date.parse(receipt.updatedAt) >= this.ackTimeoutMs
       ) {
-        await this.store.saveReceipt({
+        const timedOutReceipt: MemoryReceipt = {
           ...receipt,
           deliveryState: 'FAILED_RETRY',
           lastError: 'ack_timeout',
           updatedAt: nowIso
-        })
+        }
+        await this.store.saveReceipt(timedOutReceipt)
+        this.emitReceiptTelemetry('memory.ack_timed_out', timedOutReceipt)
         summary.expired += 1
       }
     }

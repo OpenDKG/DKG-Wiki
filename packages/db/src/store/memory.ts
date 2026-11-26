@@ -59,6 +59,7 @@ export interface MemoryStore {
   listRetryableReceipts(workspaceId?: string, limit?: number): Promise<MemoryReceipt[]>
   addAck(ack: Omit<PeerAckRow, 'id'>): Promise<boolean>
   listAcks(revisionId: string): Promise<PeerAckRow[]>
+  listAcksForWorkspace(workspaceId: string, limit?: number): Promise<PeerAckRow[]>
   saveManifest(manifest: ArchiveManifestRow): Promise<void>
   getManifest(revisionId: string): Promise<ArchiveManifestRow | null>
   listManifests(workspaceId?: string, state?: ArchiveManifestRow['state'], limit?: number): Promise<ArchiveManifestRow[]>
@@ -124,6 +125,18 @@ function mapPeer(row: Record<string, unknown>): PeerRow {
     status: row.status as PeerRow['status'],
     createdAt: iso(row.created_at as Raw)!,
     rotatedAt: iso((row.rotated_at ?? null) as Raw)
+  }
+}
+
+function mapAck(row: Record<string, unknown>): PeerAckRow {
+  return {
+    id: String(row.id),
+    revisionId: String(row.revision_id ?? row.revisionId),
+    peerId: String(row.peer_id ?? row.peerId),
+    contentHash: String(row.content_hash ?? row.contentHash),
+    signature: String(row.signature),
+    receivedAt: iso((row.received_at ?? row.receivedAt) as Raw)!,
+    verified: Boolean(row.verified)
   }
 }
 
@@ -207,15 +220,20 @@ function createPgMemoryStore(handle: Extract<DbHandle, { dialect: 'postgres' }>)
       const { rows } = await pool.query('SELECT * FROM peer_acks WHERE revision_id = $1 ORDER BY received_at', [
         revisionId
       ])
-      return rows.map((row) => ({
-        id: String(row.id),
-        revisionId: String(row.revision_id),
-        peerId: String(row.peer_id),
-        contentHash: String(row.content_hash),
-        signature: String(row.signature),
-        receivedAt: iso(row.received_at as Raw)!,
-        verified: Boolean(row.verified)
-      }))
+      return rows.map((row) => mapAck(row as PgRow))
+    },
+
+    async listAcksForWorkspace(workspaceId, limit = 500) {
+      const { rows } = await pool.query(
+        `SELECT a.*
+           FROM peer_acks a
+           INNER JOIN memory_receipts r ON r.revision_id = a.revision_id
+          WHERE r.workspace_id = $1
+          ORDER BY a.received_at DESC
+          LIMIT $2`,
+        [workspaceId, limit]
+      )
+      return rows.map((row) => mapAck(row as PgRow))
     },
 
     async saveManifest(manifest) {
@@ -371,18 +389,21 @@ function createSqliteMemoryStore(handle: Extract<DbHandle, { dialect: 'sqlite' }
 
     async listAcks(revisionId) {
       const rows = raw.prepare('SELECT * FROM peer_acks WHERE revision_id = ? ORDER BY received_at').all(revisionId)
-      return rows.map((row) => {
-        const value = row as PgRow
-        return {
-          id: String(value.id),
-          revisionId: String(value.revision_id),
-          peerId: String(value.peer_id),
-          contentHash: String(value.content_hash),
-          signature: String(value.signature),
-          receivedAt: iso(value.received_at as Raw)!,
-          verified: Boolean(value.verified)
-        }
-      })
+      return rows.map((row) => mapAck(row as PgRow))
+    },
+
+    async listAcksForWorkspace(workspaceId, limit = 500) {
+      const rows = raw
+        .prepare(
+          `SELECT a.*
+             FROM peer_acks a
+             INNER JOIN memory_receipts r ON r.revision_id = a.revision_id
+            WHERE r.workspace_id = ?
+            ORDER BY a.received_at DESC
+            LIMIT ?`
+        )
+        .all(workspaceId, limit)
+      return rows.map((row) => mapAck(row as PgRow))
     },
 
     async saveManifest(manifest) {

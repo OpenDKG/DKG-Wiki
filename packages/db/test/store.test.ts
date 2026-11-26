@@ -543,6 +543,10 @@ function suite(name: string, make: () => Promise<Fixture>): void {
         })
       ).toBe(false)
       expect((await memory.listAcks(revId))[0]?.verified).toBe(true)
+      const wsAcks = await memory.listAcksForWorkspace(scope.workspaceId)
+      expect(wsAcks).toHaveLength(1)
+      expect(wsAcks[0]?.revisionId).toBe(revId)
+      expect(await memory.listAcksForWorkspace('00000000-0000-0000-0000-000000000000')).toEqual([])
       await memory.saveManifest({
         revisionId: revId,
         nodeId: node.id,
