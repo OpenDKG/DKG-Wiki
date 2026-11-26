@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
 import { canonicalDigest, chunkMarkdown, sha256Hex } from '@opendkg/core'
 import type { NodeEnvelope, NodeRevision } from '@opendkg/shared'
 import { describe, expect, it } from 'vitest'

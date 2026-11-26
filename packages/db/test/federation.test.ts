@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest'
 import { createFederationStore, type FederationStore } from '../src/index.js'
 import { pgFixture, sqliteFixture, type Fixture } from './fixtures.js'

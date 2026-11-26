@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
 import { and, asc, desc, eq, gt, inArray, isNull, ne, sql } from 'drizzle-orm'
 import { uuidv7 } from '@opendkg/core'
 import type { NodeEnvelope, NodeLink, NodeRevision } from '@opendkg/shared'

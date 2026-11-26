@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
 import { uuidv7 } from '@opendkg/core'
 import type { NodeEnvelope, NodeRevision } from '@opendkg/shared'
 import {

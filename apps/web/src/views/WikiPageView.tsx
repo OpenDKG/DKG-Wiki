@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
 import { useEffect, useMemo, useState, type DragEvent } from 'react'
 import { formatErrorSentence, type ApiClient } from '../api/client'
 import type { AnnotationItem, BacklinkItem, NodeEnvelope, ProposalRow, TreeNode } from '../api/types'

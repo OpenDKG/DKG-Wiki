@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
 import { useEffect, useRef } from 'react'
 
 function isEditableTarget(target: EventTarget | null): boolean {

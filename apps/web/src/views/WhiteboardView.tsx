@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
 import { useCallback, useEffect, useMemo, useRef, useState, type FormEvent, type PointerEvent } from 'react'
 import * as Y from 'yjs'
 import { SMART_CARD_LABELS, type SmartCardLabel, type WhiteboardElement, type WhiteboardElementKind } from '@opendkg/shared'

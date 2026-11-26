@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
 import { beforeAll, beforeEach, describe, expect, it } from 'vitest'
 import { uuidv7 } from '@opendkg/core'
 import { createMemoryStore, migrate, openSqliteDatabase, type MemoryStore } from '@opendkg/db'

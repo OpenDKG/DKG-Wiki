@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
 import { TASK_STATUSES, type TaskStatus } from '@opendkg/agents'
 import { ROLES, type Role } from '@opendkg/identity'
 import { LINK_RELATIONS, NODE_TYPES, type LinkRelation, type NodeType } from '@opendkg/shared'
