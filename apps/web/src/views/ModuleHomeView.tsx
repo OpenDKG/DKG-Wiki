@@ -11,6 +11,9 @@ interface ModuleHomeViewProps {
   inbox: NodeEnvelope[]
   radar: RadarEntry[]
   members?: MemberRow[]
+  loading: boolean
+  error: string | null
+  onRetry: () => void
   onOpenNode: (node: NodeEnvelope) => void
   onNavigate: (route: AppRoute) => void
   onNewPage: () => void
@@ -20,6 +23,50 @@ export function ModuleHomeView(props: ModuleHomeViewProps) {
   const scopedNodes = props.selectedModule
     ? props.nodes.filter((node) => node.moduleId === props.selectedModule!.id)
     : props.nodes
+
+  if (props.loading) {
+    return (
+      <section className="max-w-[1100px] mx-auto p-6">
+        <div
+          className="rounded-[10px] border p-6"
+          style={{ backgroundColor: 'var(--surface-1)', borderColor: 'var(--border)' }}
+          role="status"
+        >
+          <h1 className="text-lg font-semibold">Loading workspace…</h1>
+          <p className="text-sm mt-1" style={{ color: 'var(--text-secondary)' }}>
+            Reading projects, pages and the radar for this workspace.
+          </p>
+        </div>
+      </section>
+    )
+  }
+
+  if (props.error && scopedNodes.length === 0 && props.inbox.length === 0) {
+    return (
+      <section className="max-w-[1100px] mx-auto p-6">
+        <div
+          className="rounded-[10px] border p-6 space-y-3"
+          style={{ backgroundColor: 'var(--surface-1)', borderColor: 'var(--danger)' }}
+        >
+          <h1 className="text-lg font-semibold">Workspace data could not be loaded</h1>
+          <p role="alert" className="text-sm" style={{ color: 'var(--danger)' }}>
+            {props.error}
+          </p>
+          <p className="text-sm" style={{ color: 'var(--text-secondary)' }}>
+            The workspace is not empty; its data is temporarily unavailable. Nothing changed.
+          </p>
+          <button
+            type="button"
+            onClick={props.onRetry}
+            className="px-3.5 py-2 rounded-[6px] text-sm font-medium text-white cursor-pointer"
+            style={{ backgroundColor: 'var(--accent)' }}
+          >
+            Retry
+          </button>
+        </div>
+      </section>
+    )
+  }
 
   const recentRevisions = [...scopedNodes]
     .filter((node) => node.type === 'page' || node.type === 'decision' || node.type === 'note')

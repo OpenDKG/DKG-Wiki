@@ -19,6 +19,7 @@ import { Sidebar } from './components/Sidebar'
 import { Topbar } from './components/Topbar'
 import { useKeyboardShortcuts } from './hooks/useKeyboardShortcuts'
 import { parseRoute, routeToPath, type AppRoute } from './lib/routes'
+import { shouldClearStoredToken } from './lib/auth-errors'
 import { DocumentsView } from './views/DocumentsView'
 import { DkgGraphView } from './views/DkgGraphView'
 import { GitHubView } from './views/GitHubView'
@@ -75,6 +76,9 @@ export function App() {
   const [streamStatus, setStreamStatus] = useState<StreamStatus>('disconnected')
   const [streamGapNotice, setStreamGapNotice] = useState<string | null>(null)
   const [loadError, setLoadError] = useState<string | null>(null)
+  const [workspaceLoading, setWorkspaceLoading] = useState(false)
+  const [startupError, setStartupError] = useState<string | null>(null)
+  const [bootstrapBusy, setBootstrapBusy] = useState(false)
 
   const api = useMemo(() => (token ? new ApiClient(token) : null), [token])
 
@@ -99,6 +103,7 @@ export function App() {
 
   const loadWorkspaceData = useCallback(
     async (client: ApiClient, wsId: string) => {
+      setWorkspaceLoading(true)
       try {
         const [projRes, nodesRes, inboxRes, membersRes, radarRes] = await Promise.all([
           client.listProjects(wsId),
@@ -119,6 +124,8 @@ export function App() {
         setLoadError(null)
       } catch (err) {
         setLoadError(formatErrorSentence(err))
+      } finally {
+        setWorkspaceLoading(false)
       }
     },
     []
@@ -126,6 +133,7 @@ export function App() {
 
   const bootstrapSession = useCallback(
     async (bearer: string) => {
+      setStartupError(null)
       const client = new ApiClient(bearer)
       const [sess, wsRes] = await Promise.all([client.session(), client.listWorkspaces()])
       setSession(sess)
@@ -148,13 +156,23 @@ export function App() {
     [loadWorkspaceData, route]
   )
 
-  useEffect(() => {
-    if (!token) return
-    void bootstrapSession(token).catch(() => {
+  const handleBootstrapError = useCallback((err: unknown) => {
+    if (shouldClearStoredToken(err)) {
       localStorage.removeItem(TOKEN_STORAGE_KEY)
       setToken(null)
       setSession(null)
-    })
+      setStartupError(null)
+      return
+    }
+    // Keep the saved token on transient network and 5xx failures.
+    setStartupError(formatErrorSentence(err))
+  }, [])
+
+  useEffect(() => {
+    if (!token) return
+    void bootstrapSession(token).catch(handleBootstrapError)
+    // The stored token is bootstrapped once; Retry uses retryBootstrap explicitly.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [])
 
   useEffect(() => {
@@ -258,6 +276,72 @@ export function App() {
   )
 
   useKeyboardShortcuts(shortcutHandlers)
+
+  const retryBootstrap = async () => {
+    if (!token || bootstrapBusy) return
+    setBootstrapBusy(true)
+    setStartupError(null)
+    try {
+      await bootstrapSession(token)
+    } catch (err) {
+      handleBootstrapError(err)
+    } finally {
+      setBootstrapBusy(false)
+    }
+  }
+
+  if (startupError && token) {
+    return (
+      <div
+        className="min-h-screen flex items-center justify-center p-6"
+        style={{ backgroundColor: 'var(--bg)', color: 'var(--text-primary)' }}
+      >
+        <div
+          className="w-full max-w-md rounded-[14px] border p-6"
+          style={{ backgroundColor: 'var(--surface-1)', borderColor: 'var(--border)' }}
+        >
+          <div className="text-xs uppercase tracking-wider font-semibold" style={{ color: 'var(--accent)' }}>
+            OpenDKG Workspace
+          </div>
+          <h1 className="text-xl font-semibold mt-1">Workspace connection failed</h1>
+          <p className="text-sm mt-1" style={{ color: 'var(--text-secondary)' }}>
+            Your saved token is kept. Nothing changed; retry when the API is reachable.
+          </p>
+          <div
+            role="alert"
+            className="mt-4 rounded-[6px] border px-3 py-2 text-xs"
+            style={{ borderColor: 'var(--danger)', color: 'var(--danger)', backgroundColor: 'var(--surface-2)' }}
+          >
+            {startupError}
+          </div>
+          <div className="mt-4 flex gap-2">
+            <button
+              type="button"
+              onClick={() => void retryBootstrap()}
+              disabled={bootstrapBusy}
+              className="px-3.5 py-2 rounded-[6px] text-sm font-medium text-white cursor-pointer disabled:opacity-60"
+              style={{ backgroundColor: 'var(--accent)' }}
+            >
+              {bootstrapBusy ? 'Retrying…' : 'Retry'}
+            </button>
+            <button
+              type="button"
+              onClick={() => {
+                localStorage.removeItem(TOKEN_STORAGE_KEY)
+                setToken(null)
+                setSession(null)
+                setStartupError(null)
+              }}
+              className="px-3.5 py-2 rounded-[6px] text-sm border cursor-pointer"
+              style={{ borderColor: 'var(--border)', color: 'var(--text-primary)' }}
+            >
+              Sign out
+            </button>
+          </div>
+        </div>
+      </div>
+    )
+  }
 
   if (!token || !session || !api) {
     return <AuthGate onAuthenticate={bootstrapSession} />
@@ -378,6 +462,9 @@ export function App() {
               inbox={inbox}
               radar={radar}
               members={members}
+              loading={workspaceLoading}
+              error={loadError}
+              onRetry={() => void refreshWorkspace()}
               onOpenNode={openNode}
               onNavigate={navigate}
               onNewPage={() => setNewPageOpen(true)}
