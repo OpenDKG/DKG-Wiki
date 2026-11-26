@@ -25,6 +25,7 @@ export interface Fixture {
 }
 
 const TABLES = [
+  'federation_node_identity',
   'document_extractions',
   'document_chunks',
   'document_versions',

@@ -40,7 +40,8 @@ const MIGRATIONS = [
   '0010_notebooks.sql',
   '0011_whiteboards.sql',
   '0012_federation.sql',
-  '0013_documents.sql'
+  '0013_documents.sql',
+  '0014_federation_identity.sql'
 ]
 
 /** Local mode: one file, WAL, foreign keys enforced. */

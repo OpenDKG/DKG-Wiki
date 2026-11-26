@@ -24,7 +24,7 @@ import {
   GraphComputerClient,
   HttpDkgV10Adapter,
   MemoryService,
-  createFederationNodeIdentity
+  loadOrCreateFederationIdentity
 } from '@opendkg/dkg-memory'
 import { createMemoryOutboxHandlers } from './routes/memory.js'
 import { createApiServer } from './server.js'
@@ -67,7 +67,11 @@ const graphComputer = new GraphComputerClient({
   baseUrl: process.env.DKG_URL,
   authToken: process.env.DKG_API_KEY ?? process.env.DKG_TOKEN
 })
-const federationIdentity = createFederationNodeIdentity(process.env.FEDERATION_NODE_ID ?? `node-${host}:${port}`)
+const federationIdentity = await loadOrCreateFederationIdentity({
+  federation,
+  nodeId: process.env.FEDERATION_NODE_ID ?? `node-${host}:${port}`,
+  keySecret: process.env.FEDERATION_KEY_SECRET
+})
 const federationEngine = new FederationSyncEngine({
   identity: federationIdentity,
   federation,
@@ -92,6 +96,12 @@ const server = createApiServer({
   memoryStore,
   federation,
   federationEngine,
+  federationRelayToken: process.env.FEDERATION_RELAY_TOKEN,
+  federationRelayAllowedHosts: (process.env.FEDERATION_RELAY_ALLOWED_HOSTS ?? '')
+    .split(',')
+    .map((s) => s.trim())
+    .filter(Boolean),
+  allowInsecureFederationDev: process.env.FEDERATION_ALLOW_INSECURE_DEV === 'true',
   notebooks,
   whiteboards,
   documents,

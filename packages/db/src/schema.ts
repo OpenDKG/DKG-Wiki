@@ -793,6 +793,20 @@ export const federationBundles = sqliteTable(
   ]
 )
 
+/** Persistent federation node keypair (0014). */
+
+export const federationNodeIdentity = sqliteTable('federation_node_identity', {
+  slot: text('slot').primaryKey(),
+  nodeId: text('node_id').notNull(),
+  ed25519PublicKey: text('ed25519_public_key').notNull(),
+  ed25519PrivateKey: text('ed25519_private_key').notNull(),
+  x25519PublicKey: text('x25519_public_key').notNull(),
+  x25519PrivateKey: text('x25519_private_key').notNull(),
+  encrypted: integer('encrypted').notNull().default(0),
+  createdAt: text('created_at').notNull(),
+  updatedAt: text('updated_at').notNull()
+})
+
 /** Documents & File Management Pipeline (0013). */
 
 export const documents = sqliteTable(

@@ -34,7 +34,7 @@ import {
   GraphComputerClient,
   HttpDkgV10Adapter,
   MemoryService,
-  createFederationNodeIdentity,
+  loadOrCreateFederationIdentity,
   type DkgAdapter,
   type FederationNodeIdentity
 } from '@opendkg/dkg-memory'
@@ -52,6 +52,10 @@ export interface ServeOptions {
   dkgAdapter?: DkgAdapter
   workerIntervalMs?: number
   federationIdentity?: FederationNodeIdentity
+  federationKeySecret?: string
+  federationRelayToken?: string
+  federationRelayAllowedHosts?: string[]
+  allowInsecureFederationDev?: boolean
 }
 
 export interface ServeHandle {
@@ -167,7 +171,11 @@ export async function serve(options: ServeOptions = {}): Promise<ServeHandle> {
   })
   const federationIdentity =
     options.federationIdentity ??
-    createFederationNodeIdentity(process.env.FEDERATION_NODE_ID ?? `node-${host}:${port}`)
+    (await loadOrCreateFederationIdentity({
+      federation,
+      nodeId: process.env.FEDERATION_NODE_ID ?? `node-${host}:${port}`,
+      keySecret: options.federationKeySecret ?? process.env.FEDERATION_KEY_SECRET
+    }))
   const federationEngine = new FederationSyncEngine({
     identity: federationIdentity,
     federation,
@@ -191,6 +199,15 @@ export async function serve(options: ServeOptions = {}): Promise<ServeHandle> {
     memoryStore,
     federation,
     federationEngine,
+    federationRelayToken: options.federationRelayToken ?? process.env.FEDERATION_RELAY_TOKEN,
+    federationRelayAllowedHosts:
+      options.federationRelayAllowedHosts ??
+      (process.env.FEDERATION_RELAY_ALLOWED_HOSTS ?? '')
+        .split(',')
+        .map((s) => s.trim())
+        .filter(Boolean),
+    allowInsecureFederationDev:
+      options.allowInsecureFederationDev ?? process.env.FEDERATION_ALLOW_INSECURE_DEV === 'true',
     notebooks,
     whiteboards,
     documents,

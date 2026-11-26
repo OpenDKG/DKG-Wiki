@@ -1,8 +1,9 @@
-import { createPublicKey } from 'node:crypto'
-import type { FederationConflictStatus, FederationMode, FederationPeerStatus } from '@opendkg/db'
+import { createHash, createPublicKey, timingSafeEqual } from 'node:crypto'
+import { FederationScopeError, type FederationConflictStatus, type FederationMode, type FederationPeerStatus } from '@opendkg/db'
 import {
   createHttpRelayTransport,
   sealRelayEnvelope,
+  validateRelayUrl,
   type FederationDeltaBundle,
   type RelayEnvelope
 } from '@opendkg/dkg-memory'
@@ -22,6 +23,15 @@ import { ValidationError, validateEnum, validatePositiveInt } from '../validatio
 const FEDERATION_MODES = ['local', 'self_hosted', 'hybrid'] as const
 const FEDERATION_PEER_STATUSES = ['active', 'paused', 'revoked'] as const
 const CONFLICT_STATUSES = ['open', 'resolved'] as const
+
+function matchesRelayToken(authHeader: string | undefined, configuredToken: string | undefined): boolean {
+  if (!configuredToken || !authHeader || !authHeader.startsWith('Bearer ')) return false
+  const supplied = authHeader.slice('Bearer '.length).trim()
+  if (!supplied) return false
+  const expectedDigest = createHash('sha256').update(configuredToken).digest()
+  const actualDigest = createHash('sha256').update(supplied).digest()
+  return timingSafeEqual(expectedDigest, actualDigest)
+}
 
 function validateKeyPem(pem: string, expectedType: 'ed25519' | 'x25519', field: string): string {
   try {
@@ -96,23 +106,36 @@ function parseDeltaBundle(raw: unknown): FederationDeltaBundle {
     archiveManifests: Array.isArray(candidate.archiveManifests)
       ? (candidate.archiveManifests as FederationDeltaBundle['archiveManifests'])
       : [],
-    bundleDigest: requiredString(candidate, 'bundleDigest')
+    bundleDigest: requiredString(candidate, 'bundleDigest'),
+    bundleSignature: optionalString(candidate, 'bundleSignature')
   }
 }
 
 function mapRelayError(sendProblem: (s: number, code: string, title: string, detail?: string) => void, error: unknown): boolean {
+  if (error instanceof FederationScopeError) {
+    sendProblem(403, error.code, 'Cross-workspace replication rejected', error.message)
+    return true
+  }
   if (!(error instanceof Error)) return false
+  if (error.message === 'unsigned_delta_bundle') {
+    sendProblem(401, error.message, 'Signed delta bundle is required', error.message)
+    return true
+  }
   if (
     error.message === 'untrusted_peer' ||
     error.message === 'sender_key_mismatch' ||
     error.message === 'peer_key_mismatch' ||
-    error.message === 'invalid_envelope_signature'
+    error.message === 'peer_identity_mismatch' ||
+    error.message === 'invalid_envelope_signature' ||
+    error.message === 'invalid_bundle_signature' ||
+    error.message === 'envelope_bundle_mismatch' ||
+    error.message === 'cross_workspace_bundle_rejected'
   ) {
-    sendProblem(403, error.message, 'Relay envelope authentication failed', error.message)
+    sendProblem(403, error.message, 'Federation authentication or scope check failed', error.message)
     return true
   }
   if (error.message === 'bundle_digest_mismatch' || error.message === 'unsupported_envelope_version') {
-    sendProblem(400, error.message, 'Invalid relay envelope', error.message)
+    sendProblem(400, error.message, 'Invalid relay envelope or bundle', error.message)
     return true
   }
   if (error.message.includes('Unsupported state or unable to authenticate data')) {
@@ -167,6 +190,26 @@ export async function handleFederationRoutes(ctx: RouteContext): Promise<boolean
         body.status !== undefined ? validateEnum(body.status, FEDERATION_PEER_STATUSES, 'status') : 'active'
       const syncCursor =
         body.syncCursor !== undefined ? validatePositiveInt(body.syncCursor, 'syncCursor', { min: 0 }) : undefined
+      const rawRelayUrl = optionalString(body, 'relayUrl')
+      let relayUrl = ''
+      if (rawRelayUrl) {
+        try {
+          relayUrl = validateRelayUrl(rawRelayUrl, {
+            allowInsecureDev: Boolean(options.allowInsecureFederationDev)
+          })
+            .toString()
+            .replace(/\/+$/, '')
+        } catch (error) {
+          sendProblem(
+            response,
+            400,
+            'invalid_relay_url',
+            'Invalid or unsafe federation relayUrl',
+            error instanceof Error ? error.message : String(error)
+          )
+          return true
+        }
+      }
 
       const peer = await federation.savePeer({
         workspaceId,
@@ -174,7 +217,7 @@ export async function handleFederationRoutes(ctx: RouteContext): Promise<boolean
         displayName: optionalString(body, 'displayName') ?? peerId,
         publicKey,
         encryptionPublicKey,
-        relayUrl: optionalString(body, 'relayUrl') ?? '',
+        relayUrl,
         mode,
         status,
         syncCursor
@@ -218,7 +261,8 @@ export async function handleFederationRoutes(ctx: RouteContext): Promise<boolean
   if (segments[3] === 'relay' && segments.length === 4 && request.method === 'POST') {
     const body = asRecord(await readJsonBody(request))
     const envelope = parseRelayEnvelope(body)
-    if (await denied('write', envelope.workspaceId)) return true
+    const relayAuthorized = matchesRelayToken(request.headers.authorization, options.federationRelayToken)
+    if (!relayAuthorized && (await denied('write', envelope.workspaceId))) return true
 
     try {
       const result = await engine.receiveRelayEnvelope(envelope)
@@ -252,13 +296,27 @@ export async function handleFederationRoutes(ctx: RouteContext): Promise<boolean
     if (body.bundle !== undefined) {
       const bundle = parseDeltaBundle(body.bundle)
       if (await denied('write', bundle.workspaceId)) return true
+      const wantUnverified = body.allowUnverified === true
+      if (wantUnverified) {
+        if (!options.allowInsecureFederationDev) {
+          sendProblem(
+            response,
+            403,
+            'unsigned_bundle_forbidden',
+            'Unverified bundles are disabled; a pinned Ed25519 peer signature is required'
+          )
+          return true
+        }
+        if (await denied('admin', bundle.workspaceId)) return true
+      }
       const peerId = optionalString(body, 'peerId') ?? bundle.sourcePeerId
       const peer = await federation.getPeer(bundle.workspaceId, peerId)
       try {
         const result = await engine.applyDeltaBundle({
           bundle,
           peerId,
-          expectedPeerPublicKey: peer?.publicKey
+          expectedPeerPublicKey: peer?.publicKey,
+          allowUnverifiedBundle: wantUnverified
         })
         await publishLatest(bundle.workspaceId)
         sendJson(response, 200, result)
@@ -284,15 +342,14 @@ export async function handleFederationRoutes(ctx: RouteContext): Promise<boolean
     const peer = await federation.getPeer(workspaceId, peerId)
     const shouldDeliver = body.deliver !== false && Boolean(peer?.relayUrl && /^https?:\/\//i.test(peer.relayUrl))
     if (shouldDeliver) {
-      const authHeader = request.headers.authorization
-      const bearerToken =
-        typeof authHeader === 'string' && authHeader.startsWith('Bearer ')
-          ? authHeader.slice('Bearer '.length).trim()
-          : undefined
       const replay = await engine.replayQueue({
         workspaceId,
         peerId,
-        transport: createHttpRelayTransport({ bearerToken })
+        transport: createHttpRelayTransport({
+          relayToken: options.federationRelayToken,
+          allowedTokenHosts: options.federationRelayAllowedHosts,
+          allowInsecureDev: Boolean(options.allowInsecureFederationDev)
+        })
       })
       sendJson(response, 200, {
         queued: true,
