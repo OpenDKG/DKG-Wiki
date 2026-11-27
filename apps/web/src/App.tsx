@@ -389,6 +389,13 @@ export function App() {
     }
   }
 
+  const moduleHomeShowsError =
+    (route.view === 'overview' || route.view === 'module') &&
+    !workspaceLoading &&
+    Boolean(loadError) &&
+    (currentModule ? nodes.filter((n) => n.moduleId === currentModule.id).length === 0 : nodes.length === 0) &&
+    inbox.length === 0
+
   return (
     <div className="h-screen flex flex-col overflow-hidden" style={{ backgroundColor: 'var(--bg)', color: 'var(--text-primary)' }}>
       <Topbar
@@ -446,7 +453,7 @@ export function App() {
         />
 
         <main className="flex-1 overflow-y-auto min-w-0">
-          {loadError && (
+          {loadError && !moduleHomeShowsError && (
             <div
               role="alert"
               className="m-4 rounded-[6px] border px-3 py-2 text-xs"
