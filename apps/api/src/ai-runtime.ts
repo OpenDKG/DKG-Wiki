@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
 import {
   BYOK_PROVIDERS,
   WORKSPACE_SHARED_OWNER,

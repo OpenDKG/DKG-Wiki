@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
 import { createHash, createPublicKey, timingSafeEqual } from 'node:crypto'
 import { FederationScopeError, type FederationConflictStatus, type FederationMode, type FederationPeerStatus } from '@opendkg/db'
 import {

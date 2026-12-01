@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
 import type { AnnotationItem } from '../api/types'
 
 /** Check whether a link URL uses a safe scheme (excludes javascript:, data:, vbscript:, etc.). */

@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
 import { isIP } from 'node:net'
 import {
   DEFAULT_RETRY_POLICY,

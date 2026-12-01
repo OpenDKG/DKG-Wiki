@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
 /**
  * Pure guardrails for outbound AI inference (ADR-0019, docs/architecture/PROVIDER_TOS_COMPLIANCE.md).
  *

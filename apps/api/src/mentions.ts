@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
 import { DuplicateLinkError, type IdentityStore, type NodeStore, type PrincipalRow } from '@opendkg/db'
 import { authorize } from '@opendkg/identity'
 import type { NodeEnvelope } from '@opendkg/shared'

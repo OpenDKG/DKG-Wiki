@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
 import type { IncomingMessage, ServerResponse } from 'node:http'
 import { LLM_EGRESS_POLICIES, type AiSettingsStore, type ByokKeyMeta, type LlmEgressPolicy, type PrincipalRow } from '@opendkg/db'
 import type { Action } from '@opendkg/identity'
