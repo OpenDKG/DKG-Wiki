@@ -304,6 +304,7 @@ export async function handleGraphComputerRoutes(ctx: RouteContext): Promise<bool
       contentHash: projected.contentHash,
       publicationBoundary: projected.boundary.decision,
       boundaryRule: projected.boundary.matchedRule,
+      requestedLayer: layer,
       sourceType: projected.metadata.sourceType ?? 'dkg_projection'
     }
 
@@ -338,7 +339,7 @@ export async function handleGraphComputerRoutes(ctx: RouteContext): Promise<bool
         isPinned: false,
         pinOrder: null,
         colorToken: projected.kind === 'citation_alert' ? 'amber' : 'blue',
-        verificationStatus: layer === 'archive' ? 'dkg_verified' : 'indexed',
+        verificationStatus: 'indexed',
         sourceType: String(nextMeta.sourceType ?? 'dkg_projection')
       })
     }

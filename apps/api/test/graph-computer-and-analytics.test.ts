@@ -445,4 +445,39 @@ describe('Graph Computer WASM, Projections, Analytics & Webhook Pipeline (#28, #
     expect(multiWsClient.listExecutions({ workspaceId: 'ws-other', limit: 25 })).toEqual([])
     expect(multiWsClient.listExecutions({ workspaceId: ctx.wsId, limit: 25 })).toHaveLength(1)
   })
+
+  it('keeps projection-ingested notes at indexed verificationStatus even when an agent sends layer="archive" (#125)', async () => {
+    const ctx = await setupApi()
+
+    const ingestRes = await fetch(`${ctx.base}/api/v1/projections/ingest`, {
+      method: 'POST',
+      headers: auth(ctx.tokens.bot),
+      body: JSON.stringify({
+        workspaceId: ctx.wsId,
+        projectId: ctx.projId,
+        moduleId: ctx.modId,
+        graphSlug: 'Core Graph',
+        kaName: 'spoofed-archive-clip',
+        layer: 'archive',
+        nquads: [
+          '<urn:graphspark:clip:spoof> <http://www.w3.org/1999/02/22-rdf-syntax-ns#type> <urn:graphspark:SparkClip> .',
+          '<urn:graphspark:clip:spoof> <https://schema.org/name> "Unverified Agent Clip" .'
+        ].join('\n')
+      })
+    })
+    expect(ingestRes.status).toBe(201)
+    const ingestJson = (await ingestRes.json()) as { node: { id: string; meta: Record<string, unknown> } }
+    expect(ingestJson.node.meta.requestedLayer).toBe('archive')
+
+    const notesRes = await fetch(`${ctx.base}/api/v1/notes?workspaceId=${ctx.wsId}`, {
+      headers: auth(ctx.tokens.alice)
+    })
+    expect(notesRes.status).toBe(200)
+    const notesJson = (await notesRes.json()) as {
+      items: Array<{ id: string; verificationStatus: string }>
+    }
+    const projectedNote = notesJson.items.find((item) => item.id === ingestJson.node.id)
+    expect(projectedNote).toBeDefined()
+    expect(projectedNote?.verificationStatus).toBe('indexed')
+  })
 })
