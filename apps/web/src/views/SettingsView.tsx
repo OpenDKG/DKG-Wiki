@@ -5,6 +5,7 @@ import type { AgentRow, MemberRow, ModuleRow, ModuleSubscriptionRow, ProjectRow,
 
 interface SettingsViewProps {
   api: ApiClient
+  activeToken?: string
   workspaceId: string
   projectId: string
   members: MemberRow[]
@@ -38,6 +39,18 @@ export function SettingsView(props: SettingsViewProps) {
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState<string | null>(null)
   const [notice, setNotice] = useState<string | null>(null)
+  const [revealToken, setRevealToken] = useState(false)
+  const [copiedKey, setCopiedKey] = useState<string | null>(null)
+
+  const copyText = async (key: string, value: string) => {
+    try {
+      await navigator.clipboard.writeText(value)
+      setCopiedKey(key)
+      setTimeout(() => setCopiedKey((cur) => (cur === key ? null : cur)), 1800)
+    } catch {
+      setError('Clipboard copy failed; select and copy manually.')
+    }
+  }
 
   const loadSettingsLists = async () => {
     if (!props.workspaceId) {
@@ -298,6 +311,60 @@ export function SettingsView(props: SettingsViewProps) {
       {notice && (
         <div className="rounded-[6px] border px-3 py-2 text-xs" style={{ borderColor: 'var(--success)', color: 'var(--success)' }}>
           {notice}
+        </div>
+      )}
+
+      {/* Connect DKG Sidekick & AI Agents (MCP) */}
+      {props.activeToken && (
+        <div className="rounded-[10px] border p-4 space-y-3" style={{ backgroundColor: 'var(--surface-1)', borderColor: 'var(--border)' }}>
+          <div>
+            <h2 className="text-sm font-semibold">Connect DKG Sidekick &amp; AI Agents (MCP)</h2>
+            <p className="text-xs mt-0.5" style={{ color: 'var(--text-secondary)' }}>
+              Paste this URL and bearer token into <strong>DKG Sidekick → DKG-Wiki (Advanced Mode)</strong> or your MCP client config.
+            </p>
+          </div>
+          <div className="grid grid-cols-1 md:grid-cols-2 gap-3 text-xs">
+            <div className="rounded-[6px] border p-2.5 space-y-1.5" style={{ backgroundColor: 'var(--surface-2)', borderColor: 'var(--border)' }}>
+              <div className="font-medium" style={{ color: 'var(--text-secondary)' }}>Workspace API URL</div>
+              <div className="flex items-center justify-between gap-2">
+                <code className="font-mono truncate">{window.location.origin}</code>
+                <button
+                  type="button"
+                  onClick={() => void copyText('url', window.location.origin)}
+                  className="px-2.5 py-1 rounded border text-xs cursor-pointer shrink-0"
+                  style={{ borderColor: 'var(--border)', color: 'var(--text-primary)' }}
+                >
+                  {copiedKey === 'url' ? 'Copied!' : 'Copy URL'}
+                </button>
+              </div>
+            </div>
+            <div className="rounded-[6px] border p-2.5 space-y-1.5" style={{ backgroundColor: 'var(--surface-2)', borderColor: 'var(--border)' }}>
+              <div className="font-medium" style={{ color: 'var(--text-secondary)' }}>Active Session Bearer Token</div>
+              <div className="flex items-center justify-between gap-2">
+                <code className="font-mono truncate">
+                  {revealToken ? props.activeToken : `${props.activeToken.slice(0, 8)}••••••••••••••••`}
+                </code>
+                <div className="flex items-center gap-1.5 shrink-0">
+                  <button
+                    type="button"
+                    onClick={() => setRevealToken((v) => !v)}
+                    className="px-2 py-1 rounded border text-xs cursor-pointer"
+                    style={{ borderColor: 'var(--border)', color: 'var(--text-secondary)' }}
+                  >
+                    {revealToken ? 'Hide' : 'Reveal'}
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => void copyText('token', props.activeToken ?? '')}
+                    className="px-2.5 py-1 rounded border text-xs cursor-pointer"
+                    style={{ borderColor: 'var(--border)', color: 'var(--text-primary)' }}
+                  >
+                    {copiedKey === 'token' ? 'Copied!' : 'Copy Token'}
+                  </button>
+                </div>
+              </div>
+            </div>
+          </div>
         </div>
       )}
 

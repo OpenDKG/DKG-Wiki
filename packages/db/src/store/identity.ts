@@ -72,6 +72,7 @@ export interface IdentityStore {
   findToken(tokenHash: string): Promise<TokenRow | null>
 
   getWorkspace(id: string): Promise<WorkspaceRow | null>
+  hasAnyWorkspace(): Promise<boolean>
   createWorkspace(input: { slug: string; name: string }): Promise<WorkspaceRow>
   createProject(input: { workspaceId: string; slug: string; name: string }): Promise<{ id: string }>
   createModule(input: { projectId: string; slug: string; name: string }): Promise<ModuleRow>
@@ -289,6 +290,11 @@ function createPgIdentityStore(handle: Extract<DbHandle, { dialect: 'postgres' }
 
     async revokeToken(id) {
       await pool.query('UPDATE principal_tokens SET revoked_at = $2 WHERE id = $1', [id, now()])
+    },
+
+    async hasAnyWorkspace() {
+      const { rows } = await pool.query('SELECT 1 FROM workspaces LIMIT 1')
+      return rows.length > 0
     }
   }
 }
@@ -434,6 +440,11 @@ function createSqliteIdentityStore(handle: Extract<DbHandle, { dialect: 'sqlite'
 
     async revokeToken(id) {
       raw.prepare('UPDATE principal_tokens SET revoked_at = ? WHERE id = ?').run(now(), id)
+    },
+
+    async hasAnyWorkspace() {
+      const row = raw.prepare('SELECT 1 FROM workspaces LIMIT 1').get()
+      return row !== undefined
     }
   }
 }

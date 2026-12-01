@@ -1,17 +1,48 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-import { useState, type FormEvent } from 'react'
+import { useEffect, useState, type FormEvent } from 'react'
 import { formatErrorSentence } from '../api/client'
 
 interface AuthGateProps {
   onAuthenticate: (token: string) => Promise<void>
 }
 
+interface BootstrapCreated {
+  token: string
+  workspace: { id: string; slug: string; name: string }
+  principal: { id: string; displayName: string }
+}
+
 export function AuthGate({ onAuthenticate }: AuthGateProps) {
   const [token, setToken] = useState('')
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState<string | null>(null)
+  const [mode, setMode] = useState<'signin' | 'setup'>('signin')
+  const [canBootstrap, setCanBootstrap] = useState(false)
+  const [workspaceName, setWorkspaceName] = useState('OpenDKG Local')
+  const [adminName, setAdminName] = useState('Admin')
+  const [created, setCreated] = useState<BootstrapCreated | null>(null)
+  const [copied, setCopied] = useState(false)
 
-  const submit = async (event: FormEvent) => {
+  useEffect(() => {
+    let active = true
+    void fetch('/api/v1/bootstrap/status', { headers: { accept: 'application/json' } })
+      .then((res) => (res.ok ? (res.json() as Promise<{ initialized?: boolean }>) : null))
+      .then((data) => {
+        if (!active || !data) return
+        if (data.initialized === false) {
+          setCanBootstrap(true)
+          setMode('setup')
+        }
+      })
+      .catch(() => {
+        // Default to standard sign-in if status check is unavailable.
+      })
+    return () => {
+      active = false
+    }
+  }, [])
+
+  const submitSignIn = async (event: FormEvent) => {
     event.preventDefault()
     const trimmed = token.trim()
     if (!trimmed) {
@@ -29,6 +60,61 @@ export function AuthGate({ onAuthenticate }: AuthGateProps) {
     }
   }
 
+  const submitBootstrap = async (event: FormEvent) => {
+    event.preventDefault()
+    setBusy(true)
+    setError(null)
+    try {
+      const res = await fetch('/api/v1/bootstrap/init', {
+        method: 'POST',
+        headers: { 'content-type': 'application/json', accept: 'application/json' },
+        body: JSON.stringify({
+          workspaceName: workspaceName.trim() || 'OpenDKG Local',
+          adminName: adminName.trim() || 'Admin'
+        })
+      })
+      const data = (await res.json().catch(() => null)) as (BootstrapCreated & { detail?: string; title?: string }) | null
+      if (!res.ok || !data?.token) {
+        if (res.status === 409) {
+          setCanBootstrap(false)
+          setMode('signin')
+        }
+        setError(data?.detail ?? data?.title ?? `Setup failed (${res.status})`)
+        return
+      }
+      setCreated(data)
+      setCanBootstrap(false)
+    } catch (err) {
+      setError(formatErrorSentence(err))
+    } finally {
+      setBusy(false)
+    }
+  }
+
+  const copyToken = async () => {
+    if (!created?.token) return
+    try {
+      await navigator.clipboard.writeText(created.token)
+      setCopied(true)
+      setTimeout(() => setCopied(false), 1800)
+    } catch {
+      // Clipboard API unavailable; user can still select and copy manually.
+    }
+  }
+
+  const enterWorkspace = async () => {
+    if (!created?.token) return
+    setBusy(true)
+    setError(null)
+    try {
+      await onAuthenticate(created.token)
+    } catch (err) {
+      setError(formatErrorSentence(err))
+    } finally {
+      setBusy(false)
+    }
+  }
+
   return (
     <div
       className="min-h-screen flex items-center justify-center p-6"
@@ -38,56 +124,201 @@ export function AuthGate({ onAuthenticate }: AuthGateProps) {
         className="w-full max-w-md rounded-[14px] border p-6"
         style={{ backgroundColor: 'var(--surface-1)', borderColor: 'var(--border)' }}
       >
-        <div className="mb-5">
-          <div className="text-xs uppercase tracking-wider font-semibold" style={{ color: 'var(--accent)' }}>
-            OpenDKG Workspace
-          </div>
-          <h1 className="text-xl font-semibold mt-1">Sign in to your workspace</h1>
-          <p className="text-sm mt-1" style={{ color: 'var(--text-secondary)' }}>
-            Paste a personal or agent bearer token from <code className="text-xs">opendkg init</code>.
-          </p>
-        </div>
-
-        <form onSubmit={(e) => void submit(e)} className="space-y-4">
-          <div>
-            <label htmlFor="workspace-token" className="block text-xs font-medium mb-1.5" style={{ color: 'var(--text-secondary)' }}>
-              Access Token
-            </label>
-            <input
-              id="workspace-token"
-              type="password"
-              value={token}
-              onChange={(e) => setToken(e.target.value)}
-              placeholder="opd_..."
-              autoComplete="off"
-              className="w-full rounded-[6px] border px-3 py-2 text-sm font-mono"
-              style={{
-                backgroundColor: 'var(--surface-2)',
-                borderColor: 'var(--border)',
-                color: 'var(--text-primary)'
-              }}
-            />
-          </div>
-
-          {error && (
-            <div
-              role="alert"
-              className="rounded-[6px] border px-3 py-2 text-xs"
-              style={{ borderColor: 'var(--danger)', color: 'var(--danger)', backgroundColor: 'var(--surface-2)' }}
-            >
-              {error}
+        {created ? (
+          <div className="space-y-4">
+            <div>
+              <div className="text-xs uppercase tracking-wider font-semibold" style={{ color: 'var(--success)' }}>
+                Workspace Ready
+              </div>
+              <h1 className="text-xl font-semibold mt-1">Save your one-time access token</h1>
+              <p className="text-sm mt-1" style={{ color: 'var(--text-secondary)' }}>
+                <strong>{created.workspace.name}</strong> has been initialized. Copy this token now — you can also paste it into{' '}
+                <strong>DKG Sidekick</strong> or MCP agent configs.
+              </p>
             </div>
-          )}
 
-          <button
-            type="submit"
-            disabled={busy}
-            className="w-full rounded-[6px] px-4 py-2 text-sm font-medium text-white disabled:opacity-60 cursor-pointer"
-            style={{ backgroundColor: 'var(--accent)' }}
-          >
-            {busy ? 'Checking token…' : 'Continue to workspace'}
-          </button>
-        </form>
+            <div
+              className="rounded-[8px] border p-3 space-y-2"
+              style={{ backgroundColor: 'var(--surface-2)', borderColor: 'var(--border)' }}
+            >
+              <code className="block text-xs font-mono break-all select-all" style={{ color: 'var(--text-primary)' }}>
+                {created.token}
+              </code>
+              <button
+                type="button"
+                onClick={() => void copyToken()}
+                className="px-3 py-1 rounded-[6px] border text-xs font-medium cursor-pointer"
+                style={{ borderColor: 'var(--border)', color: 'var(--text-primary)', backgroundColor: 'var(--surface-1)' }}
+              >
+                {copied ? 'Copied!' : 'Copy token'}
+              </button>
+            </div>
+
+            {error && (
+              <div
+                role="alert"
+                className="rounded-[6px] border px-3 py-2 text-xs"
+                style={{ borderColor: 'var(--danger)', color: 'var(--danger)', backgroundColor: 'var(--surface-2)' }}
+              >
+                {error}
+              </div>
+            )}
+
+            <button
+              type="button"
+              disabled={busy}
+              onClick={() => void enterWorkspace()}
+              className="w-full rounded-[6px] px-4 py-2 text-sm font-medium text-white disabled:opacity-60 cursor-pointer"
+              style={{ backgroundColor: 'var(--accent)' }}
+            >
+              {busy ? 'Opening workspace…' : 'Continue to workspace'}
+            </button>
+          </div>
+        ) : mode === 'setup' && canBootstrap ? (
+          <>
+            <div className="mb-5">
+              <div className="text-xs uppercase tracking-wider font-semibold" style={{ color: 'var(--accent)' }}>
+                OpenDKG Workspace · First-Run Setup
+              </div>
+              <h1 className="text-xl font-semibold mt-1">Create your local workspace</h1>
+              <p className="text-sm mt-1" style={{ color: 'var(--text-secondary)' }}>
+                Initialize this database and generate your first admin bearer token directly in the browser.
+              </p>
+            </div>
+
+            <form onSubmit={(e) => void submitBootstrap(e)} className="space-y-4">
+              <div>
+                <label htmlFor="setup-workspace" className="block text-xs font-medium mb-1.5" style={{ color: 'var(--text-secondary)' }}>
+                  Workspace Name
+                </label>
+                <input
+                  id="setup-workspace"
+                  type="text"
+                  value={workspaceName}
+                  onChange={(e) => setWorkspaceName(e.target.value)}
+                  placeholder="OpenDKG Local"
+                  className="w-full rounded-[6px] border px-3 py-2 text-sm"
+                  style={{
+                    backgroundColor: 'var(--surface-2)',
+                    borderColor: 'var(--border)',
+                    color: 'var(--text-primary)'
+                  }}
+                />
+              </div>
+
+              <div>
+                <label htmlFor="setup-admin" className="block text-xs font-medium mb-1.5" style={{ color: 'var(--text-secondary)' }}>
+                  Your Display Name
+                </label>
+                <input
+                  id="setup-admin"
+                  type="text"
+                  value={adminName}
+                  onChange={(e) => setAdminName(e.target.value)}
+                  placeholder="Admin"
+                  className="w-full rounded-[6px] border px-3 py-2 text-sm"
+                  style={{
+                    backgroundColor: 'var(--surface-2)',
+                    borderColor: 'var(--border)',
+                    color: 'var(--text-primary)'
+                  }}
+                />
+              </div>
+
+              {error && (
+                <div
+                  role="alert"
+                  className="rounded-[6px] border px-3 py-2 text-xs"
+                  style={{ borderColor: 'var(--danger)', color: 'var(--danger)', backgroundColor: 'var(--surface-2)' }}
+                >
+                  {error}
+                </div>
+              )}
+
+              <button
+                type="submit"
+                disabled={busy}
+                className="w-full rounded-[6px] px-4 py-2 text-sm font-medium text-white disabled:opacity-60 cursor-pointer"
+                style={{ backgroundColor: 'var(--accent)' }}
+              >
+                {busy ? 'Creating workspace…' : 'Create Workspace & Generate Token'}
+              </button>
+
+              <button
+                type="button"
+                onClick={() => setMode('signin')}
+                className="w-full text-xs underline cursor-pointer"
+                style={{ color: 'var(--text-secondary)' }}
+              >
+                Already have an access token? Sign in
+              </button>
+            </form>
+          </>
+        ) : (
+          <>
+            <div className="mb-5">
+              <div className="text-xs uppercase tracking-wider font-semibold" style={{ color: 'var(--accent)' }}>
+                OpenDKG Workspace
+              </div>
+              <h1 className="text-xl font-semibold mt-1">Sign in to your workspace</h1>
+              <p className="text-sm mt-1" style={{ color: 'var(--text-secondary)' }}>
+                Paste a personal or agent bearer token from <code className="text-xs">opendkg init</code>.
+              </p>
+            </div>
+
+            <form onSubmit={(e) => void submitSignIn(e)} className="space-y-4">
+              <div>
+                <label htmlFor="workspace-token" className="block text-xs font-medium mb-1.5" style={{ color: 'var(--text-secondary)' }}>
+                  Access Token
+                </label>
+                <input
+                  id="workspace-token"
+                  type="password"
+                  value={token}
+                  onChange={(e) => setToken(e.target.value)}
+                  placeholder="opd_..."
+                  autoComplete="off"
+                  className="w-full rounded-[6px] border px-3 py-2 text-sm font-mono"
+                  style={{
+                    backgroundColor: 'var(--surface-2)',
+                    borderColor: 'var(--border)',
+                    color: 'var(--text-primary)'
+                  }}
+                />
+              </div>
+
+              {error && (
+                <div
+                  role="alert"
+                  className="rounded-[6px] border px-3 py-2 text-xs"
+                  style={{ borderColor: 'var(--danger)', color: 'var(--danger)', backgroundColor: 'var(--surface-2)' }}
+                >
+                  {error}
+                </div>
+              )}
+
+              <button
+                type="submit"
+                disabled={busy}
+                className="w-full rounded-[6px] px-4 py-2 text-sm font-medium text-white disabled:opacity-60 cursor-pointer"
+                style={{ backgroundColor: 'var(--accent)' }}
+              >
+                {busy ? 'Checking token…' : 'Continue to workspace'}
+              </button>
+
+              {canBootstrap && (
+                <button
+                  type="button"
+                  onClick={() => setMode('setup')}
+                  className="w-full text-xs underline cursor-pointer"
+                  style={{ color: 'var(--text-secondary)' }}
+                >
+                  New local database? Run First-Run Setup
+                </button>
+              )}
+            </form>
+          </>
+        )}
       </div>
     </div>
   )

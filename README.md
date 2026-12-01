@@ -37,33 +37,7 @@ curl -fsSL https://raw.githubusercontent.com/OpenDKG/DKG-Wiki/main/scripts/insta
 irm https://raw.githubusercontent.com/OpenDKG/DKG-Wiki/main/scripts/install.ps1 | iex
 ```
 
-Each installer clones `OpenDKG/DKG-Wiki`, installs dependencies, builds the API + Web UI, initializes a local SQLite workspace (`./opendkg.db`), prints your one-time `opd_...` **Access Token**, and starts the workspace at **<http://127.0.0.1:3929>**. *(Prefer inspecting commands first? See [Quick Start](#quick-start) or [Docker Compose](#docker-compose) below.)*
-
-> This is a **new product**. The repository previously shipped `wikijs-dkg`, a Wiki.js ↔ OriginTrail DKG bridge. That bridge has been **removed** — it is not the product and will not be implemented. Its code and history remain in git for reference only. The workspace is specified in `docs/architecture/` and implemented in `apps/` and `packages/`; the phase status is below.
-
----
-
-## Status
-
-| Phase | What it delivers | State |
-| --- | --- | --- |
-| **Wave 1 — Repository audit** | `02-EXISTING_REPOSITORY_AUDIT.md` | Merged & Closed ([#29](https://github.com/OpenDKG/DKG-Wiki/issues/29)) |
-| **Wave 2 — Core protocols & data contracts** | Architecture specs `03`, `04`, `05`, `09` | Merged & Closed ([#30](https://github.com/OpenDKG/DKG-Wiki/issues/30)–[#33](https://github.com/OpenDKG/DKG-Wiki/issues/33)) |
-| **Wave 3 — Experience, integrations & roadmap** | Specs `01`, `06`, `07`, `08`, `10`, `11`, `12` | Merged & Closed ([#34](https://github.com/OpenDKG/DKG-Wiki/issues/34)–[#37](https://github.com/OpenDKG/DKG-Wiki/issues/37)) |
-| **Founder sign-off gate** | 13 architecture answers, authorization recorded `2026-11-24` (`docs/architecture/00-FOUNDER-SIGN-OFF.md`) | Approved & Closed ([#38](https://github.com/OpenDKG/DKG-Wiki/issues/38)) |
-| **Repository foundation** | `pnpm` workspace, entity model, core primitives, dual-dialect SQLite/PostgreSQL stores, audit chain, outbox worker, keyword search, node API | Merged & Closed ([#39](https://github.com/OpenDKG/DKG-Wiki/issues/39)) |
-| **Memory engine** | `packages/dkg-memory`: WM/SWM/archive, `HttpDkgV10Adapter`, signed Ed25519 ACK, delivery states, rehydration, `pnpm smoke:dkg` runner | Implemented & mock-verified; live `DKG_URL` smoke runner ready ([#40](https://github.com/OpenDKG/DKG-Wiki/issues/40)) |
-| **Identity & authorization** | Bearer sessions, roles, module-scoped grants, `authorize()`, workspaces/projects/modules, members, invitations, Cross-Team Module Radar | Merged & Closed ([#41](https://github.com/OpenDKG/DKG-Wiki/issues/41), [#106](https://github.com/OpenDKG/DKG-Wiki/issues/106)) |
-| **Knowledge base & Smart Notes** | TipTap block Markdown editor, slash commands, `[[entity]]` backlinks & key rename sync, inline annotations, human-gated proposals, Pinned/Others drag-reorder, `NoteEnrichmentWorker`, 4-tier sort | Merged & CI-verified (SQLite + PostgreSQL) ([#42](https://github.com/OpenDKG/DKG-Wiki/issues/42), [#108](https://github.com/OpenDKG/DKG-Wiki/issues/108), [#110](https://github.com/OpenDKG/DKG-Wiki/issues/110)) |
-| **AI Notebook, LLM providers & ToS guardrails** | `/notebook/:id` three-pane SourcesDrawer, chunked citations (`[1]`), grounded chat, Studio generators, pluggable Ollama/OpenAI/Anthropic/Gemini providers, `llm_egress_policy`, encrypted BYOK | Merged & Closed ([#51](https://github.com/OpenDKG/DKG-Wiki/issues/51), [#107](https://github.com/OpenDKG/DKG-Wiki/issues/107), [#122](https://github.com/OpenDKG/DKG-Wiki/issues/122)) |
-| **Agent hub** | Agent registry + live heartbeat/presence, node-bound WS chat, handoff inbox with guaranteed SWM promotion, task state machine, leases, subtask delegation, 11 MCP tools | Merged & CI-verified (SQLite + PostgreSQL) ([#43](https://github.com/OpenDKG/DKG-Wiki/issues/43)) |
-| **GitHub integration** | Multi-repo mapping, HMAC webhooks, reconciler + ETag 304 cache + rate-limit budget, untrusted details envelope, agent assignment, decision capture, capability policy | Implemented & mock-verified ([#44](https://github.com/OpenDKG/DKG-Wiki/issues/44)) |
-| **Activity ledger** | Signed event chain + verify endpoint/UI, principal/module heatmap, structured diffs, single-node & grouped rollback (`node.reverted`) | Merged & CI-verified (SQLite + PostgreSQL) ([#45](https://github.com/OpenDKG/DKG-Wiki/issues/45)) |
-| **Dark-first 3-panel Web UI & Visual DKG Graph** | React 19 UI (`Cmd/Ctrl+K`, Wiki, Notes, Notebook, Board, Inbox, GitHub, Ledger, Settings), provenance inspector, interactive `@xyflow/react` Knowledge Graph & live WS sync telemetry | Merged & Closed ([#46](https://github.com/OpenDKG/DKG-Wiki/issues/46), [#111](https://github.com/OpenDKG/DKG-Wiki/issues/111), [#112](https://github.com/OpenDKG/DKG-Wiki/issues/112)) |
-| **Packaging, CLI & E2E** | `opendkg init / setup / join / serve / doctor / export / import / migrate / service`, Dockerfile + Compose, `pnpm drill:restore`, Playwright E2E CI | Merged & CI-verified (SQLite + PostgreSQL + Playwright Chromium) ([#47](https://github.com/OpenDKG/DKG-Wiki/issues/47), [#137](https://github.com/OpenDKG/DKG-Wiki/pull/137)) |
-| **Release 2 — Whiteboard, federation, rich docs** | Yjs infinite whiteboard, Smart Cards & PNG/SVG/PDF export ([#48](https://github.com/OpenDKG/DKG-Wiki/issues/48), [#108](https://github.com/OpenDKG/DKG-Wiki/issues/108)), hardened hybrid P2P/relay federation ([#49](https://github.com/OpenDKG/DKG-Wiki/issues/49), [#105](https://github.com/OpenDKG/DKG-Wiki/issues/105)), PDF/Office extractors & `pgvector` ([#50](https://github.com/OpenDKG/DKG-Wiki/issues/50), [#109](https://github.com/OpenDKG/DKG-Wiki/issues/109)) | Merged & Closed ([#48](https://github.com/OpenDKG/DKG-Wiki/issues/48)–[#50](https://github.com/OpenDKG/DKG-Wiki/issues/50), [#105](https://github.com/OpenDKG/DKG-Wiki/issues/105), [#109](https://github.com/OpenDKG/DKG-Wiki/issues/109)) |
-
-The gate is deliberate: schemas, memory contracts and permission boundaries are specified and reviewed before any production code is written.
+Each installer clones `OpenDKG/DKG-Wiki`, installs dependencies, builds the API + Web UI, initializes a local SQLite workspace (`./opendkg.db`), prints your one-time `opd_...` **Access Token**, and starts the workspace at **<http://127.0.0.1:3929>**. *(Starting against a fresh empty database? Open <http://127.0.0.1:3929> and use the built-in browser **First-Run Setup** to create your workspace and copy your `opd_...` token directly in the UI. You can also copy your URL & token anytime from **Settings → Connect DKG Sidekick & AI Agents (MCP)**.)*
 
 ---
 
@@ -242,34 +216,12 @@ Migration Local → Self-hosted → Hybrid must preserve documents, revision his
 
 ---
 
-## Build order
-
-Work follows the issue order; each wave must land before the next starts.
-
-1. **Wave 1 — audit.** Inventory the existing repository, separate live-verified code from mocked tests, and list what is kept, refactored or deleted. `02-EXISTING_REPOSITORY_AUDIT.md`.
-2. **Wave 2 — contracts.** Unified entity model and package boundaries (`03`), memory engine and ACK protocol (`04`), agent collaboration and task lifecycle (`05`), security and threat model (`09`).
-3. **Wave 3 — experience.** Product vision (`01`), whiteboard (`06`), GitHub (`07`), UI/UX (`08`), deployment (`10`), roadmap (`11`), ADR log (`12`).
-4. **Gate.** The 13 founder questions answered from evidence, then explicit authorization ([#38](https://github.com/OpenDKG/DKG-Wiki/issues/38)).
-5. **Release 1.** Monorepo and data layer, memory engine, teams and modules, knowledge base and notebook, agent hub, GitHub, ledger, UI, packaging.
-6. **Release 2.** Whiteboard, hybrid federation, document pipeline.
-
-The twelve specifications will live in `docs/architecture/`:
-
-`01-PRODUCT_VISION` · `02-EXISTING_REPOSITORY_AUDIT` · `03-SYSTEM_ARCHITECTURE` · `04-DKG_MEMORY_ARCHITECTURE` · `05-AGENT_COLLABORATION_ARCHITECTURE` · `06-WHITEBOARD_ARCHITECTURE` · `07-GITHUB_INTEGRATION` · `08-UI_UX_SPECIFICATION` · `09-SECURITY_AND_THREAT_MODEL` · `10-DEPLOYMENT_AND_OPERATIONS` · `11-IMPLEMENTATION_ROADMAP` · `12-ARCHITECTURE_DECISIONS`
-
----
-
-## Repository state
-
-The `wikijs-dkg` v0.1.0 bridge (44 source files, 68 test files, 15 ADRs and all bridge documentation) was deleted because it belongs to the previous product and will not be carried into this one.
-
-Nothing is lost: the full history is in git (`08425b9` and earlier), including the DKG V10 `10.0.27` and Wiki.js `3.5.0` wire fixtures, the canonical JSON and revision-envelope code, and the SQLite outbox. Treat it as reference, not as a dependency.
-
-The tree is now being rebuilt from the specifications:
+## Repository layout
 
 ```
 apps/api            Node API + outbox worker + WS bus, bearer-token sessions and authorize()
 apps/cli            opendkg init / setup / join / serve / doctor / export / import / migrate / service
+apps/web            React 19 + TipTap v3 + Yjs + @xyflow/react Knowledge Graph Web UI
 packages/shared     Unified Entity types, principals, links, delivery states
 packages/core       RFC 8785 canonical JSON, content hashing, MUTF-8 chunking, UUIDv7
 packages/db         Drizzle schema for SQLite and PostgreSQL, node/identity/memory stores, audit, FTS
@@ -277,22 +229,17 @@ packages/dkg-memory MemoryService: WM/SWM/archive, HttpDkgV10Adapter, Ed25519 AC
 packages/identity   Roles, effective-rank intersection, authorize(), token hashing
 packages/agents     Task state machine guards and handoff validation rules
 packages/github     Webhook signature, event projection, reconciler, rate-limit budget, capability policy
-packages/mcp        MCP server and HTTP client for external coding agents
-docs/architecture   00-12 specifications, including the founder sign-off
+packages/mcp        11-tool MCP server and HTTP client for external coding agents
+docs/architecture   Architecture specifications and ADRs
 ```
 
-Every request carries `Authorization: Bearer <token>`; tokens are stored as SHA-256 hashes and resolve to a principal. `opendkg init` creates the first workspace and prints the only plaintext copy of the first token; see [Quick Start](#quick-start).
+Every request carries `Authorization: Bearer <token>`; tokens are stored as SHA-256 hashes and resolve to a principal. On a fresh database, you can either run `opendkg setup` / `opendkg init` or complete the browser **First-Run Setup** at `http://127.0.0.1:3929`.
 
 ---
 
 ## Contributing
 
-Read the wave you are working in before opening a pull request. A change that adds code outside the approved wave is rejected regardless of quality.
-
-- One issue per pull request, linked by number.
-- Status words: `Idea`, `Proposed`, `Approved`, `In progress`, `In review`, `Merged`, `Verified`, `Deferred`, `Superseded`. *Merged* is not *runtime verified*.
-- Cite the source for factual claims about upstream behavior. Mark unknowns as **TBD with an owner**.
-- Do not describe a mocked test as production-ready.
+Contributions are welcome via pull requests. Please open or link an issue, keep commits signed off (DCO `git commit -s`), and run `pnpm lint`, `pnpm typecheck`, and `pnpm test` before submitting.
 
 ## License
 

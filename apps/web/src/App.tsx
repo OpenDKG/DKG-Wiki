@@ -635,6 +635,7 @@ export function App() {
           {route.view === 'settings' && (
             <SettingsView
               api={api}
+              activeToken={token ?? ''}
               workspaceId={selectedWorkspaceId}
               projectId={selectedProjectId}
               members={members}

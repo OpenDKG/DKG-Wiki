@@ -188,6 +188,7 @@ export function createApiServer(options: ApiOptions): Server {
   }
 
   let effectiveFederationEngine = options.federationEngine
+  let bootstrapInFlight = false
 
   const server = createServer((request, response) => {
     if (options.corsOrigin) {
@@ -312,6 +313,62 @@ export function createApiServer(options: ApiOptions): Server {
         if (ready) sendJson(response, 200, { status: 'ready' })
         else sendProblem(response, 503, 'not_ready', 'Service is not ready')
         return
+      }
+
+      if (request.method === 'GET' && url.pathname === '/api/v1/bootstrap/status') {
+        const initialized = await identity.hasAnyWorkspace()
+        sendJson(response, 200, { initialized })
+        return
+      }
+
+      if (request.method === 'POST' && url.pathname === '/api/v1/bootstrap/init') {
+        if (bootstrapInFlight || (await identity.hasAnyWorkspace())) {
+          sendProblem(response, 409, 'already_initialized', 'Workspace is already initialized; sign in with an existing token')
+          return
+        }
+        bootstrapInFlight = true
+        try {
+          if (await identity.hasAnyWorkspace()) {
+            sendProblem(response, 409, 'already_initialized', 'Workspace is already initialized; sign in with an existing token')
+            return
+          }
+          const body = asRecord(await readJsonBody(request))
+          const workspaceName = optionalString(body, 'workspaceName')?.trim() || 'OpenDKG Local'
+          const adminName = optionalString(body, 'adminName')?.trim() || 'Admin'
+          const projectName = optionalString(body, 'projectName')?.trim() || 'Core'
+          const moduleName = optionalString(body, 'moduleName')?.trim() || 'Workspace'
+          const slugify = (v: string, fb: string) => {
+            const s = v.trim().toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-+|-+$/g, '')
+            return s.length > 0 ? s : fb
+          }
+          const workspaceSlug = optionalString(body, 'workspaceSlug')?.trim() || slugify(workspaceName, 'default')
+          const projectSlug = slugify(projectName, 'core')
+          const moduleSlug = slugify(moduleName, 'workspace')
+
+          const workspace = await identity.createWorkspace({ slug: workspaceSlug, name: workspaceName })
+          const admin = await identity.createPrincipal({ kind: 'human', displayName: adminName })
+          await identity.createMembership({ workspaceId: workspace.id, principalId: admin.id, role: 'admin' })
+          const project = await identity.createProject({ workspaceId: workspace.id, slug: projectSlug, name: projectName })
+          const mod = await identity.createModule({ projectId: project.id, slug: moduleSlug, name: moduleName })
+
+          const token = generateToken()
+          await identity.createToken({
+            principalId: admin.id,
+            tokenHash: hashToken(token),
+            label: 'initial'
+          })
+
+          sendJson(response, 201, {
+            workspace: { id: workspace.id, slug: workspace.slug, name: workspace.name },
+            principal: { id: admin.id, displayName: admin.displayName },
+            project: { id: project.id, slug: projectSlug, name: projectName },
+            module: { id: mod.id, slug: mod.slug, name: mod.name },
+            token
+          })
+          return
+        } finally {
+          bootstrapInFlight = false
+        }
       }
 
       if (request.method === 'GET' && url.pathname === '/api/v1/session') {
