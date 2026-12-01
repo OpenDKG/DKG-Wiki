@@ -1,8 +1,43 @@
-# OpenDKG Workspace
+<p align="center">
+  <img src="docs/assets/logo.jpg" width="92" alt="OpenDKG Workspace logo" />
+</p>
 
-**A lightweight, collaborative human-and-AI workspace where small teams and their agents share verifiable project memory.**
+<h1 align="center">OpenDKG Workspace (DKG-Wiki)</h1>
 
-Repository: `OpenDKG/DKG-Wiki` · Organization: OpenDKG · License: GPL-3.0-or-later
+<p align="center">
+  <strong>A lightweight, collaborative human-and-AI workspace where small teams and their agents share verifiable project memory.</strong>
+</p>
+
+<p align="center">
+  <a href="https://opendkg.org/wiki/">Website (opendkg.org/wiki)</a> ·
+  <a href="#one-shot-install">One-Shot Install</a> ·
+  <a href="#docker-compose">Docker Compose</a> ·
+  <a href="docs/LICENSING.md">GPL-3.0-or-later</a>
+</p>
+
+<p align="center">
+  <img src="docs/assets/banner.jpg" width="100%" alt="OpenDKG Workspace banner" />
+</p>
+
+---
+
+## One-Shot Install
+
+Requires **Node.js >= 22.13**, **git**, and **pnpm** (auto-enabled via Corepack). Runs locally on **Windows, macOS, and Linux** with SQLite and zero paid cloud dependencies.
+
+**Linux / macOS:**
+
+```bash
+curl -fsSL https://raw.githubusercontent.com/OpenDKG/DKG-Wiki/main/scripts/install.sh | bash
+```
+
+**Windows (PowerShell):**
+
+```powershell
+irm https://raw.githubusercontent.com/OpenDKG/DKG-Wiki/main/scripts/install.ps1 | iex
+```
+
+Each installer clones `OpenDKG/DKG-Wiki`, installs dependencies, builds the API + Web UI, initializes a local SQLite workspace (`./opendkg.db`), prints your one-time `opd_...` **Access Token**, and starts the workspace at **<http://127.0.0.1:3929>**. *(Prefer inspecting commands first? See [Quick Start](#quick-start) or [Docker Compose](#docker-compose) below.)*
 
 > This is a **new product**. The repository previously shipped `wikijs-dkg`, a Wiki.js ↔ OriginTrail DKG bridge. That bridge has been **removed** — it is not the product and will not be implemented. Its code and history remain in git for reference only. The workspace is specified in `docs/architecture/` and implemented in `apps/` and `packages/`; the phase status is below.
 
@@ -34,15 +69,16 @@ The gate is deliberate: schemas, memory contracts and permission boundaries are 
 
 ## Quick Start
 
-Requirements: **Node.js >= 22.13**, **pnpm 11.21.0** (enable it with `corepack enable`), and a POSIX shell. No paid infrastructure is needed for local mode.
+Requirements: **Node.js >= 22.13** and **pnpm 11.21.0** (enable it with `corepack enable`) on **Windows (PowerShell), macOS, or Linux**. No paid infrastructure is needed for local mode.
 
 ### Local SQLite
 
 ```bash
+git clone https://github.com/OpenDKG/DKG-Wiki.git && cd DKG-Wiki
 corepack enable
 pnpm install
 pnpm build
-pnpm exec tsx apps/cli/src/main.ts init --workspace "My team" --slug my-team --admin "Your Name"
+pnpm exec tsx apps/cli/src/main.ts setup --workspace "My team" --slug my-team --admin "Your Name" --project "Core" --module "Workspace"
 pnpm exec tsx apps/cli/src/main.ts serve
 ```
 
