@@ -178,7 +178,8 @@ export async function serve(options: ServeOptions = {}): Promise<ServeHandle> {
     (dkgUrl
       ? new HttpDkgV10Adapter({
           baseUrl: dkgUrl,
-          apiKey: options.dkgApiKey ?? process.env.DKG_API_KEY ?? process.env.DKG_TOKEN
+          apiKey: options.dkgApiKey ?? process.env.DKG_API_KEY ?? process.env.DKG_TOKEN,
+          apiMode: process.env.DKG_API_MODE === 'legacy' ? 'legacy' : 'v10-edge'
         })
       : new FakeDkgAdapter())
   const memory = new MemoryService(memoryStore, adapter)

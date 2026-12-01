@@ -176,6 +176,91 @@ describe('HttpDkgV10Adapter', () => {
     expect(result.dkgRef).toMatch(/^did:dkg:otp:2043\/0xabc\/smoke-/)
   })
 
+  it('supports official DKG v10.1.2+ Edge Node /api/* routes with privacy redaction and Round-1 VM guard', async () => {
+    const v10Calls: Array<{ method: string; path: string; body: Record<string, unknown> | null }> = []
+    const storedQuads = new Map<string, string[]>()
+
+    const adapter = new HttpDkgV10Adapter({
+      baseUrl: 'http://127.0.0.1:9200',
+      apiKey: 'edge-token',
+      apiMode: 'v10-edge',
+      contextGraph: 'opendkg-workspace-memory',
+      fetchImpl: async (input, init) => {
+        const url = new URL(String(input))
+        const method = init?.method ?? 'GET'
+        const body = init?.body ? (JSON.parse(String(init.body)) as Record<string, unknown>) : null
+        v10Calls.push({ method, path: url.pathname + url.search, body })
+
+        if (method === 'GET' && url.pathname === '/api/context-graph/exists') {
+          return new Response(JSON.stringify({ exists: false }), { status: 200 })
+        }
+        if (method === 'POST' && url.pathname === '/api/context-graph/create') {
+          return new Response(JSON.stringify({ ok: true }), { status: 201 })
+        }
+        if (method === 'POST' && url.pathname === '/api/knowledge-assets') {
+          return new Response(JSON.stringify({ ok: true }), { status: 201 })
+        }
+        const wmWrite = url.pathname.match(/^\/api\/knowledge-assets\/([^/]+)\/wm\/write$/)
+        if (method === 'POST' && wmWrite) {
+          storedQuads.set(decodeURIComponent(wmWrite[1]!), (body?.quads as string[]) ?? [])
+          return new Response(JSON.stringify({ ok: true }), { status: 200 })
+        }
+        const wmFinalize = url.pathname.match(/^\/api\/knowledge-assets\/([^/]+)\/wm\/finalize$/)
+        if (method === 'POST' && wmFinalize) {
+          return new Response(JSON.stringify({ kaUal: `wm://opendkg-workspace-memory/${wmFinalize[1]}` }), { status: 200 })
+        }
+        const swmShare = url.pathname.match(/^\/api\/knowledge-assets\/([^/]+)\/swm\/share$/)
+        if (method === 'POST' && swmShare) {
+          return new Response(JSON.stringify({ kaUal: `swm://opendkg-workspace-memory/${swmShare[1]}` }), { status: 200 })
+        }
+        const wmQuads = url.pathname.match(/^\/api\/knowledge-assets\/([^/]+)\/wm\/quads$/)
+        if (method === 'GET' && wmQuads) {
+          const quads = storedQuads.get(decodeURIComponent(wmQuads[1]!))
+          if (!quads) return new Response(null, { status: 404 })
+          return new Response(JSON.stringify({ quads }), { status: 200 })
+        }
+        return new Response(null, { status: 404 })
+      }
+    })
+
+    const rawSecretContent =
+      'Note from C:\\Users\\alice\\secret.txt with opd_abcdefghijklmnopqrstuvwxyz and Bearer supersecrettoken123'
+    const wm = await adapter.putWorking({
+      revisionId: 'rev-v10',
+      content: rawSecretContent,
+      nodeId: 'node-v10',
+      workspaceId: 'ws-v10'
+    })
+    expect(wm.dkgRef).toBe('wm://opendkg-workspace-memory/opendkg-rev-v10')
+
+    // Readback reconstructs redacted content (no workstation username or tokens leaked)
+    const fetched = await adapter.fetch('rev-v10')
+    expect(fetched?.content).toContain('<USER_HOME>')
+    expect(fetched?.content).toContain('<REDACTED_TOKEN>')
+    expect(fetched?.content).not.toContain('alice')
+    expect(fetched?.content).not.toContain('opd_abcdefghijklmnopqrstuvwxyz')
+    expect(fetched?.content).not.toContain('supersecrettoken123')
+
+    // SWM share calls /api/knowledge-assets/{name}/swm/share
+    const swm = await adapter.shareToSwm({
+      revisionId: 'rev-v10',
+      content: rawSecretContent,
+      subgraph: 'team-alpha',
+      peers: ['peer-1']
+    })
+    expect(swm.dkgRef).toBe('swm://opendkg-workspace-memory/opendkg-rev-v10')
+    expect(v10Calls.some((c) => c.path === '/api/context-graph/create')).toBe(true)
+    expect(v10Calls.some((c) => c.path === '/api/knowledge-assets')).toBe(true)
+    expect(v10Calls.some((c) => c.path.endsWith('/wm/write'))).toBe(true)
+    expect(v10Calls.some((c) => c.path.endsWith('/wm/finalize'))).toBe(true)
+    expect(v10Calls.some((c) => c.path.endsWith('/swm/share'))).toBe(true)
+
+    // Round 1 scope guard: on-chain VM archive is blocked by default
+    await expect(
+      adapter.archive({ revisionId: 'rev-v10', content: 'test', subgraph: 'team-alpha' })
+    ).rejects.toThrow('Round 1 mode')
+  })
+
   if (process.env.DKG_URL) {
     it('connects to live DKG_URL node (opt-in)', async () => {
       const live = new HttpDkgV10Adapter({
