@@ -202,6 +202,8 @@ describe('Release 1 Killer Core Loop, Notebook & Backup/Restore E2E (#47)', () =
       port: 0,
       dkgUrl: mockDkg.url,
       dkgApiKey: 'mock-dkg-key',
+      // The mock DKG node above only implements the legacy /v1/* bridge routes.
+      dkgApiMode: 'legacy',
       workerIntervalMs: 50
     })
 
@@ -246,7 +248,7 @@ describe('Release 1 Killer Core Loop, Notebook & Backup/Restore E2E (#47)', () =
       const agentToken = agentTokenRes.data.token
 
       // 1. Human creates Idea/Issue node
-      const ideaRes = await apiJson<{ id: string; title: string }>(running.url, 'POST', '/api/v1/nodes', humanToken, {
+      const ideaRes = await apiJson<{ id: string; title: string; version: number }>(running.url, 'POST', '/api/v1/nodes', humanToken, {
         type: 'page',
         workspaceId,
         projectId,
@@ -259,7 +261,32 @@ describe('Release 1 Killer Core Loop, Notebook & Backup/Restore E2E (#47)', () =
       expect(ideaRes.status).toBe(201)
       const ideaNode = ideaRes.data
 
-      // Wait for real outbox worker (50ms) to publish Idea node to mock DKG WM + SWM
+      // Human-gated SWM (GHSA-3gpc-v75c-93pw): the draft revision is written to
+      // local Working Memory only and must never be shared before human approval.
+      const ideaDraftReceipt = await waitFor(async () => {
+        const res = await apiJson<{
+          items?: Array<{ revisionId: string; nodeId: string; tier: string; deliveryState: string }>
+        }>(running.url, 'GET', `/api/v1/memory/receipts?workspaceId=${workspaceId}`, humanToken)
+        if (res.status !== 200 || !res.data.items) return null
+        return res.data.items.find((r) => r.nodeId === ideaNode.id) ?? null
+      })
+      expect(ideaDraftReceipt.tier).toBe('wm')
+      expect(ideaDraftReceipt.deliveryState).toBe('LOCAL_ONLY')
+      expect(mockDkg.requests.some((r) => r.url === '/v1/swm/share')).toBe(false)
+
+      // Human explicitly approves the Idea -> outbox may now promote it to SWM
+      const ideaApprove = await apiJson<{ status: string }>(
+        running.url,
+        'PATCH',
+        `/api/v1/nodes/${ideaNode.id}`,
+        humanToken,
+        { status: 'approved' },
+        { 'if-match': `"${ideaNode.version}"` }
+      )
+      expect(ideaApprove.status).toBe(200)
+      expect(ideaApprove.data.status).toBe('approved')
+
+      // Wait for real outbox worker (50ms) to publish the approved Idea to mock DKG WM + SWM
       const ideaReceipt = await waitFor(async () => {
         const res = await apiJson<{
           items?: Array<{ revisionId: string; nodeId: string; tier: string; deliveryState: string }>
@@ -334,7 +361,7 @@ describe('Release 1 Killer Core Loop, Notebook & Backup/Restore E2E (#47)', () =
       expect(claimRes.data.status).toBe('in_progress')
       expect(claimRes.data.leaseOwner).toBe(agentId)
 
-      const artifactRes = await apiJson<{ id: string; key: string }>(
+      const artifactRes = await apiJson<{ id: string; key: string; version: number }>(
         running.url,
         'POST',
         '/api/v1/nodes',
@@ -434,7 +461,40 @@ describe('Release 1 Killer Core Loop, Notebook & Backup/Restore E2E (#47)', () =
       expect(closeHandoff.status).toBe(200)
       expect(closeHandoff.data.status).toBe('closed')
 
-      // Ensure outbox worker has published artifactNode v1 to WM + SWM before archive publish
+      // Agent-authored draft artifact must not reach SWM until a human approves it
+      const artifactReceipts = await apiJson<{ items: Array<{ nodeId: string; tier: string }> }>(
+        running.url,
+        'GET',
+        `/api/v1/memory/receipts?workspaceId=${workspaceId}`,
+        humanToken
+      )
+      expect(artifactReceipts.data.items.some((r) => r.nodeId === artifactNode.id && r.tier === 'swm')).toBe(false)
+
+      // Agent cannot self-approve the artifact
+      const agentApproveBlocked = await apiJson<{ code: string }>(
+        running.url,
+        'PATCH',
+        `/api/v1/nodes/${artifactNode.id}`,
+        agentToken,
+        { status: 'approved' },
+        { 'if-match': `"${artifactNode.version}"` }
+      )
+      expect(agentApproveBlocked.status).toBe(403)
+      expect(agentApproveBlocked.data.code).toBe('human_approval_required')
+
+      // Human completes review and approves the artifact
+      const artifactApprove = await apiJson<{ status: string }>(
+        running.url,
+        'PATCH',
+        `/api/v1/nodes/${artifactNode.id}`,
+        humanToken,
+        { status: 'approved' },
+        { 'if-match': `"${artifactNode.version}"` }
+      )
+      expect(artifactApprove.status).toBe(200)
+      expect(artifactApprove.data.status).toBe('approved')
+
+      // Ensure outbox worker has published the approved artifact revision to WM + SWM before archive publish
       const artifactReceipt = await waitFor(async () => {
         const res = await apiJson<{
           items: Array<{
