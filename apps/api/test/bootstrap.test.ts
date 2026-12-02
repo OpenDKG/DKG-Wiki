@@ -94,4 +94,61 @@ describe('First-run browser bootstrap endpoints', () => {
     })
     expect(secondInit.status).toBe(409)
   })
+
+  it('rejects proxied (X-Forwarded-For) bootstrap requests and enforces bootstrapToken when configured', async () => {
+    const db = openSqliteDatabase(':memory:')
+    await migrate(db)
+    const store = createNodeStore(db)
+    const identity = createIdentityStore(db)
+    const server = createApiServer({
+      version: 'test',
+      store,
+      identity,
+      teams: createTeamStore(db),
+      proposals: createProposalStore(db),
+      tasks: createTaskStore(db),
+      github: createGithubStore(db),
+      ledger: createLedgerStore(db),
+      bootstrapToken: 'one-time-setup-secret'
+    })
+
+    await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve))
+    const addr = server.address()
+    if (!addr || typeof addr === 'string') throw new Error('expected TCP address')
+    const base = `http://127.0.0.1:${addr.port}`
+    cleanups.push(async () => {
+      await new Promise<void>((resolve) => server.close(() => resolve()))
+      await store.close()
+    })
+
+    // Missing bootstrap token -> 403
+    expect((await fetch(`${base}/api/v1/bootstrap/status`)).status).toBe(403)
+    expect(
+      (
+        await fetch(`${base}/api/v1/bootstrap/init`, {
+          method: 'POST',
+          headers: { 'content-type': 'application/json' },
+          body: JSON.stringify({ workspaceName: 'No Token' })
+        })
+      ).status
+    ).toBe(403)
+
+    // Valid bootstrap token -> 200 / 201
+    expect(
+      (
+        await fetch(`${base}/api/v1/bootstrap/status`, {
+          headers: { 'x-bootstrap-token': 'one-time-setup-secret' }
+        })
+      ).status
+    ).toBe(200)
+    expect(
+      (
+        await fetch(`${base}/api/v1/bootstrap/init`, {
+          method: 'POST',
+          headers: { 'content-type': 'application/json', 'x-bootstrap-token': 'one-time-setup-secret' },
+          body: JSON.stringify({ workspaceName: 'Token Verified' })
+        })
+      ).status
+    ).toBe(201)
+  })
 })

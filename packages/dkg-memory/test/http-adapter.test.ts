@@ -261,6 +261,26 @@ describe('HttpDkgV10Adapter', () => {
     ).rejects.toThrow('Round 1 mode')
   })
 
+  it('redacts sensitive paths, tokens, and PEM keys in legacy mode as well', async () => {
+    const adapter = new HttpDkgV10Adapter({ baseUrl, apiMode: 'legacy' })
+    const sensitive = 'Path C:\\Users\\bob\\keys with Bearer secretTokenValue99 and opd_abcdefghijklmnop'
+    await adapter.putWorking({ revisionId: 'rev-redact-legacy', content: sensitive })
+    await adapter.shareToSwm({
+      revisionId: 'rev-redact-legacy',
+      content: sensitive,
+      subgraph: 'module/sec',
+      peers: ['p1']
+    })
+    for (const req of requests) {
+      const sent = String(req.body?.content ?? '')
+      expect(sent).toContain('<USER_HOME>')
+      expect(sent).toContain('<REDACTED_TOKEN>')
+      expect(sent).not.toContain('bob')
+      expect(sent).not.toContain('secretTokenValue99')
+      expect(sent).not.toContain('opd_abcdefghijklmnop')
+    }
+  })
+
   if (process.env.DKG_URL) {
     it('connects to live DKG_URL node (opt-in)', async () => {
       const live = new HttpDkgV10Adapter({

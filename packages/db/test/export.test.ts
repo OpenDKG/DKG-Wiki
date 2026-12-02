@@ -400,6 +400,26 @@ describe('cross-dialect export and restore (#47)', () => {
     expect(backfillQuery).toBeDefined()
     expect(backfillQuery!.sql).toContain('SET embedding_vec = embedding_json::text::vector')
   })
+
+  it('rejects untrusted or injected column identifiers during SQLite restore', async () => {
+    const db = openSqliteDatabase(':memory:')
+    await migrate(db)
+    const maliciousDump = {
+      format: 'opendkg-export/1' as const,
+      dialect: 'sqlite' as const,
+      exportedAt: new Date().toISOString(),
+      tables: {
+        workspaces: [
+          {
+            id: 'ws-1',
+            'slug) VALUES (1); DROP TABLE workspaces; --': 'pwn'
+          }
+        ]
+      }
+    }
+    await expect(restoreDatabase(db, maliciousDump)).rejects.toThrow('invalid or disallowed column')
+    db.raw.close()
+  })
 })
 
 const pgUrl = process.env.TEST_POSTGRES_URL

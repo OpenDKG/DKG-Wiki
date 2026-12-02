@@ -10,6 +10,16 @@ import {
   type AckEnvelope,
   type AckPayload
 } from './acks.js'
+import { evaluatePublicationBoundary, type PublicationBoundaryDecision } from './privacy-policy.js'
+
+export class PublicationBoundaryError extends Error {
+  readonly decision: PublicationBoundaryDecision
+  constructor(decision: PublicationBoundaryDecision) {
+    super(`publication boundary blocked (${decision.decision}:${decision.matchedRule ?? 'policy'}): ${decision.reason}`)
+    this.name = 'PublicationBoundaryError'
+    this.decision = decision
+  }
+}
 
 export const DEFAULT_SWM_TTL_SECONDS = 86_400
 
@@ -49,6 +59,8 @@ export interface RevisionRef {
   workspaceId: string
   subgraph: string
   content: string
+  /** Optional logical path/key (e.g. node key) evaluated against publication boundary rules. */
+  path?: string
 }
 
 export interface MemoryServiceOptions {
@@ -192,6 +204,14 @@ export class MemoryService {
 
   /** Working Memory: private, local by definition, never reported as delivered. */
   async putWM(ref: RevisionRef): Promise<MemoryReceipt> {
+    const boundary = evaluatePublicationBoundary({
+      path: ref.path ?? ref.subgraph,
+      content: ref.content
+    })
+    if (!boundary.allowed) {
+      throw new PublicationBoundaryError(boundary)
+    }
+
     const now = new Date().toISOString()
     const hash = contentHash(ref.content)
     const { dkgRef } = await this.adapter.putWorking({
@@ -230,6 +250,14 @@ export class MemoryService {
    * `QUEUED_FOR_PEER`; only acknowledgements move it to `DELIVERED_ACKED`.
    */
   async promoteToSWM(ref: RevisionRef, peers: string[]): Promise<MemoryReceipt> {
+    const boundary = evaluatePublicationBoundary({
+      path: ref.path ?? ref.subgraph,
+      content: ref.content
+    })
+    if (!boundary.allowed) {
+      throw new PublicationBoundaryError(boundary)
+    }
+
     const existing = await this.store.getReceipt(ref.revisionId)
     if (!existing) throw new Error(`revision ${ref.revisionId} has no working-memory receipt`)
 

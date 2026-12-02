@@ -187,10 +187,11 @@ export class HttpDkgV10Adapter implements DkgAdapter {
     workspaceId?: string
     subgraph?: string
   }): Promise<{ dkgRef: string }> {
+    const safeContent = redactSensitiveContent(input.content)
+
     if (this.apiMode === 'v10-edge') {
       const contextGraph = normalizeGraphName(input.subgraph, this.defaultContextGraph)
       const assetName = normalizeAssetName(input.revisionId)
-      const safeContent = redactSensitiveContent(input.content)
       const quads = serializeRevisionToQuads({
         revisionId: input.revisionId,
         nodeId: input.nodeId ?? 'unknown',
@@ -228,11 +229,11 @@ export class HttpDkgV10Adapter implements DkgAdapter {
       nodeId: input.nodeId ?? 'unknown',
       workspaceId: input.workspaceId ?? 'default',
       subgraph: input.subgraph ?? 'working-memory',
-      content: input.content
+      content: safeContent
     })
     const res = await this.request<DkgPublishResponse>('POST', '/v1/working-memory', {
       revisionId: input.revisionId,
-      content: input.content,
+      content: safeContent,
       contentHash: quads.contentHash,
       assertion: { public: quads.public, private: quads.private },
       chunks: quads.chunks
@@ -248,12 +249,14 @@ export class HttpDkgV10Adapter implements DkgAdapter {
     nodeId?: string
     workspaceId?: string
   }): Promise<{ dkgRef: string }> {
+    const safeContent = redactSensitiveContent(input.content)
+
     if (this.apiMode === 'v10-edge') {
       const contextGraph = normalizeGraphName(input.subgraph, this.defaultContextGraph)
       const assetName = normalizeAssetName(input.revisionId)
       await this.putWorking({
         revisionId: input.revisionId,
-        content: input.content,
+        content: safeContent,
         nodeId: input.nodeId,
         workspaceId: input.workspaceId,
         subgraph: contextGraph
@@ -275,13 +278,13 @@ export class HttpDkgV10Adapter implements DkgAdapter {
       nodeId: input.nodeId ?? 'unknown',
       workspaceId: input.workspaceId ?? 'default',
       subgraph: input.subgraph,
-      content: input.content
+      content: safeContent
     })
     const res = await this.request<DkgPublishResponse>('POST', '/v1/swm/share', {
       revisionId: input.revisionId,
       subgraph: input.subgraph,
       peers: input.peers,
-      content: input.content,
+      content: safeContent,
       contentHash: quads.contentHash,
       assertion: { public: quads.public, private: quads.private },
       chunks: quads.chunks
@@ -296,6 +299,8 @@ export class HttpDkgV10Adapter implements DkgAdapter {
     nodeId?: string
     workspaceId?: string
   }): Promise<{ dkgRef: string }> {
+    const safeContent = redactSensitiveContent(input.content)
+
     if (this.apiMode === 'v10-edge') {
       if (!this.allowVmArchive) {
         throw new Error(
@@ -323,12 +328,12 @@ export class HttpDkgV10Adapter implements DkgAdapter {
       nodeId: input.nodeId ?? 'unknown',
       workspaceId: input.workspaceId ?? 'default',
       subgraph: input.subgraph,
-      content: input.content
+      content: safeContent
     })
     const res = await this.request<DkgPublishResponse>('POST', '/v1/archive/publish', {
       revisionId: input.revisionId,
       subgraph: input.subgraph,
-      content: input.content,
+      content: safeContent,
       contentHash: quads.contentHash,
       epochsNum: this.epochsNum,
       ...(this.blockchain ? { blockchain: this.blockchain } : {}),

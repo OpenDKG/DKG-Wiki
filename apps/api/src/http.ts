@@ -65,6 +65,8 @@ export interface ApiOptions {
   readonly federationRelayAllowedHosts?: string[]
   /** Opt-in dev flag allowing plain HTTP/loopback federation relay URLs and explicit admin `allowUnverified` pushes. */
   readonly allowInsecureFederationDev?: boolean
+  /** Optional one-time setup token required for non-loopback first-run bootstrap requests. */
+  readonly bootstrapToken?: string
   readonly notebooks?: NotebookStore
   readonly whiteboards?: WhiteboardStore
   readonly whiteboardHub?: WhiteboardHub

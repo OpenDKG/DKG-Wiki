@@ -230,4 +230,23 @@ describe('memory service', () => {
     expect(summary).toEqual({ checked: 1, restored: 1, partial: 0, missing: 0 })
     expect((await service.verify(revisionId)).fidelity).toBe('confirmed')
   })
+
+  it('fails closed on publication boundary violations in putWM and promoteToSWM', async () => {
+    await expect(
+      service.putWM({ ...ref(), path: 'private/credentials.md', content: 'normal text' })
+    ).rejects.toThrow('publication boundary blocked')
+
+    await expect(
+      service.putWM({
+        ...ref(),
+        path: 'public/doc.md',
+        content: 'recovery phrase: alpha beta gamma delta'
+      })
+    ).rejects.toThrow('publication boundary blocked')
+
+    await service.putWM(ref())
+    await expect(
+      service.promoteToSWM({ ...ref(), path: 'drafts/internal.md' }, [peerA.peerId])
+    ).rejects.toThrow('publication boundary blocked')
+  })
 })

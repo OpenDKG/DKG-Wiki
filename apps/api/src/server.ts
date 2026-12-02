@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-import { randomUUID } from 'node:crypto'
+import { randomUUID, timingSafeEqual } from 'node:crypto'
 import { createServer, type IncomingMessage, type Server } from 'node:http'
 import { canonicalJson, fractionalMidpoint, numberToPinKey, sha256Hex } from '@opendkg/core'
 import {
@@ -315,7 +315,36 @@ export function createApiServer(options: ApiOptions): Server {
         return
       }
 
+      const isLoopbackRequest = (req: IncomingMessage): boolean => {
+        if (req.headers['x-forwarded-for'] !== undefined || req.headers.forwarded !== undefined) {
+          return false
+        }
+        const addr = req.socket?.remoteAddress ?? ''
+        return addr === '127.0.0.1' || addr === '::1' || addr === '::ffff:127.0.0.1'
+      }
+
+      const checkBootstrapAccess = (req: IncomingMessage, suppliedToken?: string): boolean => {
+        const configured = options.bootstrapToken?.trim() ?? ''
+        if (configured.length > 0) {
+          const headerTok = typeof req.headers['x-bootstrap-token'] === 'string' ? req.headers['x-bootstrap-token'].trim() : ''
+          const candidate = suppliedToken?.trim() || headerTok
+          const a = Buffer.from(candidate, 'utf8')
+          const b = Buffer.from(configured, 'utf8')
+          return a.length === b.length && timingSafeEqual(a, b)
+        }
+        return isLoopbackRequest(req)
+      }
+
       if (request.method === 'GET' && url.pathname === '/api/v1/bootstrap/status') {
+        if (!checkBootstrapAccess(request)) {
+          sendProblem(
+            response,
+            403,
+            'bootstrap_forbidden',
+            'First-run bootstrap is restricted to loopback (127.0.0.1) unless a bootstrap token is configured'
+          )
+          return
+        }
         const initialized = await identity.hasAnyWorkspace()
         sendJson(response, 200, { initialized })
         return
@@ -328,11 +357,21 @@ export function createApiServer(options: ApiOptions): Server {
         }
         bootstrapInFlight = true
         try {
+          const body = asRecord(await readJsonBody(request))
+          const bodyBootstrapToken = optionalString(body, 'bootstrapToken')
+          if (!checkBootstrapAccess(request, bodyBootstrapToken)) {
+            sendProblem(
+              response,
+              403,
+              'bootstrap_forbidden',
+              'First-run bootstrap is restricted to loopback (127.0.0.1) unless a valid bootstrap token is supplied'
+            )
+            return
+          }
           if (await identity.hasAnyWorkspace()) {
             sendProblem(response, 409, 'already_initialized', 'Workspace is already initialized; sign in with an existing token')
             return
           }
-          const body = asRecord(await readJsonBody(request))
           const workspaceName = optionalString(body, 'workspaceName')?.trim() || 'OpenDKG Local'
           const adminName = optionalString(body, 'adminName')?.trim() || 'Admin'
           const projectName = optionalString(body, 'projectName')?.trim() || 'Core'

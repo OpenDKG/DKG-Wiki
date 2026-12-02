@@ -187,7 +187,36 @@ describe('memory routes, outbox handler, acks, publish, rehydrate (#76)', () => 
       items: { revisionId: string; deliveryState: string; tier: string }[]
     }
     expect(receiptsBody.items).toHaveLength(1)
-    const receipt = receiptsBody.items[0]!
+    // Draft node must stay in local WM and NEVER auto-promote to SWM before human approval/publish.
+    expect(receiptsBody.items[0]!.tier).toBe('wm')
+    expect(receiptsBody.items[0]!.deliveryState).toBe('LOCAL_ONLY')
+
+    // Human explicitly publishes the node -> now outbox promotes to SWM.
+    const pubPatch = await fetch(`${ctx.base}/api/v1/nodes/${node.id}`, {
+      method: 'PATCH',
+      headers: { ...auth(ctx.tokens.member), 'if-match': `"${node.version}"` },
+      body: JSON.stringify({ status: 'published' })
+    })
+    expect(pubPatch.status).toBe(200)
+
+    const drainedPublished = await drainOutbox({
+      store: ctx.store,
+      leaseOwner: 'test-worker',
+      handlers: createMemoryOutboxHandlers({ store: ctx.store, memory: ctx.memory }),
+      strictConsumers: ['memory.publish']
+    })
+    expect(drainedPublished.retried).toBe(0)
+    expect(drainedPublished.failed).toBe(0)
+
+    const swmReceiptsRes = await fetch(`${ctx.base}/api/v1/memory/receipts?workspaceId=${ctx.ids.workspaceId}`, {
+      headers: auth(ctx.tokens.viewer)
+    })
+    expect(swmReceiptsRes.status).toBe(200)
+    const swmReceiptsBody = (await swmReceiptsRes.json()) as {
+      items: { revisionId: string; deliveryState: string; tier: string }[]
+    }
+    const receipt = swmReceiptsBody.items.find((r) => r.tier === 'swm')!
+    expect(receipt).toBeDefined()
     expect(receipt.tier).toBe('swm')
     expect(receipt.deliveryState).toBe('QUEUED_FOR_PEER')
 
@@ -344,9 +373,10 @@ describe('memory routes, outbox handler, acks, publish, rehydrate (#76)', () => 
 
     const receipts = await ctx.memory.queryMemory(ws.id)
     expect(receipts).toHaveLength(1)
-    expect(receipts[0]?.tier).toBe('swm')
+    // Unapproved agent handoff stays in local WM until a human explicitly approves/publishes.
+    expect(receipts[0]?.tier).toBe('wm')
     expect(receipts[0]?.deliveryState).toBe('LOCAL_ONLY')
-    expect(receipts[0]?.dkgRef).toContain('swm://')
+    expect(receipts[0]?.dkgRef).toContain('wm://')
 
     // Agent B receives and acknowledges the handoff
     const ackRes = await fetch(`${ctx.base}/api/v1/handoffs/${handoff.id}/ack`, {

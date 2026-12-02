@@ -29,7 +29,8 @@ export function revisionRefForNode(node: NodeEnvelope, revision: NodeRevision): 
     nodeId: node.id,
     workspaceId: node.workspaceId,
     subgraph: node.moduleId ? `module/${node.moduleId}` : `workspace/${node.workspaceId}`,
-    content: canonicalJson(revision.snapshot)
+    content: canonicalJson(revision.snapshot),
+    path: node.key
   }
 }
 
@@ -69,10 +70,13 @@ function parseAckEnvelope(raw: unknown): AckEnvelope {
   }
 }
 
+const HUMAN_APPROVED_SWM_STATUSES = new Set(['published', 'approved', 'archived'])
+
 /**
  * Outbox handler for `memory.publish` events: writes the latest node revision
- * into Working Memory and promotes to Shared Working Memory when workspace
- * peers are configured or the node is scoped to a module subgraph.
+ * into local Working Memory (subject to publication boundary checks) and
+ * promotes to Shared Working Memory ONLY after an explicit human approval /
+ * publish transition (never from generic draft or agent-update events).
  */
 export function createMemoryOutboxHandlers(input: {
   store: NodeStore
@@ -102,8 +106,15 @@ export function createMemoryOutboxHandlers(input: {
       const ref = revisionRefForNode(node, latest)
       await memory.putWM(ref)
 
+      // Human-gated SWM promotion: never auto-promote unapproved drafts or
+      // agent-only handoffs without an explicit human publish/approval status.
+      const isHumanApproved =
+        HUMAN_APPROVED_SWM_STATUSES.has(node.status) ||
+        (node.type === 'handoff' && node.meta?.humanApproved === true)
+      if (!isHumanApproved) return
+
       const peers = await memory.listActivePeers(node.workspaceId)
-      if (peers.length > 0 || node.moduleId !== null || node.type === 'handoff') {
+      if (peers.length > 0) {
         await memory.promoteToSWM(
           ref,
           peers.map((peer) => peer.id)

@@ -175,6 +175,16 @@ export async function dumpDatabase(handle: DbHandle): Promise<Dump> {
   }
 }
 
+const SAFE_SQL_IDENT = /^[a-z_][a-z0-9_]*$/i
+
+function assertAllowedColumns(table: string, columns: string[], allowed?: Set<string>): void {
+  for (const col of columns) {
+    if (!SAFE_SQL_IDENT.test(col) || (allowed && allowed.size > 0 && !allowed.has(col))) {
+      throw new ImportError(`invalid or disallowed column "${col}" for table "${table}"`)
+    }
+  }
+}
+
 export class ImportError extends Error {}
 
 /**
@@ -194,13 +204,17 @@ export async function restoreDatabase(handle: DbHandle, dump: Dump): Promise<{ r
   if (handle.dialect === 'sqlite') {
     handle.raw.transaction(() => {
       for (const table of EXPORT_TABLES) {
+        const tableInfo = handle.raw.prepare(`PRAGMA table_info("${table}")`).all() as Array<{ name: string }>
+        const allowedColumns = new Set(tableInfo.map((col) => col.name))
         for (const rawRow of dump.tables[table] ?? []) {
           const row = normalizeRowForDialect(stripPgDerivedColumns(table, rawRow), 'sqlite')
           const columns = Object.keys(row)
           if (columns.length === 0) continue
+          assertAllowedColumns(table, columns, allowedColumns)
+          const quotedCols = columns.map((col) => `"${col}"`).join(',')
           const placeholders = columns.map(() => '?').join(',')
           handle.raw
-            .prepare(`INSERT INTO ${table} (${columns.join(',')}) VALUES (${placeholders})`)
+            .prepare(`INSERT INTO "${table}" (${quotedCols}) VALUES (${placeholders})`)
             .run(...columns.map((column) => row[column] as never))
           rows += 1
         }
@@ -221,15 +235,22 @@ export async function restoreDatabase(handle: DbHandle, dump: Dump): Promise<{ r
   try {
     await client.query('BEGIN')
     for (const table of EXPORT_TABLES) {
+      const colInfo = await client.query<{ column_name: string }>(
+        "SELECT column_name FROM information_schema.columns WHERE table_schema = 'public' AND table_name = $1",
+        [table]
+      )
+      const allowedColumns = new Set(colInfo.rows.map((r) => r.column_name))
       for (const rawRow of dump.tables[table] ?? []) {
         const row = normalizeRowForDialect(stripPgDerivedColumns(table, rawRow), 'postgres')
         const columns = Object.keys(row)
         if (columns.length === 0) continue
+        assertAllowedColumns(table, columns, allowedColumns)
+        const quotedCols = columns.map((col) => `"${col}"`).join(',')
         const placeholders = columns
           .map((column, index) => (isJsonColumn(column) ? `$${index + 1}::jsonb` : `$${index + 1}`))
           .join(',')
         await client.query(
-          `INSERT INTO ${table} (${columns.join(',')}) VALUES (${placeholders})`,
+          `INSERT INTO ${table} (${quotedCols}) VALUES (${placeholders})`,
           columns.map((column) => toPgParam(column, row[column]))
         )
         rows += 1
