@@ -38,6 +38,7 @@ import {
   MemoryService,
   loadOrCreateFederationIdentity,
   type DkgAdapter,
+  type DkgHttpApiMode,
   type FederationNodeIdentity
 } from '@opendkg/dkg-memory'
 import { openFromUrl } from './init.js'
@@ -51,6 +52,11 @@ export interface ServeOptions {
   corsOrigin?: string
   dkgUrl?: string
   dkgApiKey?: string
+  /**
+   * HTTP dialect for the DKG node at `dkgUrl`. Falls back to `DKG_API_MODE`,
+   * then `'v10-edge'` (the OriginTrail v10.1.2+ Edge Node `/api/*` routes).
+   */
+  dkgApiMode?: DkgHttpApiMode
   dkgAdapter?: DkgAdapter
   workerIntervalMs?: number
   federationIdentity?: FederationNodeIdentity
@@ -179,7 +185,7 @@ export async function serve(options: ServeOptions = {}): Promise<ServeHandle> {
       ? new HttpDkgV10Adapter({
           baseUrl: dkgUrl,
           apiKey: options.dkgApiKey ?? process.env.DKG_API_KEY ?? process.env.DKG_TOKEN,
-          apiMode: process.env.DKG_API_MODE === 'legacy' ? 'legacy' : 'v10-edge'
+          apiMode: options.dkgApiMode ?? (process.env.DKG_API_MODE === 'legacy' ? 'legacy' : 'v10-edge')
         })
       : new FakeDkgAdapter())
   const memory = new MemoryService(memoryStore, adapter)
