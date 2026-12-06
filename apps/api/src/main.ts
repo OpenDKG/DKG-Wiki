@@ -20,6 +20,7 @@ import {
   type DbHandle
 } from '@opendkg/db'
 import {
+  CloudflareRelayDkgAdapter,
   FakeDkgAdapter,
   FederationSyncEngine,
   GraphComputerClient,
@@ -59,12 +60,20 @@ const documents = createDocumentStore(handle)
 const aiSettings = createAiSettingsStore(handle)
 const storage = createObjectStorageFromEnv()
 
-const adapter = process.env.DKG_URL
-  ? new HttpDkgV10Adapter({
-      baseUrl: process.env.DKG_URL,
-      apiKey: process.env.DKG_API_KEY ?? process.env.DKG_TOKEN
-    })
-  : new FakeDkgAdapter()
+const dkgMode = (process.env.DKG_MODE ?? '').trim().toLowerCase()
+const adapter =
+  process.env.DKG_URL || dkgMode === 'v10-edge'
+    ? new HttpDkgV10Adapter({
+        baseUrl: process.env.DKG_URL ?? 'http://127.0.0.1:9200',
+        apiKey: process.env.DKG_API_KEY ?? process.env.DKG_TOKEN
+      })
+    : dkgMode === 'local'
+      ? new FakeDkgAdapter()
+      : new CloudflareRelayDkgAdapter({
+          relayUrl: process.env.DKG_RELAY_URL,
+          apiKey: process.env.DKG_RELAY_TOKEN ?? process.env.DKG_API_KEY,
+          encryptionKey: process.env.DKG_WORKSPACE_E2EE_KEY
+        })
 const memory = new MemoryService(memoryStore, adapter)
 const graphComputer = new GraphComputerClient({
   baseUrl: process.env.DKG_URL,
