@@ -202,6 +202,7 @@ describe('Release 1 Killer Core Loop, Notebook & Backup/Restore E2E (#47)', () =
       port: 0,
       dkgUrl: mockDkg.url,
       dkgApiKey: 'mock-dkg-key',
+      dkgAdapter,
       workerIntervalMs: 50
     })
 
@@ -245,7 +246,7 @@ describe('Release 1 Killer Core Loop, Notebook & Backup/Restore E2E (#47)', () =
       expect(agentTokenRes.status).toBe(201)
       const agentToken = agentTokenRes.data.token
 
-      // 1. Human creates Idea/Issue node
+      // 1. Human creates and publishes Idea/Issue node (human-gated SWM promotion)
       const ideaRes = await apiJson<{ id: string; title: string }>(running.url, 'POST', '/api/v1/nodes', humanToken, {
         type: 'page',
         workspaceId,
@@ -254,7 +255,7 @@ describe('Release 1 Killer Core Loop, Notebook & Backup/Restore E2E (#47)', () =
         key: 'ideas/provenance-loop',
         title: 'Idea: End-to-End Signed Provenance',
         body: '# Idea\n\nDeliver SWM context with Ed25519 peer ACKs and Knowledge Asset archive UALs.',
-        status: 'draft'
+        status: 'published'
       })
       expect(ideaRes.status).toBe(201)
       const ideaNode = ideaRes.data
@@ -434,7 +435,25 @@ describe('Release 1 Killer Core Loop, Notebook & Backup/Restore E2E (#47)', () =
       expect(closeHandoff.status).toBe(200)
       expect(closeHandoff.data.status).toBe('closed')
 
-      // Ensure outbox worker has published artifactNode v1 to WM + SWM before archive publish
+      // Human approves artifactNode so outbox promotes it from local WM to SWM
+      const currentArtifact = await apiJson<{ version: number }>(
+        running.url,
+        'GET',
+        `/api/v1/nodes/${artifactNode.id}`,
+        humanToken
+      )
+      const approveArtifact = await fetch(`${running.url}/api/v1/nodes/${artifactNode.id}`, {
+        method: 'PATCH',
+        headers: {
+          authorization: `Bearer ${humanToken}`,
+          'content-type': 'application/json',
+          'if-match': `"${currentArtifact.data.version}"`
+        },
+        body: JSON.stringify({ status: 'approved' })
+      })
+      expect(approveArtifact.status).toBe(200)
+
+      // Ensure outbox worker has published artifactNode to WM + SWM before archive publish
       const artifactReceipt = await waitFor(async () => {
         const res = await apiJson<{
           items: Array<{
