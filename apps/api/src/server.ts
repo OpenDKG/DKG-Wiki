@@ -47,6 +47,7 @@ import { handleAgentsExtra } from './routes/agents-extra.js'
 import { handleAnalyticsRoutes } from './routes/analytics.js'
 import { handleAnnotationRoutes } from './routes/annotations.js'
 import { handleDocumentRoutes } from './routes/documents.js'
+import { handleWorkflowRoutes } from './routes/workflows.js'
 import { handleFederationRoutes } from './routes/federation.js'
 import { attachSyncTelemetry, handleWorkspaceGraphRoutes } from './routes/graph.js'
 import { handleGithubExtra } from './routes/github-extra.js'
@@ -493,6 +494,23 @@ export function createApiServer(options: ApiOptions): Server {
           sendProblem: (status, code, title, detail) => sendProblem(response, status, code, title, detail),
           readJsonBody: () => readJsonBody(request),
           publishLatest: (workspaceId) => publishLatest(options.bus, store, workspaceId)
+        })
+      ) {
+        return
+      }
+
+      if (
+        await handleWorkflowRoutes({
+          request,
+          response,
+          url,
+          segments,
+          principal,
+          store,
+          denied,
+          sendJson: (res, status, body) => sendJson(res, status, body),
+          sendProblem: (res, status, code, title, detail) => sendProblem(res, status, code, title, detail),
+          readJsonBody
         })
       ) {
         return

@@ -1343,6 +1343,115 @@ export class ApiClient {
       body: JSON.stringify({ harnessId })
     })
   }
+
+  listWorkflows(workspaceId: string): Promise<{ items: WorkflowRecordDto[] }> {
+    return this.request(`/api/v1/workflows?workspaceId=${encodeURIComponent(workspaceId)}`)
+  }
+
+  createWorkflow(input: {
+    workspaceId: string
+    projectId: string
+    moduleId?: string | null
+    title: string
+    description?: string
+    nodes: WorkflowGraphNodeDto[]
+    edges: WorkflowGraphEdgeDto[]
+  }): Promise<WorkflowRecordDto> {
+    return this.request('/api/v1/workflows', {
+      method: 'POST',
+      body: JSON.stringify(input)
+    })
+  }
+
+  updateWorkflow(
+    workflowId: string,
+    input: {
+      title?: string
+      description?: string
+      enabled?: boolean
+      nodes?: WorkflowGraphNodeDto[]
+      edges?: WorkflowGraphEdgeDto[]
+    }
+  ): Promise<WorkflowRecordDto> {
+    return this.request(`/api/v1/workflows/${encodeURIComponent(workflowId)}`, {
+      method: 'PUT',
+      body: JSON.stringify(input)
+    })
+  }
+
+  runWorkflow(
+    workflowId: string,
+    input?: { input?: string; humanApproved?: boolean }
+  ): Promise<{ workflowId: string; run: WorkflowRunDto }> {
+    return this.request(`/api/v1/workflows/${encodeURIComponent(workflowId)}/run`, {
+      method: 'POST',
+      body: JSON.stringify(input ?? {})
+    })
+  }
+
+  exportWorkflowN8n(workflowId: string): Promise<Record<string, unknown>> {
+    return this.request(`/api/v1/workflows/${encodeURIComponent(workflowId)}/export-n8n`)
+  }
+}
+
+export interface WorkflowGraphNodeDto {
+  id: string
+  kind:
+    | 'trigger_sidekick'
+    | 'trigger_webhook'
+    | 'trigger_manual'
+    | 'agent_triage'
+    | 'stage_wm'
+    | 'human_gate'
+    | 'promote_swm'
+    | 'anchor_vm'
+    | 'create_task'
+    | 'pin_whiteboard'
+    | 'n8n_webhook'
+  label: string
+  x: number
+  y: number
+  config?: Record<string, unknown>
+}
+
+export interface WorkflowGraphEdgeDto {
+  id: string
+  source: string
+  target: string
+}
+
+export interface WorkflowRunStepDto {
+  nodeId: string
+  kind: WorkflowGraphNodeDto['kind']
+  label: string
+  status: 'completed' | 'awaiting_approval' | 'skipped'
+  detail: string
+  timestamp: string
+}
+
+export interface WorkflowRunDto {
+  id: string
+  triggeredBy: string
+  triggeredByName: string
+  triggeredByKind: 'human' | 'agent' | 'system'
+  status: 'completed' | 'awaiting_approval'
+  startedAt: string
+  finishedAt: string
+  steps: WorkflowRunStepDto[]
+}
+
+export interface WorkflowRecordDto {
+  id: string
+  workspaceId: string
+  projectId: string
+  moduleId: string | null
+  title: string
+  description: string
+  enabled: boolean
+  nodes: WorkflowGraphNodeDto[]
+  edges: WorkflowGraphEdgeDto[]
+  runs: WorkflowRunDto[]
+  updatedAt: string
 }
 
 export interface AiHarnessItem {

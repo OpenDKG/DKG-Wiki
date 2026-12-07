@@ -35,6 +35,9 @@ import { WikiPageView } from './views/WikiPageView'
 const WhiteboardView = lazy(() =>
   import('./views/WhiteboardView').then((mod) => ({ default: mod.WhiteboardView }))
 )
+const WorkflowsView = lazy(() =>
+  import('./views/WorkflowsView').then((mod) => ({ default: mod.WorkflowsView }))
+)
 
 const TOKEN_STORAGE_KEY = 'opendkg_token'
 const THEME_STORAGE_KEY = 'opendkg_theme'
@@ -544,9 +547,29 @@ export function App() {
                 token={token}
                 principalId={session.principal.id}
                 principalName={session.principal.displayName}
+                principalKind={session.principal.kind}
                 nodes={nodes}
                 onOpenDrawer={openDrawer}
                 onNodesChanged={refreshWorkspace}
+              />
+            </Suspense>
+          )}
+
+          {route.view === 'workflows' && (
+            <Suspense
+              fallback={
+                <div className="p-6 text-sm" style={{ color: 'var(--text-secondary)' }}>
+                  Loading workflows…
+                </div>
+              }
+            >
+              <WorkflowsView
+                api={api}
+                workspaceId={selectedWorkspaceId}
+                projectId={selectedProjectId}
+                moduleId={selectedModuleId}
+                principalKind={session.principal.kind}
+                onWorkspaceChanged={refreshWorkspace}
               />
             </Suspense>
           )}

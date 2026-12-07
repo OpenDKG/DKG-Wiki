@@ -113,6 +113,13 @@ export function Sidebar(props: SidebarProps) {
       onClick: () => props.onNavigate({ view: 'github' })
     },
     {
+      id: 'workflows',
+      label: 'Workflows',
+      active: props.route.view === 'workflows',
+      icon: <GraphIcon size={15} />,
+      onClick: () => props.onNavigate({ view: 'workflows' })
+    },
+    {
       id: 'graph',
       label: 'DKG Graph',
       active: props.route.view === 'graph',
