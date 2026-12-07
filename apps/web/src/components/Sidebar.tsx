@@ -38,6 +38,7 @@ export function Sidebar(props: SidebarProps) {
   const navItems: {
     id: string
     label: string
+    description: string
     active: boolean
     badge?: number
     icon: React.ReactNode
@@ -46,6 +47,7 @@ export function Sidebar(props: SidebarProps) {
     {
       id: 'overview',
       label: 'Module home',
+      description: 'Workspace overview: recent edits, open tasks, Sidekick intake, and active humans & AI agents.',
       active: props.route.view === 'overview' || props.route.view === 'module',
       icon: <HomeIcon size={15} />,
       onClick: () =>
@@ -58,6 +60,7 @@ export function Sidebar(props: SidebarProps) {
     {
       id: 'page',
       label: 'Docs tree',
+      description: 'Collaborative Wiki documentation with block editor, inline annotations, proposals, and backlinks.',
       active: props.route.view === 'page',
       icon: <DocIcon size={15} />,
       onClick: () => props.onNavigate({ view: 'page' })
@@ -65,6 +68,7 @@ export function Sidebar(props: SidebarProps) {
     {
       id: 'notes',
       label: 'Notes cards',
+      description: 'Quick notes & incoming DKG Sidekick captures. Triage, tag, bulk-promote to Wiki or Tasks.',
       active: props.route.view === 'notes',
       icon: <NotesIcon size={15} />,
       onClick: () => props.onNavigate({ view: 'notes' })
@@ -72,6 +76,7 @@ export function Sidebar(props: SidebarProps) {
     {
       id: 'notebook',
       label: 'Notebook',
+      description: 'Grounded AI research notebook: chat over workspace sources and generate briefings or mind maps.',
       active: props.route.view === 'notebook',
       icon: <NotebookIcon size={15} />,
       onClick: () => props.onNavigate({ view: 'notebook' })
@@ -79,6 +84,7 @@ export function Sidebar(props: SidebarProps) {
     {
       id: 'whiteboard',
       label: 'Whiteboard',
+      description: 'Miro-style infinite collaborative canvas for humans & AI agents with live CRDT sync and author tracking.',
       active: props.route.view === 'whiteboard',
       icon: <WhiteboardIcon size={15} />,
       onClick: () => props.onNavigate({ view: 'whiteboard' })
@@ -86,6 +92,7 @@ export function Sidebar(props: SidebarProps) {
     {
       id: 'documents',
       label: 'Documents',
+      description: 'Versioned files, PDFs, images, and CSVs with full-text/semantic search and promotion to Wiki.',
       active: props.route.view === 'documents',
       icon: <FilesIcon size={15} />,
       onClick: () => props.onNavigate({ view: 'documents' })
@@ -93,6 +100,7 @@ export function Sidebar(props: SidebarProps) {
     {
       id: 'board',
       label: 'Task board',
+      description: 'Horizontal Kanban board with drag-and-drop, lease claiming, and Human/AI Agent delegation.',
       active: props.route.view === 'board',
       icon: <BoardIcon size={15} />,
       onClick: () => props.onNavigate({ view: 'board' })
@@ -100,6 +108,7 @@ export function Sidebar(props: SidebarProps) {
     {
       id: 'inbox',
       label: 'Inbox',
+      description: 'Handoffs and Human Curator approval gates from teammates, AI agents, and paused workflows.',
       active: props.route.view === 'inbox',
       badge: props.inboxUnread,
       icon: <InboxIcon size={15} />,
@@ -108,6 +117,7 @@ export function Sidebar(props: SidebarProps) {
     {
       id: 'github',
       label: 'GitHub',
+      description: 'Sync repositories, issues, and PRs, assign AI agents, and record architecture decisions.',
       active: props.route.view === 'github',
       icon: <GitBranchIcon size={15} />,
       onClick: () => props.onNavigate({ view: 'github' })
@@ -115,6 +125,7 @@ export function Sidebar(props: SidebarProps) {
     {
       id: 'workflows',
       label: 'Workflows',
+      description: 'Visual WM → Curator Gate → SWM / Verified Memory pipelines + 1-click export to n8n.',
       active: props.route.view === 'workflows',
       icon: <GraphIcon size={15} />,
       onClick: () => props.onNavigate({ view: 'workflows' })
@@ -122,6 +133,7 @@ export function Sidebar(props: SidebarProps) {
     {
       id: 'graph',
       label: 'DKG Graph',
+      description: 'Interactive knowledge graph, contributor analytics, live DKG sync telemetry, and WASM verification.',
       active: props.route.view === 'graph',
       icon: <GraphIcon size={15} />,
       onClick: () => props.onNavigate({ view: 'graph' })
@@ -129,6 +141,7 @@ export function Sidebar(props: SidebarProps) {
     {
       id: 'ledger',
       label: 'Activity ledger',
+      description: 'Tamper-evident audit timeline, Human vs Agent filters, hash-chain verification, and rollback.',
       active: props.route.view === 'ledger',
       icon: <LedgerIcon size={15} />,
       onClick: () => props.onNavigate({ view: 'ledger' })
@@ -136,6 +149,7 @@ export function Sidebar(props: SidebarProps) {
     {
       id: 'settings',
       label: 'Settings',
+      description: 'Cloud Relay & DKG transport, AI Harness auto-detection, Sidekick token, and workspace members.',
       active: props.route.view === 'settings',
       icon: <SettingsIcon size={15} />,
       onClick: () => props.onNavigate({ view: 'settings' })
@@ -202,7 +216,8 @@ export function Sidebar(props: SidebarProps) {
             key={item.id}
             type="button"
             onClick={item.onClick}
-            title={collapsed ? item.label : undefined}
+            aria-label={item.label}
+            title={collapsed ? `${item.label} — ${item.description}` : item.description}
             aria-current={item.active ? 'page' : undefined}
             className="w-full flex items-center justify-between gap-2 px-2.5 py-1.5 rounded-[6px] text-sm cursor-pointer text-left"
             style={{

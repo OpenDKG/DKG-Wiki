@@ -947,7 +947,7 @@ function DkgActivityGraphInner(props: DkgActivityGraphProps) {
         >
           <div
             data-testid="dkg-graph-svg"
-            className="relative w-full h-[500px]"
+            className="relative w-full h-[68vh] min-h-[600px]"
             style={{ backgroundColor: 'var(--bg)' }}
           >
             <ReactFlow

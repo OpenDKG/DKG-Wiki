@@ -264,22 +264,23 @@ export function WorkflowsView(props: WorkflowsViewProps) {
     }
   }
 
-  const runCurrentWorkflow = async () => {
+  const runCurrentWorkflow = async (forceApproved?: boolean) => {
     if (!activeWf) return
     setBusy(true)
     setError(null)
     setNotice(null)
     try {
       await saveCurrentWorkflow()
+      const approved = props.principalKind === 'human' && (forceApproved === true || humanApproved)
       const res = await props.api.runWorkflow(activeWf.id, {
         input: runInput.trim() || undefined,
-        humanApproved: props.principalKind === 'human' && humanApproved
+        humanApproved: approved
       })
       setLatestRun(res.run)
       setRightTab('trace')
       setNotice(
         res.run.status === 'awaiting_approval'
-          ? 'Workflow paused at Human Curator Gate and created an approval item in Inbox.'
+          ? 'Workflow paused at Human Curator Gate. Click "Approve Gate & Continue" in Run Trace or approve from Inbox.'
           : `Workflow run ${res.run.id} completed (${res.run.steps.length} steps).`
       )
       await props.onWorkspaceChanged()
@@ -553,6 +554,39 @@ export function WorkflowsView(props: WorkflowsViewProps) {
                       Triggered by {latestRun.triggeredByName} ({latestRun.triggeredByKind})
                     </div>
                   </div>
+
+                  {latestRun.status === 'awaiting_approval' && (
+                    <div
+                      className="rounded-[8px] border p-2.5 space-y-2"
+                      style={{
+                        backgroundColor: 'rgba(217, 119, 6, 0.12)',
+                        borderColor: 'var(--warning)'
+                      }}
+                    >
+                      <div className="font-semibold" style={{ color: 'var(--warning)' }}>
+                        Human Curator Approval Required
+                      </div>
+                      <p className="text-[11px]" style={{ color: 'var(--text-secondary)' }}>
+                        This pipeline paused before publishing to Shared Working Memory / Verified Memory. Review the staged Working Memory finding and approve below (or from Inbox).
+                      </p>
+                      {props.principalKind === 'human' ? (
+                        <button
+                          type="button"
+                          disabled={busy}
+                          title="Approve the Human Curator Gate and resume publishing to SWM / Verified Memory"
+                          onClick={() => void runCurrentWorkflow(true)}
+                          className="w-full py-1.5 rounded-[6px] text-xs font-medium text-white cursor-pointer disabled:opacity-50"
+                          style={{ backgroundColor: 'var(--success)' }}
+                        >
+                          {busy ? 'Approving…' : '✓ Approve Gate & Continue to SWM'}
+                        </button>
+                      ) : (
+                        <div className="text-[11px] font-medium" style={{ color: 'var(--warning)' }}>
+                          Only a Human Curator can approve this gate.
+                        </div>
+                      )}
+                    </div>
+                  )}
 
                   <div className="space-y-2">
                     {latestRun.steps.map((step, idx) => (

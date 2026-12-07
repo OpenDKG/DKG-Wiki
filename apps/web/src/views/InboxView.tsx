@@ -22,6 +22,30 @@ export function InboxView(props: InboxViewProps) {
   const [inboxFilter, setInboxFilter] = useState<'all' | 'pending' | 'agent' | 'human'>('all')
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState<string | null>(null)
+  const [notice, setNotice] = useState<string | null>(null)
+
+  const approveWorkflowHandoff = async (handoff: NodeEnvelope) => {
+    const workflowId = typeof handoff.meta.workflowId === 'string' ? handoff.meta.workflowId : ''
+    if (!workflowId) return
+    setBusy(true)
+    setError(null)
+    setNotice(null)
+    try {
+      const res = await props.api.runWorkflow(workflowId, {
+        input: handoff.title,
+        humanApproved: true
+      })
+      await props.api.closeHandoff(handoff.id)
+      setNotice(
+        `Curator approved "${handoff.title}". Workflow run ${res.run.id} completed (${res.run.steps.length} steps).`
+      )
+      await props.onChanged()
+    } catch (err) {
+      setError(formatErrorSentence(err))
+    } finally {
+      setBusy(false)
+    }
+  }
 
   const memberById = new Map(props.members.map((m) => [m.principalId, m]))
   const filteredHandoffs = props.handoffs.filter((h) => {
@@ -127,6 +151,15 @@ export function InboxView(props: InboxViewProps) {
         </div>
       )}
 
+      {notice && (
+        <div
+          className="rounded-[6px] border px-3 py-2 text-xs"
+          style={{ borderColor: 'var(--success)', color: 'var(--success)', backgroundColor: 'var(--surface-2)' }}
+        >
+          {notice}
+        </div>
+      )}
+
       <div className="space-y-3">
         {filteredHandoffs.length === 0 ? (
           <div className="rounded-[10px] border p-5 text-sm" style={{ backgroundColor: 'var(--surface-1)', borderColor: 'var(--border)', color: 'var(--text-secondary)' }}>
@@ -191,6 +224,18 @@ export function InboxView(props: InboxViewProps) {
                 )}
 
                 <div className="flex flex-wrap gap-2 pt-1">
+                  {typeof handoff.meta.workflowId === 'string' && handoff.meta.workflowId && handoff.status !== 'closed' && (
+                    <button
+                      type="button"
+                      disabled={busy}
+                      title="Approve this Human Curator Gate and resume the paused workflow to SWM / Verified Memory"
+                      onClick={() => void approveWorkflowHandoff(handoff)}
+                      className="px-2.5 py-1 rounded-[6px] text-xs font-medium text-white cursor-pointer disabled:opacity-50"
+                      style={{ backgroundColor: 'var(--success)' }}
+                    >
+                      ✓ Approve &amp; Run SWM
+                    </button>
+                  )}
                   {handoff.status === 'sent' && (
                     <button
                       type="button"

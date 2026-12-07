@@ -2150,13 +2150,24 @@ export function WhiteboardView(props: WhiteboardViewProps) {
           }}
           onDrop={handleCanvasDrop}
           onWheel={(e) => {
-            if (e.ctrlKey || e.metaKey) {
-              e.preventDefault()
-              const delta = e.deltaY > 0 ? -0.1 : 0.1
-              setZoom((z) => Math.min(3, Math.max(0.25, Number((z + delta).toFixed(2)))))
-            } else {
-              setPan((p) => ({ x: p.x - e.deltaX * 0.5, y: p.y - e.deltaY * 0.5 }))
+            e.preventDefault()
+            if (e.shiftKey) {
+              setPan((p) => ({ x: p.x - e.deltaX * 0.8 - e.deltaY * 0.8, y: p.y }))
+              return
             }
+            const rect = e.currentTarget.getBoundingClientRect()
+            const cursorX = e.clientX - rect.left
+            const cursorY = e.clientY - rect.top
+            const factor = e.deltaY > 0 ? 0.9 : 1.1
+            setZoom((prevZoom) => {
+              const nextZoom = Math.min(4, Math.max(0.15, Number((prevZoom * factor).toFixed(3))))
+              const scaleRatio = nextZoom / prevZoom
+              setPan((prevPan) => ({
+                x: Math.round(cursorX - (cursorX - prevPan.x) * scaleRatio),
+                y: Math.round(cursorY - (cursorY - prevPan.y) * scaleRatio)
+              }))
+              return nextZoom
+            })
           }}
           className={`flex-1 relative overflow-hidden select-none ${
             tool === 'pan' || spacePanning ? 'cursor-grab' : tool === 'select' ? 'cursor-default' : 'cursor-crosshair'
@@ -2173,7 +2184,7 @@ export function WhiteboardView(props: WhiteboardViewProps) {
             className="absolute top-2 left-2 z-10 px-2 py-0.5 rounded text-[11px] border pointer-events-none"
             style={{ backgroundColor: 'var(--surface-1)', borderColor: 'var(--border)', color: 'var(--text-secondary)' }}
           >
-            {streamConnected ? 'CRDT Live' : 'Local CRDT'} · {elements.length} elements · Double-click canvas for sticky · Hold Space to pan
+            {streamConnected ? 'CRDT Live' : 'Local CRDT'} · {elements.length} elements · Scroll to zoom · Hold Space to pan · Double-click canvas for sticky
             {selectedIds.length > 1 ? ` · ${selectedIds.length} selected` : ''}
             {elements.length > 2000 ? ' (consider splitting into frames or a second board)' : ''}
           </div>

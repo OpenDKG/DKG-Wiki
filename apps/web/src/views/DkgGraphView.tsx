@@ -505,13 +505,13 @@ export function DkgGraphView(props: DkgGraphViewProps) {
   }, [analytics])
 
   return (
-    <section className="max-w-[1220px] mx-auto p-6 space-y-5">
-      {/* Header */}
-      <div className="flex flex-wrap items-start justify-between gap-3">
+    <section className="max-w-[1600px] mx-auto px-4 py-3 space-y-3">
+      {/* Compact Header */}
+      <div className="flex flex-wrap items-center justify-between gap-2">
         <div>
-          <h1 className="text-xl font-semibold">DKG Visual Graph &amp; Activity Analytics</h1>
-          <p className="text-xs mt-0.5" style={{ color: 'var(--text-secondary)' }}>
-            Interactive knowledge graph, contributor activity timelines, live sync telemetry, and WASM Graph Computer verification.
+          <h1 className="text-lg font-semibold leading-tight">DKG Visual Graph &amp; Activity Analytics</h1>
+          <p className="text-[11px]" style={{ color: 'var(--text-secondary)' }}>
+            Interactive knowledge graph, contributor timelines, live sync telemetry, and WASM verification. Hover any metric or node for details.
           </p>
         </div>
 
@@ -617,50 +617,57 @@ export function DkgGraphView(props: DkgGraphViewProps) {
         </div>
       )}
 
-      {/* Summary KPI Strip */}
+      {/* Compact 1-Row KPI Strip (maximizes vertical space for the Visual Graph) */}
       {analytics && (
-        <div className="grid grid-cols-2 lg:grid-cols-4 gap-3">
+        <div className="grid grid-cols-2 lg:grid-cols-4 gap-2">
           {[
             {
               label: 'Knowledge Nodes',
               value: graphResponse?.totalNodes ?? analytics.summary.totalNodes,
-              detail: `${graphResponse?.totalEdges ?? analytics.summary.totalLinks} links · ${analytics.summary.openTasks} open / ${analytics.summary.doneTasks} done tasks`,
+              detail: `${graphResponse?.totalEdges ?? analytics.summary.totalLinks} links · ${analytics.summary.openTasks} open / ${analytics.summary.doneTasks} done`,
+              tip: 'Total pages, notes, tasks, decisions, and whiteboards in this workspace graph.',
               accent: 'var(--chart-page)'
             },
             {
-              label: 'Active Contributors',
+              label: 'Contributors',
               value: analytics.summary.totalContributors,
-              detail: `${analytics.summary.humanCount} human · ${analytics.summary.agentCount} AI agent · ${analytics.summary.systemCount} system`,
+              detail: `${analytics.summary.humanCount} human · ${analytics.summary.agentCount} AI · ${analytics.summary.systemCount} sys`,
+              tip: 'Active humans, AI agents, and system processes contributing to workspace knowledge.',
               accent: 'var(--chart-agent)'
             },
             {
-              label: 'DKG Archive Verified',
+              label: 'DKG Verified',
               value: analytics.summary.verifiedNodes,
               detail: `${analytics.memoryTiers.swm} SWM · ${analytics.memoryTiers.wm} WM · ${analytics.memoryTiers.localOnly} local`,
+              tip: 'Nodes anchored to DKG Verified Archive, Shared Working Memory (SWM), Working Memory (WM), or local drafts.',
               accent: 'var(--chart-dkg-archive)'
             },
             {
               label: 'Recorded Events',
               value: analytics.summary.totalEvents,
-              detail: `${analytics.windowDays}d window · ${executions.length} WASM run(s)`,
+              detail: `${analytics.windowDays}d · ${executions.length} WASM run(s)`,
+              tip: 'Tamper-evident activity ledger events and deterministic WASM verifier runs.',
               accent: 'var(--accent)'
             }
           ].map((card) => (
             <div
               key={card.label}
-              className="rounded-[10px] border p-3.5 space-y-1"
+              title={card.tip}
+              className="rounded-[8px] border px-3 py-2 flex items-center justify-between gap-2"
               style={{ backgroundColor: 'var(--surface-1)', borderColor: 'var(--border)' }}
             >
-              <div className="flex items-center justify-between">
-                <span className="text-[11px] uppercase tracking-wider font-semibold" style={{ color: 'var(--text-secondary)' }}>
-                  {card.label}
-                </span>
-                <span className="w-2 h-2 rounded-full" style={{ backgroundColor: card.accent }} />
+              <div className="min-w-0">
+                <div className="flex items-center gap-1.5">
+                  <span className="w-2 h-2 rounded-full shrink-0" style={{ backgroundColor: card.accent }} />
+                  <span className="text-[10px] uppercase tracking-wider font-semibold truncate" style={{ color: 'var(--text-secondary)' }}>
+                    {card.label}
+                  </span>
+                </div>
+                <div className="text-[10px] truncate mt-0.5" style={{ color: 'var(--text-disabled)' }}>
+                  {card.detail}
+                </div>
               </div>
-              <div className="text-2xl font-semibold tabular-nums">{card.value}</div>
-              <div className="text-[11px]" style={{ color: 'var(--text-disabled)' }}>
-                {card.detail}
-              </div>
+              <div className="text-lg font-semibold tabular-nums shrink-0">{card.value}</div>
             </div>
           ))}
         </div>
