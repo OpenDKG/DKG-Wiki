@@ -2,6 +2,7 @@
 import { useEffect, useState, type FormEvent } from 'react'
 import { formatErrorSentence, type ApiClient } from '../api/client'
 import type { AgentRow, MemberRow, ModuleRow, ModuleSubscriptionRow, ProjectRow, PublicInvitationRow, Role } from '../api/types'
+import { AiHarnessCard } from '../components/AiHarnessCard'
 import { RelaySyncCard } from '../components/RelaySyncCard'
 
 interface SettingsViewProps {
@@ -317,6 +318,9 @@ export function SettingsView(props: SettingsViewProps) {
 
       {/* DKG V10 Thin-Layer Cloud Relay & Safety Shield */}
       <RelaySyncCard api={props.api} />
+
+      {/* ToS-Safe AI Provider & Harness Auto-Detection */}
+      <AiHarnessCard api={props.api} />
 
       {/* Connect DKG Sidekick & AI Agents (MCP) */}
       {props.activeToken && (

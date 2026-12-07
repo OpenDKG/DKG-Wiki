@@ -1317,6 +1317,65 @@ export class ApiClient {
       body: JSON.stringify({})
     })
   }
+
+  getAiHarnesses(): Promise<AiHarnessesResponse> {
+    return this.request('/api/v1/ai/harnesses')
+  }
+
+  updateAiHarnessSelection(input: {
+    activeHarnessId?: string | null
+    selectedModel?: string | null
+  }): Promise<AiHarnessesResponse> {
+    return this.request('/api/v1/ai/harnesses/selection', {
+      method: 'PATCH',
+      body: JSON.stringify(input)
+    })
+  }
+
+  connectAiHarnessMcp(harnessId: string): Promise<{
+    ok: boolean
+    harnessId: string
+    configPath: string
+    message: string
+  }> {
+    return this.request('/api/v1/ai/harnesses/connect', {
+      method: 'POST',
+      body: JSON.stringify({ harnessId })
+    })
+  }
+}
+
+export interface AiHarnessItem {
+  id: string
+  name: string
+  detected: boolean
+  running: boolean
+  connected: boolean
+  canAutoConnect: boolean
+  tosPolicy: 'official-mcp-auto' | 'manual-snippet' | 'local-api-only'
+  tosNote: string
+  detectionSource: string[]
+  configPath: string
+  detectedModel: string | null
+  availableModels: string[]
+  mcpSupported: boolean
+  mcpSnippet: string
+}
+
+export interface AiHarnessesResponse {
+  checkedAt: string
+  autoDetectedHarnessId: string | null
+  autoDetectedModel: string | null
+  activeHarnessId: string | null
+  selectedModel: string | null
+  harnesses: AiHarnessItem[]
+  apiKeyProviders: Array<{
+    id: string
+    name: string
+    envVar: string
+    configured: boolean
+    requiresApiKey: boolean
+  }>
 }
 
 export type DkgTransportMode = 'cloud-relay' | 'byo-remote' | 'local-node'
