@@ -2,6 +2,7 @@
 import { useEffect, useState, type FormEvent } from 'react'
 import { formatErrorSentence, type ApiClient } from '../api/client'
 import type { AgentRow, MemberRow, ModuleRow, ModuleSubscriptionRow, ProjectRow, PublicInvitationRow, Role } from '../api/types'
+import { RelaySyncCard } from '../components/RelaySyncCard'
 
 interface SettingsViewProps {
   api: ApiClient
@@ -313,6 +314,9 @@ export function SettingsView(props: SettingsViewProps) {
           {notice}
         </div>
       )}
+
+      {/* DKG V10 Thin-Layer Cloud Relay & Safety Shield */}
+      <RelaySyncCard api={props.api} />
 
       {/* Connect DKG Sidekick & AI Agents (MCP) */}
       {props.activeToken && (

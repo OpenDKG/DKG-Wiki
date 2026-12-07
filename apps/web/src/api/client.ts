@@ -1295,4 +1295,64 @@ export class ApiClient {
       body: JSON.stringify(input)
     })
   }
+
+  getRelayStatus(): Promise<RelayStatusResponse> {
+    return this.request('/api/v1/relay/status')
+  }
+
+  updateRelaySettings(input: {
+    dkgTransportMode?: DkgTransportMode
+    dkgRelayUrl?: string
+    remoteDkgUrl?: string
+  }): Promise<RelayStatusResponse> {
+    return this.request('/api/v1/relay/settings', {
+      method: 'PATCH',
+      body: JSON.stringify(input)
+    })
+  }
+
+  syncRelayRuleset(): Promise<RelayRulesetSyncResponse> {
+    return this.request('/api/v1/relay/sync-ruleset', {
+      method: 'POST',
+      body: JSON.stringify({})
+    })
+  }
+}
+
+export type DkgTransportMode = 'cloud-relay' | 'byo-remote' | 'local-node'
+
+export interface RelayStatusResponse {
+  dkgTransportMode: DkgTransportMode
+  dkgRelayUrl: string
+  remoteDkgUrl: string
+  relay: {
+    ok: boolean
+    relayUrl: string
+    service?: string
+    version?: string
+    findingsCount?: number
+    verifiedRules?: number
+    downloadedTriples?: number
+    graphAssets?: number
+    contextGraphId?: string
+    checkedAt: string
+    error?: string
+  }
+  blackboxRuleset: {
+    version: string
+    updatedAt: string
+    fetchedAt: string
+    source: string
+    verifiedRulesCount: number
+    downloadedTriples?: number
+    graphAssets?: number
+  } | null
+}
+
+export interface RelayRulesetSyncResponse {
+  ok: boolean
+  updated: boolean
+  rulesCount: number
+  snapshot: RelayStatusResponse['blackboxRuleset']
+  error?: string
 }
