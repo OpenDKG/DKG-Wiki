@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 import { randomUUID, timingSafeEqual } from 'node:crypto'
 import { createServer, type IncomingMessage, type Server } from 'node:http'
+import type { NodeEnvelope } from '@opendkg/shared'
 import { canonicalJson, fractionalMidpoint, numberToPinKey, sha256Hex } from '@opendkg/core'
 import {
   DuplicateLinkError,
@@ -868,19 +869,53 @@ export function createApiServer(options: ApiOptions): Server {
           )
         }
 
-        const node = await store.create({
-          type: input.type,
-          workspaceId: input.workspaceId,
-          projectId: input.projectId,
-          moduleId: input.moduleId,
-          key: input.key,
-          title: input.title,
-          body: input.body,
-          status: input.status,
-          createdBy: principal.id,
-          meta: input.meta,
-          causeNodeId: input.causeNodeId
-        })
+        let node: NodeEnvelope
+        let statusCode = 201
+        if (input.meta.sourceType === 'dkg-mini') {
+          const existing = await store.getByKey(input.workspaceId, input.type, input.key)
+          if (existing && !existing.deletedAt) {
+            node = await store.update({
+              id: existing.id,
+              expectedVersion: existing.version,
+              authorPrincipalId: principal.id,
+              patch: {
+                title: input.title,
+                body: input.body,
+                status: input.status,
+                meta: { ...existing.meta, ...input.meta }
+              }
+            })
+            statusCode = 200
+          } else {
+            node = await store.create({
+              type: input.type,
+              workspaceId: input.workspaceId,
+              projectId: input.projectId,
+              moduleId: input.moduleId,
+              key: input.key,
+              title: input.title,
+              body: input.body,
+              status: input.status,
+              createdBy: principal.id,
+              meta: input.meta,
+              causeNodeId: input.causeNodeId
+            })
+          }
+        } else {
+          node = await store.create({
+            type: input.type,
+            workspaceId: input.workspaceId,
+            projectId: input.projectId,
+            moduleId: input.moduleId,
+            key: input.key,
+            title: input.title,
+            body: input.body,
+            status: input.status,
+            createdBy: principal.id,
+            meta: input.meta,
+            causeNodeId: input.causeNodeId
+          })
+        }
         if (node.type === 'note' && notes) {
           const rawVerification = typeof node.meta.verificationStatus === 'string' ? node.meta.verificationStatus : undefined
           await notes.upsertProfile({
@@ -899,7 +934,7 @@ export function createApiServer(options: ApiOptions): Server {
         }
         await reconcileMentions({ store, identity, principalId: principal.id, node })
         await publishLatest(options.bus, store, node.workspaceId)
-        sendJson(response, 201, node, { etag: `"${node.version}"`, location: `/api/v1/nodes/${node.id}` })
+        sendJson(response, statusCode, node, { etag: `"${node.version}"`, location: `/api/v1/nodes/${node.id}` })
         return
       }
 

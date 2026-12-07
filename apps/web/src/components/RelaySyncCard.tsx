@@ -52,13 +52,14 @@ export function RelaySyncCard({ api }: RelaySyncCardProps) {
   const [error, setError] = useState<string | null>(null)
 
   useEffect(() => {
+    if (typeof api.getRelayStatus !== 'function') return
     let active = true
     void api
       .getRelayStatus()
       .then((res) => {
-        if (!active) return
+        if (!active || !res) return
         setStatus(res)
-        setMode(res.dkgTransportMode)
+        if (res.dkgTransportMode) setMode(res.dkgTransportMode)
         if (res.dkgRelayUrl) setRelayUrl(res.dkgRelayUrl)
         setRemoteDkgUrl(res.remoteDkgUrl ?? '')
       })
@@ -115,9 +116,10 @@ export function RelaySyncCard({ api }: RelaySyncCardProps) {
     }
   }
 
-  const verifiedRules = status?.blackboxRuleset?.verifiedRulesCount ?? status?.relay.verifiedRules
-  const triples = status?.blackboxRuleset?.downloadedTriples ?? status?.relay.downloadedTriples
-  const assets = status?.blackboxRuleset?.graphAssets ?? status?.relay.graphAssets
+  const verifiedRules = status?.blackboxRuleset?.verifiedRulesCount ?? status?.relay?.verifiedRules
+  const triples = status?.blackboxRuleset?.downloadedTriples ?? status?.relay?.downloadedTriples
+  const assets = status?.blackboxRuleset?.graphAssets ?? status?.relay?.graphAssets
+  const relayOnline = status?.relay?.ok === true
 
   return (
     <div
@@ -135,12 +137,12 @@ export function RelaySyncCard({ api }: RelaySyncCardProps) {
         <span
           className="inline-flex items-center rounded-full border px-2.5 py-0.5 text-[11px] font-semibold"
           style={{
-            borderColor: mode === 'cloud-relay' && status?.relay.ok ? 'var(--success)' : 'var(--border)',
-            color: mode === 'cloud-relay' && status?.relay.ok ? 'var(--success)' : 'var(--text-secondary)',
+            borderColor: mode === 'cloud-relay' && relayOnline ? 'var(--success)' : 'var(--border)',
+            color: mode === 'cloud-relay' && relayOnline ? 'var(--success)' : 'var(--text-secondary)',
             backgroundColor: 'var(--surface-2)'
           }}
         >
-          {mode === 'cloud-relay' ? (status?.relay.ok ? 'Online · E2EE' : 'Protected · E2EE') : mode}
+          {mode === 'cloud-relay' ? (relayOnline ? 'Online · E2EE' : 'Protected · E2EE') : mode}
         </span>
       </div>
 

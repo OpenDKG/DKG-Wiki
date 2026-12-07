@@ -37,11 +37,13 @@ export function NotesGridView(props: NotesGridViewProps) {
   const [draggedPinnedId, setDraggedPinnedId] = useState<string | null>(null)
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState<string | null>(null)
+  const [notice, setNotice] = useState<string | null>(null)
 
   const loadNotes = async () => {
     try {
+      const effectiveModuleId = activeSourceType === 'dkg-mini' ? null : props.moduleId
       const res = await props.api.listNotes(props.workspaceId, {
-        moduleId: props.moduleId,
+        moduleId: effectiveModuleId,
         sort: sortMode,
         q: searchQuery.trim() || undefined,
         tag: activeTag || undefined,
@@ -50,9 +52,67 @@ export function NotesGridView(props: NotesGridViewProps) {
         verificationStatus: (activeVerification || undefined) as VerificationStatus | undefined,
         pinned: pinnedOnly || undefined
       })
-      setNotes(res.items)
+      // When browsing a specific module with "All sources", also surface workspace-level
+      // DKG Sidekick intake notes (moduleId: null) so incoming captures are never hidden.
+      if (props.moduleId && !activeSourceType) {
+        const intake = await props.api
+          .listNotes(props.workspaceId, {
+            moduleId: null,
+            sort: sortMode,
+            q: searchQuery.trim() || undefined,
+            tag: activeTag || undefined,
+            colorToken: activeColor || undefined,
+            sourceType: 'dkg-mini',
+            verificationStatus: (activeVerification || undefined) as VerificationStatus | undefined,
+            pinned: pinnedOnly || undefined
+          })
+          .catch(() => ({ items: [] as EnrichedNoteItem[] }))
+        const seen = new Set(res.items.map((n) => n.id))
+        const extras = intake.items.filter((n) => !seen.has(n.id))
+        setNotes([...extras, ...res.items])
+      } else {
+        setNotes(res.items)
+      }
     } catch (err) {
       setError(formatErrorSentence(err))
+    }
+  }
+
+  const promoteNoteTo = async (note: EnrichedNoteItem, target: 'page' | 'task') => {
+    setBusy(true)
+    setError(null)
+    setNotice(null)
+    try {
+      const slug = (note.title || note.key)
+        .toLowerCase()
+        .replace(/[^a-z0-9]+/g, '-')
+        .replace(/^-+|-+$/g, '')
+        .slice(0, 48) || 'item'
+      const created = await props.api.createNode({
+        type: target,
+        workspaceId: props.workspaceId,
+        projectId: props.projectId,
+        moduleId: props.moduleId,
+        key: `${target === 'page' ? 'wiki' : 'task'}/${slug}-${Date.now().toString(36)}`,
+        title: note.title || note.key,
+        body: note.body || '',
+        status: target === 'page' ? 'draft' : 'backlog',
+        meta: {
+          promotedFromNoteId: note.id,
+          ...(note.sourceType ? { originSourceType: note.sourceType } : {})
+        }
+      })
+      await props.api.createLink(created.id, note.id, 'produced').catch(() => undefined)
+      setNotice(
+        target === 'page'
+          ? `Promoted "${note.title || note.key}" to Wiki Page (Docs tree).`
+          : `Created Task from "${note.title || note.key}" on Task board.`
+      )
+      await props.onNotesChanged()
+    } catch (err) {
+      setError(formatErrorSentence(err))
+    } finally {
+      setBusy(false)
     }
   }
 
@@ -200,9 +260,18 @@ export function NotesGridView(props: NotesGridViewProps) {
           <div className="flex items-start justify-between gap-2">
             <div className="space-y-1 min-w-0">
               <h3 className="text-sm font-semibold">{note.title || note.key}</h3>
-              <div className="flex flex-wrap gap-1.5 text-[10px]" style={{ color: 'var(--text-disabled)' }}>
+              <div className="flex flex-wrap items-center gap-1.5 text-[10px]" style={{ color: 'var(--text-disabled)' }}>
                 <span>{note.verificationStatus ?? 'local_draft'}</span>
-                {note.sourceType && note.sourceType !== 'manual' && <span>· {note.sourceType}</span>}
+                {note.sourceType === 'dkg-mini' ? (
+                  <span
+                    className="px-1.5 py-0.5 rounded-full border font-semibold"
+                    style={{ borderColor: 'var(--accent)', color: 'var(--accent)', backgroundColor: 'var(--surface-2)' }}
+                  >
+                    DKG Sidekick
+                  </span>
+                ) : (
+                  note.sourceType && note.sourceType !== 'manual' && <span>· {note.sourceType}</span>
+                )}
               </div>
             </div>
             <div className="flex items-center gap-1 shrink-0">
@@ -284,14 +353,46 @@ export function NotesGridView(props: NotesGridViewProps) {
               </span>
             ))}
           </div>
-          <button
-            type="button"
-            onClick={() => props.onOpenDrawer(note, 'provenance')}
-            className="cursor-pointer"
-            style={{ color: 'var(--text-disabled)' }}
-          >
-            Inspect
-          </button>
+          <div className="flex flex-wrap items-center gap-2 shrink-0">
+            <button
+              type="button"
+              disabled={busy}
+              onClick={() => props.onOpenDrawer(note, 'chat')}
+              className="cursor-pointer font-medium"
+              style={{ color: 'var(--accent)' }}
+              title="Open AI & Agent contextual chat for this note"
+            >
+              Agent Chat
+            </button>
+            <button
+              type="button"
+              disabled={busy}
+              onClick={() => void promoteNoteTo(note, 'page')}
+              className="cursor-pointer"
+              style={{ color: 'var(--text-secondary)' }}
+              title="Promote note into a Wiki page"
+            >
+              → Wiki
+            </button>
+            <button
+              type="button"
+              disabled={busy}
+              onClick={() => void promoteNoteTo(note, 'task')}
+              className="cursor-pointer"
+              style={{ color: 'var(--text-secondary)' }}
+              title="Convert note into a Task on the board"
+            >
+              → Task
+            </button>
+            <button
+              type="button"
+              onClick={() => props.onOpenDrawer(note, 'provenance')}
+              className="cursor-pointer"
+              style={{ color: 'var(--text-disabled)' }}
+            >
+              Inspect
+            </button>
+          </div>
         </div>
       </article>
     )
@@ -355,11 +456,24 @@ export function NotesGridView(props: NotesGridViewProps) {
             style={{ backgroundColor: 'var(--surface-2)', borderColor: 'var(--border)', color: 'var(--text-primary)' }}
           >
             <option value="">All sources</option>
+            <option value="dkg-mini">DKG Sidekick</option>
             <option value="manual">Manual</option>
             <option value="notebook">Notebook</option>
             <option value="extracted">Extracted</option>
             <option value="github">GitHub</option>
           </select>
+          <button
+            type="button"
+            onClick={() => setActiveSourceType((prev) => (prev === 'dkg-mini' ? '' : 'dkg-mini'))}
+            className="px-2.5 py-1 rounded-[6px] border text-xs cursor-pointer"
+            style={{
+              backgroundColor: activeSourceType === 'dkg-mini' ? 'var(--surface-2)' : 'transparent',
+              borderColor: activeSourceType === 'dkg-mini' ? 'var(--accent)' : 'var(--border)',
+              color: activeSourceType === 'dkg-mini' ? 'var(--accent)' : 'var(--text-secondary)'
+            }}
+          >
+            From Sidekick
+          </button>
           <select
             aria-label="Filter by verification"
             value={activeVerification}
@@ -463,6 +577,11 @@ export function NotesGridView(props: NotesGridViewProps) {
       {error && (
         <div role="alert" className="rounded-[6px] border px-3 py-2 text-xs" style={{ borderColor: 'var(--danger)', color: 'var(--danger)' }}>
           {error}
+        </div>
+      )}
+      {notice && (
+        <div role="status" className="rounded-[6px] border px-3 py-2 text-xs" style={{ borderColor: 'var(--success)', color: 'var(--success)' }}>
+          {notice}
         </div>
       )}
 
