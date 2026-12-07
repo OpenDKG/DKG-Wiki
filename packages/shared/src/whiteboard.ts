@@ -39,8 +39,28 @@ export interface WhiteboardElement {
   refNodeId?: string | null
   cardLabel?: SmartCardLabel
   zIndex?: number
+  fontSize?: 'sm' | 'md' | 'lg'
+  locked?: boolean
   createdBy?: string
+  createdByName?: string
+  createdByKind?: 'human' | 'agent' | 'system'
+  createdAt?: string
+  updatedBy?: string
+  updatedByName?: string
+  updatedByKind?: 'human' | 'agent' | 'system'
   updatedAt?: string
+}
+
+export interface WhiteboardActivityEntry {
+  id: string
+  action: 'added' | 'edited' | 'moved' | 'styled' | 'deleted' | 'template' | 'card_attached'
+  elementId?: string
+  elementKind?: WhiteboardElementKind
+  summary: string
+  principalId: string
+  principalName: string
+  principalKind: 'human' | 'agent' | 'system'
+  timestamp: string
 }
 
 export interface WhiteboardAwarenessUser {

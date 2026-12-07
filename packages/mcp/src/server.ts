@@ -252,5 +252,77 @@ export function createMcpServer(client: OpenDkgClient, version = '0.0.0'): McpSe
     ({ agentId, ...input }) => guard(() => client.heartbeatAgent(agentId, input))
   )
 
+  server.registerTool(
+    'whiteboard_list',
+    {
+      description: 'List collaborative whiteboards in a workspace so the agent can read or contribute to a board.',
+      inputSchema: {
+        workspaceId: z.string(),
+        moduleId: z.string().optional()
+      }
+    },
+    (args) => guard(() => client.listWhiteboards(args.workspaceId, args.moduleId))
+  )
+
+  server.registerTool(
+    'whiteboard_read',
+    {
+      description: 'Read all elements, smart cards, and human/agent attribution history on a whiteboard.',
+      inputSchema: {
+        whiteboardId: z.string()
+      }
+    },
+    (args) => guard(() => client.readWhiteboardElements(args.whiteboardId))
+  )
+
+  server.registerTool(
+    'whiteboard_add_elements',
+    {
+      description:
+        'Add stickies, shapes, frames, or connectors to a whiteboard. Automatically records the calling agent as author and broadcasts live to humans.',
+      inputSchema: {
+        whiteboardId: z.string(),
+        elements: z
+          .array(
+            z.object({
+              kind: z.enum(['sticky', 'text', 'rect', 'ellipse', 'diamond', 'connector', 'frame']),
+              x: z.number().optional(),
+              y: z.number().optional(),
+              w: z.number().optional(),
+              h: z.number().optional(),
+              text: z.string().optional(),
+              fill: z.string().optional(),
+              stroke: z.string().optional(),
+              fromElementId: z.string().optional(),
+              toElementId: z.string().optional()
+            })
+          )
+          .min(1)
+          .max(50)
+      }
+    },
+    (args) => guard(() => client.addWhiteboardElements(args.whiteboardId, args.elements))
+  )
+
+  server.registerTool(
+    'whiteboard_update_element',
+    {
+      description: 'Update text, position, size, or colors on an existing whiteboard element with author attribution.',
+      inputSchema: {
+        whiteboardId: z.string(),
+        elementId: z.string(),
+        text: z.string().optional(),
+        x: z.number().optional(),
+        y: z.number().optional(),
+        w: z.number().optional(),
+        h: z.number().optional(),
+        fill: z.string().optional(),
+        stroke: z.string().optional()
+      }
+    },
+    ({ whiteboardId, elementId, ...patch }) =>
+      guard(() => client.updateWhiteboardElement(whiteboardId, elementId, patch))
+  )
+
   return server
 }

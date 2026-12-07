@@ -41,6 +41,10 @@ describe('MCP exposes no AI provider / BYOK surface (#122)', () => {
       'task_delegate',
       'task_list',
       'task_transition',
+      'whiteboard_add_elements',
+      'whiteboard_list',
+      'whiteboard_read',
+      'whiteboard_update_element',
       'workspace_context'
     ])
     const forbidden = /byok|llm|provider|egress|api[_-]?key|secret|credential|cookie|oauth|session[_-]?token/i

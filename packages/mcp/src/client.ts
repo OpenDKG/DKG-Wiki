@@ -199,4 +199,44 @@ export class OpenDkgClient {
   revisions(nodeId: string): Promise<{ items: NodeRevision[] }> {
     return this.request('GET', `/nodes/${encodeURIComponent(nodeId)}/revisions`)
   }
+
+  listWhiteboards(workspaceId: string, moduleId?: string) {
+    const q = new URLSearchParams({ workspaceId })
+    if (moduleId) q.set('moduleId', moduleId)
+    return this.request('GET', `/whiteboards?${q.toString()}`)
+  }
+
+  readWhiteboardElements(whiteboardId: string) {
+    return this.request('GET', `/whiteboards/${encodeURIComponent(whiteboardId)}/elements`)
+  }
+
+  addWhiteboardElements(
+    whiteboardId: string,
+    elements: Array<{
+      kind: string
+      x?: number
+      y?: number
+      w?: number
+      h?: number
+      text?: string
+      fill?: string
+      stroke?: string
+      fromElementId?: string
+      toElementId?: string
+    }>
+  ) {
+    return this.request('POST', `/whiteboards/${encodeURIComponent(whiteboardId)}/elements`, { elements })
+  }
+
+  updateWhiteboardElement(
+    whiteboardId: string,
+    elementId: string,
+    patch: { text?: string; x?: number; y?: number; w?: number; h?: number; fill?: string; stroke?: string }
+  ) {
+    return this.request(
+      'PATCH',
+      `/whiteboards/${encodeURIComponent(whiteboardId)}/elements/${encodeURIComponent(elementId)}`,
+      patch
+    )
+  }
 }

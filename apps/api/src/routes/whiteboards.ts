@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 import { randomUUID } from 'node:crypto'
 import type { IncomingMessage, ServerResponse } from 'node:http'
+import * as Y from 'yjs'
 import {
   InvalidYjsUpdateError,
   SMART_CARD_LABELS,
@@ -259,6 +260,251 @@ export async function handleWhiteboardRoutes(ctx: WhiteboardRouteContext): Promi
     const title = reqString(body, 'title')
     const updated = await whiteboards.updateWhiteboard(wb.id, { title, updatedBy: principal!.id })
     sendJson(response, 200, updated)
+    return true
+  }
+
+  // GET /api/v1/whiteboards/:id/elements (structured JSON read for agents & integrations)
+  if (segments.length === 5 && segments[4] === 'elements' && request.method === 'GET') {
+    if (await ctx.denied('read', wb.workspaceId, wb.moduleId)) return true
+    const [state, rawCards] = await Promise.all([
+      whiteboards.getState(wb.id),
+      whiteboards.listCards(wb.id)
+    ])
+    const doc = new Y.Doc()
+    try {
+      if (state?.stateBase64) {
+        const bytes = Uint8Array.from(Buffer.from(state.stateBase64, 'base64'))
+        if (bytes.length > 0) Y.applyUpdate(doc, bytes)
+      }
+      const elementsMap = doc.getMap<Record<string, unknown>>('elements')
+      const orderArray = doc.getArray<string>('order')
+      const activityArray = doc.getArray<Record<string, unknown>>('activity')
+      const seen = new Set<string>()
+      const elements: Record<string, unknown>[] = []
+      for (const id of orderArray.toArray()) {
+        const raw = elementsMap.get(id)
+        if (raw && !seen.has(id)) {
+          seen.add(id)
+          elements.push({ ...raw, id })
+        }
+      }
+      for (const [id, raw] of elementsMap.entries()) {
+        if (raw && !seen.has(id)) {
+          seen.add(id)
+          elements.push({ ...raw, id })
+        }
+      }
+      const cards = await resolveCardsForPrincipal(ctx, wb.workspaceId, principal!.id, rawCards)
+      sendJson(response, 200, {
+        whiteboardId: wb.id,
+        title: wb.title,
+        elements,
+        activity: activityArray.toArray().slice(-80).reverse(),
+        cards
+      })
+    } finally {
+      doc.destroy()
+    }
+    return true
+  }
+
+  // POST /api/v1/whiteboards/:id/elements (human or AI agent adds elements with full attribution)
+  if (segments.length === 5 && segments[4] === 'elements' && request.method === 'POST') {
+    if (await ctx.denied('write', wb.workspaceId, wb.moduleId)) return true
+    const body = asObject(await ctx.readJsonBody(request))
+    const rawItems = Array.isArray(body.elements) ? body.elements : [body]
+    if (rawItems.length === 0 || rawItems.length > 100) {
+      sendProblem(response, 400, 'invalid_elements', 'elements must contain between 1 and 100 items')
+      return true
+    }
+
+    const state = await whiteboards.getState(wb.id)
+    const doc = new Y.Doc()
+    try {
+      if (state?.stateBase64) {
+        const bytes = Uint8Array.from(Buffer.from(state.stateBase64, 'base64'))
+        if (bytes.length > 0) Y.applyUpdate(doc, bytes)
+      }
+      const prevSv = Y.encodeStateVector(doc)
+      const elementsMap = doc.getMap<Record<string, unknown>>('elements')
+      const orderArray = doc.getArray<string>('order')
+      const activityArray = doc.getArray<Record<string, unknown>>('activity')
+      const now = new Date().toISOString()
+      const added: Record<string, unknown>[] = []
+
+      doc.transact(() => {
+        for (const item of rawItems) {
+          if (!item || typeof item !== 'object' || Array.isArray(item)) continue
+          const rec = item as Record<string, unknown>
+          const kind = typeof rec.kind === 'string' ? rec.kind : 'sticky'
+          const id = typeof rec.id === 'string' && rec.id.trim() ? rec.id.trim() : `el_${randomUUID().slice(0, 8)}`
+          const x = typeof rec.x === 'number' && Number.isFinite(rec.x) ? Math.round(rec.x) : 120 + added.length * 40
+          const y = typeof rec.y === 'number' && Number.isFinite(rec.y) ? Math.round(rec.y) : 120 + added.length * 30
+          const w = typeof rec.w === 'number' && Number.isFinite(rec.w) ? Math.round(rec.w) : kind === 'frame' ? 380 : 190
+          const h = typeof rec.h === 'number' && Number.isFinite(rec.h) ? Math.round(rec.h) : kind === 'frame' ? 260 : 120
+          const text = typeof rec.text === 'string' ? rec.text : ''
+          const fill =
+            typeof rec.fill === 'string'
+              ? rec.fill
+              : kind === 'sticky'
+                ? principal!.kind === 'agent'
+                  ? '#e9d5ff'
+                  : '#fef08a'
+                : kind === 'frame'
+                  ? '#f1f5f9'
+                  : '#e0f2fe'
+          const stroke =
+            typeof rec.stroke === 'string'
+              ? rec.stroke
+              : kind === 'sticky'
+                ? principal!.kind === 'agent'
+                  ? '#9333ea'
+                  : '#ca8a04'
+                : '#0284c7'
+
+          const el: Record<string, unknown> = {
+            id,
+            kind,
+            x,
+            y,
+            w,
+            h,
+            text,
+            fill,
+            stroke,
+            fontSize: rec.fontSize === 'sm' || rec.fontSize === 'lg' ? rec.fontSize : 'md',
+            createdBy: principal!.id,
+            createdByName: principal!.displayName,
+            createdByKind: principal!.kind,
+            createdAt: now,
+            updatedBy: principal!.id,
+            updatedByName: principal!.displayName,
+            updatedByKind: principal!.kind,
+            updatedAt: now
+          }
+          if (kind === 'connector') {
+            el.endX = typeof rec.endX === 'number' ? Math.round(rec.endX) : x + 160
+            el.endY = typeof rec.endY === 'number' ? Math.round(rec.endY) : y
+            if (typeof rec.fromElementId === 'string') el.fromElementId = rec.fromElementId
+            if (typeof rec.toElementId === 'string') el.toElementId = rec.toElementId
+          }
+          elementsMap.set(id, el)
+          orderArray.push([id])
+          added.push(el)
+          activityArray.push([
+            {
+              id: `act_${randomUUID().slice(0, 8)}`,
+              action: 'added',
+              elementId: id,
+              elementKind: kind,
+              summary: `Added ${kind} "${(text || kind).slice(0, 48)}"`,
+              principalId: principal!.id,
+              principalName: principal!.displayName,
+              principalKind: principal!.kind,
+              timestamp: now
+            }
+          ])
+        }
+      })
+
+      const delta = Y.encodeStateAsUpdate(doc, prevSv)
+      const updateBase64 = Buffer.from(delta).toString('base64')
+      const result = await whiteboards.appendUpdate({
+        whiteboardId: wb.id,
+        updateBase64,
+        authorPrincipalId: principal!.id
+      })
+      ctx.hub?.broadcastUpdate(wb.id, {
+        updateBase64,
+        authorPrincipalId: principal!.id,
+        seq: result.update.seq
+      })
+      await ctx.store.recordEvent({
+        workspaceId: wb.workspaceId,
+        type: 'whiteboard.elements_added',
+        principalId: principal!.id,
+        nodeId: wb.nodeId,
+        payload: {
+          whiteboardId: wb.id,
+          count: added.length,
+          principalKind: principal!.kind
+        }
+      })
+      await ctx.publishLatest(ctx.bus, ctx.store, wb.workspaceId)
+      sendJson(response, 201, { whiteboardId: wb.id, added })
+    } finally {
+      doc.destroy()
+    }
+    return true
+  }
+
+  // PATCH /api/v1/whiteboards/:id/elements/:elementId
+  if (segments.length === 6 && segments[4] === 'elements' && request.method === 'PATCH') {
+    if (await ctx.denied('write', wb.workspaceId, wb.moduleId)) return true
+    const elementId = segments[5]!
+    const patch = asObject(await ctx.readJsonBody(request))
+    const state = await whiteboards.getState(wb.id)
+    const doc = new Y.Doc()
+    try {
+      if (state?.stateBase64) {
+        const bytes = Uint8Array.from(Buffer.from(state.stateBase64, 'base64'))
+        if (bytes.length > 0) Y.applyUpdate(doc, bytes)
+      }
+      const elementsMap = doc.getMap<Record<string, unknown>>('elements')
+      const existing = elementsMap.get(elementId)
+      if (!existing) {
+        sendProblem(response, 404, 'not_found', 'Whiteboard element not found')
+        return true
+      }
+      const prevSv = Y.encodeStateVector(doc)
+      const activityArray = doc.getArray<Record<string, unknown>>('activity')
+      const now = new Date().toISOString()
+      const updated: Record<string, unknown> = {
+        ...existing,
+        ...(typeof patch.text === 'string' ? { text: patch.text } : {}),
+        ...(typeof patch.x === 'number' && Number.isFinite(patch.x) ? { x: Math.round(patch.x) } : {}),
+        ...(typeof patch.y === 'number' && Number.isFinite(patch.y) ? { y: Math.round(patch.y) } : {}),
+        ...(typeof patch.w === 'number' && Number.isFinite(patch.w) ? { w: Math.round(patch.w) } : {}),
+        ...(typeof patch.h === 'number' && Number.isFinite(patch.h) ? { h: Math.round(patch.h) } : {}),
+        ...(typeof patch.fill === 'string' ? { fill: patch.fill } : {}),
+        ...(typeof patch.stroke === 'string' ? { stroke: patch.stroke } : {}),
+        updatedBy: principal!.id,
+        updatedByName: principal!.displayName,
+        updatedByKind: principal!.kind,
+        updatedAt: now
+      }
+      doc.transact(() => {
+        elementsMap.set(elementId, updated)
+        activityArray.push([
+          {
+            id: `act_${randomUUID().slice(0, 8)}`,
+            action: 'edited',
+            elementId,
+            elementKind: String(updated.kind ?? 'sticky'),
+            summary: `Updated ${String(updated.kind ?? 'element')} "${String(updated.text ?? '').slice(0, 48)}"`,
+            principalId: principal!.id,
+            principalName: principal!.displayName,
+            principalKind: principal!.kind,
+            timestamp: now
+          }
+        ])
+      })
+      const delta = Y.encodeStateAsUpdate(doc, prevSv)
+      const updateBase64 = Buffer.from(delta).toString('base64')
+      const result = await whiteboards.appendUpdate({
+        whiteboardId: wb.id,
+        updateBase64,
+        authorPrincipalId: principal!.id
+      })
+      ctx.hub?.broadcastUpdate(wb.id, {
+        updateBase64,
+        authorPrincipalId: principal!.id,
+        seq: result.update.seq
+      })
+      sendJson(response, 200, { whiteboardId: wb.id, element: updated })
+    } finally {
+      doc.destroy()
+    }
     return true
   }
 

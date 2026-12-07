@@ -1,9 +1,10 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-import { useCallback, useEffect, useMemo, useRef, useState, type FormEvent, type PointerEvent } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState, type DragEvent, type FormEvent, type PointerEvent } from 'react'
 import * as Y from 'yjs'
 import {
   SMART_CARD_LABELS,
   type SmartCardLabel,
+  type WhiteboardActivityEntry,
   type WhiteboardElement,
   type WhiteboardElementKind,
   type WhiteboardPoint
@@ -19,6 +20,14 @@ import type {
 } from '../api/types'
 import { connectWhiteboardStream, type WhiteboardAwarenessFrame, type WhiteboardStreamHandle } from '../api/ws'
 import type { DrawerTab } from '../components/ContextDrawer'
+import { WhiteboardActivityPanel } from '../components/whiteboard/WhiteboardActivityPanel'
+import { WhiteboardSidekickDrawer } from '../components/whiteboard/WhiteboardSidekickDrawer'
+import {
+  MIRO_SHAPE_SWATCHES,
+  MIRO_STICKY_SWATCHES,
+  WHITEBOARD_TEMPLATES,
+  type WhiteboardTemplate
+} from '../components/whiteboard/WhiteboardTemplates'
 
 interface WhiteboardViewProps {
   api: ApiClient
@@ -29,6 +38,7 @@ interface WhiteboardViewProps {
   token: string
   principalId: string
   principalName: string
+  principalKind?: 'human' | 'agent' | 'system'
   nodes: NodeEnvelope[]
   onOpenDrawer: (node: NodeEnvelope, tab: DrawerTab) => void
   onNodesChanged: () => Promise<void>
@@ -131,7 +141,23 @@ function readSceneElements(doc: Y.Doc): WhiteboardElement[] {
       groupId: typeof raw.groupId === 'string' ? raw.groupId : null,
       cardId: typeof raw.cardId === 'string' ? raw.cardId : null,
       refNodeId: typeof raw.refNodeId === 'string' ? raw.refNodeId : null,
-      cardLabel: typeof raw.cardLabel === 'string' ? (raw.cardLabel as SmartCardLabel) : undefined
+      cardLabel: typeof raw.cardLabel === 'string' ? (raw.cardLabel as SmartCardLabel) : undefined,
+      fontSize: raw.fontSize === 'sm' || raw.fontSize === 'md' || raw.fontSize === 'lg' ? raw.fontSize : undefined,
+      locked: raw.locked === true ? true : undefined,
+      createdBy: typeof raw.createdBy === 'string' ? raw.createdBy : undefined,
+      createdByName: typeof raw.createdByName === 'string' ? raw.createdByName : undefined,
+      createdByKind:
+        raw.createdByKind === 'human' || raw.createdByKind === 'agent' || raw.createdByKind === 'system'
+          ? raw.createdByKind
+          : undefined,
+      createdAt: typeof raw.createdAt === 'string' ? raw.createdAt : undefined,
+      updatedBy: typeof raw.updatedBy === 'string' ? raw.updatedBy : undefined,
+      updatedByName: typeof raw.updatedByName === 'string' ? raw.updatedByName : undefined,
+      updatedByKind:
+        raw.updatedByKind === 'human' || raw.updatedByKind === 'agent' || raw.updatedByKind === 'system'
+          ? raw.updatedByKind
+          : undefined,
+      updatedAt: typeof raw.updatedAt === 'string' ? raw.updatedAt : undefined
     })
   }
 
@@ -142,6 +168,11 @@ function readSceneElements(doc: Y.Doc): WhiteboardElement[] {
     pushEl(id, raw)
   }
   return result
+}
+
+function readBoardActivity(doc: Y.Doc): WhiteboardActivityEntry[] {
+  const arr = doc.getArray<WhiteboardActivityEntry>('activity')
+  return arr.toArray().slice(-80).reverse()
 }
 
 function getElementBBox(el: WhiteboardElement): { minX: number; minY: number; maxX: number; maxY: number } {
@@ -257,11 +288,27 @@ export function WhiteboardView(props: WhiteboardViewProps) {
   const [cards, setCards] = useState<ResolvedWhiteboardCard[]>([])
   const [snapshots, setSnapshots] = useState<WhiteboardSnapshotRow[]>([])
   const [elements, setElements] = useState<WhiteboardElement[]>([])
+  const [activityLog, setActivityLog] = useState<WhiteboardActivityEntry[]>([])
 
   const [tool, setTool] = useState<ToolMode>('select')
   const [selectedIds, setSelectedIds] = useState<string[]>([])
+  const [editingId, setEditingId] = useState<string | null>(null)
+  const [editingText, setEditingText] = useState('')
+  const [spacePanning, setSpacePanning] = useState(false)
+  const [showAuthors, setShowAuthors] = useState(true)
+  const [rightPanel, setRightPanel] = useState<'none' | 'history' | 'activity' | 'sidekick'>('none')
+  const [actionNotice, setActionNotice] = useState<string | null>(null)
   const [zoom, setZoom] = useState(1)
   const [pan, setPan] = useState({ x: 0, y: 0 })
+
+  const principalKind = props.principalKind ?? 'human'
+  const historyOpen = rightPanel === 'history'
+  const setHistoryOpen = (updater: boolean | ((prev: boolean) => boolean)) => {
+    setRightPanel((prev) => {
+      const next = typeof updater === 'function' ? updater(prev === 'history') : updater
+      return next ? 'history' : prev === 'history' ? 'none' : prev
+    })
+  }
 
   const [freehandDraft, setFreehandDraft] = useState<WhiteboardPoint[] | null>(null)
   const [connectorDraft, setConnectorDraft] = useState<{
@@ -279,7 +326,6 @@ export function WhiteboardView(props: WhiteboardViewProps) {
   const [canRedo, setCanRedo] = useState(false)
   const [awareness, setAwareness] = useState<Record<string, WhiteboardAwarenessFrame>>({})
   const [streamConnected, setStreamConnected] = useState(false)
-  const [historyOpen, setHistoryOpen] = useState(false)
   const [attachModalOpen, setAttachModalOpen] = useState(false)
   const [attachNodeId, setAttachNodeId] = useState('')
   const [attachLabel, setAttachLabel] = useState<SmartCardLabel>('document')
@@ -335,6 +381,7 @@ export function WhiteboardView(props: WhiteboardViewProps) {
   const syncElementsFromDoc = useCallback(() => {
     if (!docRef.current) return
     setElements(readSceneElements(docRef.current))
+    setActivityLog(readBoardActivity(docRef.current))
   }, [])
 
   const initYjsDoc = useCallback(
@@ -531,14 +578,35 @@ export function WhiteboardView(props: WhiteboardViewProps) {
     streamRef.current?.subscribeNodes(visibleNodeIds)
   }, [elements, cardByElementId])
 
-  const mutateDoc = useCallback((fn: (elementsMap: Y.Map<Record<string, unknown>>, orderArray: Y.Array<string>) => void) => {
-    const doc = docRef.current
-    if (!doc) return
-    const elementsMap = doc.getMap<Record<string, unknown>>('elements')
-    const orderArray = doc.getArray<string>('order')
-    doc.transact(() => fn(elementsMap, orderArray), LOCAL_ORIGIN)
-    syncElementsFromDoc()
-  }, [syncElementsFromDoc])
+  const mutateDoc = useCallback(
+    (
+      fn: (elementsMap: Y.Map<Record<string, unknown>>, orderArray: Y.Array<string>) => void,
+      activity?: Omit<WhiteboardActivityEntry, 'id' | 'principalId' | 'principalName' | 'principalKind' | 'timestamp'>
+    ) => {
+      const doc = docRef.current
+      if (!doc) return
+      const elementsMap = doc.getMap<Record<string, unknown>>('elements')
+      const orderArray = doc.getArray<string>('order')
+      const activityArray = doc.getArray<WhiteboardActivityEntry>('activity')
+      doc.transact(() => {
+        fn(elementsMap, orderArray)
+        if (activity) {
+          activityArray.push([
+            {
+              id: `act_${crypto.randomUUID().slice(0, 8)}`,
+              ...activity,
+              principalId: props.principalId,
+              principalName: props.principalName,
+              principalKind,
+              timestamp: new Date().toISOString()
+            }
+          ])
+        }
+      }, LOCAL_ORIGIN)
+      syncElementsFromDoc()
+    },
+    [syncElementsFromDoc, props.principalId, props.principalName, principalKind]
+  )
 
   const createElementAt = useCallback(
     (
@@ -547,6 +615,8 @@ export function WhiteboardView(props: WhiteboardViewProps) {
       worldY: number,
       opts?: {
         text?: string
+        fill?: string
+        stroke?: string
         cardId?: string
         refNodeId?: string | null
         cardLabel?: SmartCardLabel
@@ -559,9 +629,11 @@ export function WhiteboardView(props: WhiteboardViewProps) {
         toElementId?: string | null
         points?: WhiteboardPoint[]
         strokeWidth?: number
+        autoEdit?: boolean
       }
     ) => {
       const id = opts?.id ?? `el_${crypto.randomUUID().slice(0, 8)}`
+      const now = new Date().toISOString()
       const defaults: Record<WhiteboardElementKind, { w: number; h: number; text: string; fill: string; stroke: string }> = {
         sticky: { w: 180, h: 120, text: 'Sticky note', fill: '#fef08a', stroke: '#ca8a04' },
         text: { w: 180, h: 40, text: 'Text block', fill: 'transparent', stroke: 'transparent' },
@@ -582,8 +654,17 @@ export function WhiteboardView(props: WhiteboardViewProps) {
         w: Math.round(opts?.w ?? d.w),
         h: Math.round(opts?.h ?? d.h),
         text: opts?.text ?? d.text,
-        fill: d.fill,
-        stroke: d.stroke
+        fill: opts?.fill ?? d.fill,
+        stroke: opts?.stroke ?? d.stroke,
+        fontSize: 'md',
+        createdBy: props.principalId,
+        createdByName: props.principalName,
+        createdByKind: principalKind,
+        createdAt: now,
+        updatedBy: props.principalId,
+        updatedByName: props.principalName,
+        updatedByKind: principalKind,
+        updatedAt: now
       }
       if (kind === 'connector') {
         element.endX = Math.round(opts?.endX ?? worldX + 140)
@@ -599,14 +680,29 @@ export function WhiteboardView(props: WhiteboardViewProps) {
       if (opts?.refNodeId !== undefined) element.refNodeId = opts.refNodeId
       if (opts?.cardLabel) element.cardLabel = opts.cardLabel
 
-      mutateDoc((elementsMap, orderArray) => {
-        elementsMap.set(id, element)
-        orderArray.push([id])
-      })
+      mutateDoc(
+        (elementsMap, orderArray) => {
+          elementsMap.set(id, element)
+          orderArray.push([id])
+        },
+        {
+          action: kind === 'smart_card' ? 'card_attached' : 'added',
+          elementId: id,
+          elementKind: kind,
+          summary:
+            kind === 'smart_card'
+              ? `Pinned card "${String(element.text || 'Smart Card').slice(0, 48)}"`
+              : `Added ${kind} "${String(element.text || kind).slice(0, 48)}"`
+        }
+      )
       setSelectedIds([id])
+      if (opts?.autoEdit && kind !== 'connector' && kind !== 'freehand' && kind !== 'smart_card') {
+        setEditingId(id)
+        setEditingText(String(element.text ?? ''))
+      }
       return id
     },
-    [mutateDoc]
+    [mutateDoc, props.principalId, props.principalName, principalKind]
   )
 
   const handleDeleteSelected = useCallback(async () => {
@@ -686,6 +782,22 @@ export function WhiteboardView(props: WhiteboardViewProps) {
       ) {
         return
       }
+      if (ev.code === 'Space' && !ev.repeat) {
+        ev.preventDefault()
+        setSpacePanning(true)
+        return
+      }
+      if ((ev.ctrlKey || ev.metaKey) && ev.key.toLowerCase() === 'z') {
+        ev.preventDefault()
+        if (ev.shiftKey) undoRef.current?.redo()
+        else undoRef.current?.undo()
+        return
+      }
+      if ((ev.ctrlKey || ev.metaKey) && ev.key.toLowerCase() === 'y') {
+        ev.preventDefault()
+        undoRef.current?.redo()
+        return
+      }
       if ((ev.key === 'Delete' || ev.key === 'Backspace') && selectedIds.length > 0) {
         ev.preventDefault()
         void handleDeleteSelected()
@@ -693,14 +805,43 @@ export function WhiteboardView(props: WhiteboardViewProps) {
         ev.preventDefault()
         handleDuplicateSelected()
       } else if (ev.key === 'Escape') {
+        setEditingId(null)
         setSelectedIds([])
         setTool('select')
         setSnapPreview(null)
         setMarqueeRect(null)
+      } else if (!ev.ctrlKey && !ev.metaKey && !ev.altKey) {
+        const key = ev.key.toLowerCase()
+        const shortcutMap: Record<string, ToolMode> = {
+          v: 'select',
+          h: 'pan',
+          n: 'sticky',
+          t: 'text',
+          r: 'rect',
+          o: 'ellipse',
+          d: 'diamond',
+          c: 'connector',
+          p: 'freehand',
+          f: 'frame'
+        }
+        if (key === 'k') {
+          ev.preventDefault()
+          setRightPanel((prev) => (prev === 'sidekick' ? 'none' : 'sidekick'))
+        } else if (shortcutMap[key]) {
+          ev.preventDefault()
+          setTool(shortcutMap[key]!)
+        }
       }
     }
+    const onKeyUp = (ev: KeyboardEvent) => {
+      if (ev.code === 'Space') setSpacePanning(false)
+    }
     window.addEventListener('keydown', onKeyDown)
-    return () => window.removeEventListener('keydown', onKeyDown)
+    window.addEventListener('keyup', onKeyUp)
+    return () => {
+      window.removeEventListener('keydown', onKeyDown)
+      window.removeEventListener('keyup', onKeyUp)
+    }
   }, [selectedIds.length, handleDeleteSelected, handleDuplicateSelected])
 
   const worldBounds = useMemo(() => {
@@ -793,7 +934,7 @@ export function WhiteboardView(props: WhiteboardViewProps) {
       return
     }
 
-    if (tool === 'pan' || e.button === 1 || e.altKey) {
+    if (tool === 'pan' || spacePanning || e.button === 1 || e.altKey) {
       dragRef.current = {
         kind: 'pan',
         startClientX: e.clientX,
@@ -1201,8 +1342,274 @@ export function WhiteboardView(props: WhiteboardViewProps) {
     props.onOpenDrawer(targetNode, targetNode.type === 'file' ? 'provenance' : 'chat')
   }
 
+  const startInlineEdit = (el: WhiteboardElement) => {
+    if (el.locked || el.kind === 'smart_card' || el.kind === 'connector' || el.kind === 'freehand') return
+    setEditingId(el.id)
+    setEditingText(el.text ?? '')
+  }
+
+  const commitInlineEdit = () => {
+    if (!editingId) return
+    const targetId = editingId
+    const nextText = editingText
+    setEditingId(null)
+    const now = new Date().toISOString()
+    mutateDoc(
+      (elementsMap) => {
+        const cur = elementsMap.get(targetId)
+        if (!cur) return
+        elementsMap.set(targetId, {
+          ...cur,
+          text: nextText,
+          updatedBy: props.principalId,
+          updatedByName: props.principalName,
+          updatedByKind: principalKind,
+          updatedAt: now
+        })
+      },
+      {
+        action: 'edited',
+        elementId: targetId,
+        summary: `Edited text: "${nextText.trim().slice(0, 48) || '(empty)'}"`
+      }
+    )
+  }
+
+  const updateSelectedStyle = (patch: { fill?: string; stroke?: string; fontSize?: 'sm' | 'md' | 'lg' }) => {
+    if (selectedIds.length === 0) return
+    const now = new Date().toISOString()
+    mutateDoc(
+      (elementsMap) => {
+        for (const id of selectedIds) {
+          const cur = elementsMap.get(id)
+          if (!cur || cur.locked === true) continue
+          elementsMap.set(id, {
+            ...cur,
+            ...patch,
+            updatedBy: props.principalId,
+            updatedByName: props.principalName,
+            updatedByKind: principalKind,
+            updatedAt: now
+          })
+        }
+      },
+      {
+        action: 'styled',
+        elementId: selectedIds[0],
+        summary: `Updated style on ${selectedIds.length} element${selectedIds.length > 1 ? 's' : ''}`
+      }
+    )
+  }
+
+  const reorderSelected = (direction: 'front' | 'back') => {
+    if (selectedIds.length === 0) return
+    const idSet = new Set(selectedIds)
+    mutateDoc((_elementsMap, orderArray) => {
+      const current = orderArray.toArray()
+      const rest = current.filter((id) => !idSet.has(id))
+      const picked = current.filter((id) => idSet.has(id))
+      const next = direction === 'front' ? [...rest, ...picked] : [...picked, ...rest]
+      orderArray.delete(0, orderArray.length)
+      orderArray.push(next)
+    })
+  }
+
+  const toggleSelectedLock = () => {
+    if (!selectedElement) return
+    const nextLocked = !selectedElement.locked
+    const now = new Date().toISOString()
+    mutateDoc((elementsMap) => {
+      const cur = elementsMap.get(selectedElement.id)
+      if (!cur) return
+      elementsMap.set(selectedElement.id, {
+        ...cur,
+        locked: nextLocked,
+        updatedBy: props.principalId,
+        updatedByName: props.principalName,
+        updatedByKind: principalKind,
+        updatedAt: now
+      })
+    })
+  }
+
+  const applyTemplate = (template: WhiteboardTemplate) => {
+    const idMap = new Map<string, string>()
+    const now = new Date().toISOString()
+    mutateDoc(
+      (elementsMap, orderArray) => {
+        for (const spec of template.elements) {
+          if (spec.kind === 'connector') continue
+          const id = `el_${crypto.randomUUID().slice(0, 8)}`
+          idMap.set(spec.localKey, id)
+          elementsMap.set(id, {
+            id,
+            kind: spec.kind,
+            x: spec.x,
+            y: spec.y,
+            w: spec.w,
+            h: spec.h,
+            text: spec.text,
+            fill: spec.fill ?? '#fef08a',
+            stroke: spec.stroke ?? '#ca8a04',
+            fontSize: 'md',
+            createdBy: props.principalId,
+            createdByName: props.principalName,
+            createdByKind: principalKind,
+            createdAt: now,
+            updatedBy: props.principalId,
+            updatedByName: props.principalName,
+            updatedByKind: principalKind,
+            updatedAt: now
+          })
+          orderArray.push([id])
+        }
+        for (const spec of template.elements) {
+          if (spec.kind !== 'connector') continue
+          const id = `el_${crypto.randomUUID().slice(0, 8)}`
+          const fromId = spec.fromKey ? idMap.get(spec.fromKey) ?? null : null
+          const toId = spec.toKey ? idMap.get(spec.toKey) ?? null : null
+          elementsMap.set(id, {
+            id,
+            kind: 'connector',
+            x: spec.x,
+            y: spec.y,
+            w: spec.w,
+            h: spec.h,
+            endX: spec.x + spec.w,
+            endY: spec.y + spec.h,
+            fromElementId: fromId,
+            toElementId: toId,
+            stroke: '#475569',
+            createdBy: props.principalId,
+            createdByName: props.principalName,
+            createdByKind: principalKind,
+            createdAt: now,
+            updatedBy: props.principalId,
+            updatedByName: props.principalName,
+            updatedByKind: principalKind,
+            updatedAt: now
+          })
+          orderArray.push([id])
+        }
+        if (idMap.size > 0) {
+          recomputeAttachedConnectors(elementsMap, new Set(idMap.values()))
+        }
+      },
+      {
+        action: 'template',
+        summary: `Applied template "${template.name}"`
+      }
+    )
+    setActionNotice(`Applied template: ${template.name}`)
+  }
+
+  const attachNodeAtPosition = async (node: NodeEnvelope, worldX?: number, worldY?: number) => {
+    if (!activeBoard) return
+    setBusy(true)
+    setError(null)
+    try {
+      const elementId = `el_${crypto.randomUUID().slice(0, 8)}`
+      const x = Math.round(worldX ?? (-pan.x + 260) / zoom + (elements.length % 5) * 32)
+      const y = Math.round(worldY ?? (-pan.y + 140) / zoom + (elements.length % 4) * 32)
+      const label = cardLabelForNodeType(node.type)
+      const card = await props.api.upsertWhiteboardCard(activeBoard.id, {
+        elementId,
+        refNodeId: node.id,
+        label,
+        x,
+        y,
+        w: 248,
+        h: 118
+      })
+      setCards((prev) => [...prev.filter((c) => c.id !== card.id), card])
+      createElementAt('smart_card', x, y, {
+        id: elementId,
+        w: 248,
+        h: 118,
+        cardId: card.id,
+        refNodeId: card.refNodeId,
+        cardLabel: label,
+        text: node.title || node.key
+      })
+      setActionNotice(`Pinned "${node.title || node.key}" onto the board.`)
+    } catch (err) {
+      setError(formatErrorSentence(err))
+    } finally {
+      setBusy(false)
+    }
+  }
+
+  const handleCanvasDrop = (ev: DragEvent<HTMLDivElement>) => {
+    ev.preventDefault()
+    const nodeId = ev.dataTransfer.getData('application/x-opendkg-node-id')
+    if (!nodeId) return
+    const target = props.nodes.find((n) => n.id === nodeId)
+    if (!target) return
+    const rect = ev.currentTarget.getBoundingClientRect()
+    const worldX = (ev.clientX - rect.left - pan.x) / zoom - 120
+    const worldY = (ev.clientY - rect.top - pan.y) / zoom - 55
+    void attachNodeAtPosition(target, worldX, worldY)
+  }
+
+  const convertSelectedToNode = async (targetType: 'task' | 'page') => {
+    if (!selectedElement || !props.projectId) return
+    const text = (selectedElement.text ?? '').trim()
+    if (!text) return
+    setBusy(true)
+    setError(null)
+    try {
+      const slug = text
+        .toLowerCase()
+        .replace(/[^a-z0-9]+/g, '-')
+        .replace(/^-|-$/g, '')
+        .slice(0, 36) || 'item'
+      const created =
+        targetType === 'task'
+          ? await props.api.createTask({
+              workspaceId: props.workspaceId,
+              projectId: props.projectId,
+              moduleId: props.moduleId,
+              title: text.slice(0, 120),
+              acceptanceCriteria: ['Created from Whiteboard sticky']
+            })
+          : await props.api.createNode({
+              workspaceId: props.workspaceId,
+              projectId: props.projectId,
+              moduleId: props.moduleId,
+              type: 'page',
+              key: `wb/${slug}-${Date.now().toString(36).slice(-4)}`,
+              title: text.slice(0, 120),
+              body: `# ${text}\n\nCreated from Whiteboard "${activeBoard?.title ?? 'Board'}".`,
+              status: 'draft'
+            })
+      await props.onNodesChanged()
+      setActionNotice(`Created ${targetType}: "${created.title}"`)
+    } catch (err) {
+      setError(formatErrorSentence(err))
+    } finally {
+      setBusy(false)
+    }
+  }
+
+  const focusElementOnCanvas = (elementId: string) => {
+    const el = elements.find((item) => item.id === elementId)
+    if (!el) return
+    const rect = canvasRef.current?.getBoundingClientRect()
+    const vw = rect && rect.width > 50 ? rect.width : 900
+    const vh = rect && rect.height > 50 ? rect.height : 560
+    const cx = el.x + el.w / 2
+    const cy = el.y + el.h / 2
+    setPan({ x: Math.round(vw / 2 - cx * zoom), y: Math.round(vh / 2 - cy * zoom) })
+    setSelectedIds([el.id])
+  }
+
   const beginMoveDrag = (ev: PointerEvent<HTMLElement | SVGElement>, el: WhiteboardElement) => {
     ev.stopPropagation()
+    if (editingId === el.id) return
+    if (el.locked) {
+      setSelectedIds([el.id])
+      return
+    }
     let nextSelected: string[]
     if (ev.shiftKey) {
       nextSelected = selectedSet.has(el.id) ? selectedIds.filter((id) => id !== el.id) : [...selectedIds, el.id]
@@ -1258,7 +1665,7 @@ export function WhiteboardView(props: WhiteboardViewProps) {
 
   return (
     <div className="h-full flex flex-col min-h-0 overflow-hidden" data-testid="whiteboard-view">
-      {/* Toolbar */}
+      {/* Top Bar */}
       <div
         className="px-3 py-2 border-b flex flex-wrap items-center justify-between gap-2 shrink-0"
         style={{ backgroundColor: 'var(--surface-1)', borderColor: 'var(--border)' }}
@@ -1291,43 +1698,47 @@ export function WhiteboardView(props: WhiteboardViewProps) {
 
           <div className="h-4 w-px mx-0.5" style={{ backgroundColor: 'var(--border)' }} />
 
-          {(
-            [
-              ['select', 'Select'],
-              ['pan', 'Pan'],
-              ['sticky', 'Sticky'],
-              ['text', 'Text'],
-              ['rect', 'Rect'],
-              ['ellipse', 'Ellipse'],
-              ['diamond', 'Diamond'],
-              ['connector', 'Connector'],
-              ['freehand', 'Pen'],
-              ['frame', 'Frame'],
-              ['smart_card', 'Smart Card']
-            ] as [ToolMode, string][]
-          ).map(([mode, label]) => (
-            <button
-              key={mode}
-              type="button"
-              onClick={() => {
-                if (mode === 'smart_card') {
-                  setAttachModalOpen(true)
-                  setTool('select')
-                } else {
-                  setTool(mode)
-                }
-              }}
-              aria-pressed={tool === mode}
-              className="px-2 py-1 rounded-[6px] border text-xs cursor-pointer"
-              style={{
-                backgroundColor: tool === mode ? 'var(--accent)' : 'var(--surface-2)',
-                borderColor: tool === mode ? 'var(--accent)' : 'var(--border)',
-                color: tool === mode ? '#fff' : 'var(--text-primary)'
-              }}
-            >
-              {label}
-            </button>
-          ))}
+          <button
+            type="button"
+            onClick={() => setRightPanel((p) => (p === 'sidekick' ? 'none' : 'sidekick'))}
+            aria-pressed={rightPanel === 'sidekick'}
+            className="px-2.5 py-1 rounded-[6px] border text-xs font-medium cursor-pointer"
+            style={{
+              backgroundColor: rightPanel === 'sidekick' ? 'var(--accent)' : 'var(--surface-2)',
+              borderColor: rightPanel === 'sidekick' ? 'var(--accent)' : 'var(--border)',
+              color: rightPanel === 'sidekick' ? '#fff' : 'var(--text-primary)'
+            }}
+          >
+            Drop Notes &amp; Cards (K)
+          </button>
+
+          <button
+            type="button"
+            onClick={() => setRightPanel((p) => (p === 'activity' ? 'none' : 'activity'))}
+            aria-pressed={rightPanel === 'activity'}
+            className="px-2.5 py-1 rounded-[6px] border text-xs cursor-pointer"
+            style={{
+              backgroundColor: rightPanel === 'activity' ? 'var(--accent)' : 'var(--surface-2)',
+              borderColor: rightPanel === 'activity' ? 'var(--accent)' : 'var(--border)',
+              color: rightPanel === 'activity' ? '#fff' : 'var(--text-primary)'
+            }}
+          >
+            Activity ({activityLog.length})
+          </button>
+
+          <button
+            type="button"
+            onClick={() => setShowAuthors((v) => !v)}
+            aria-pressed={showAuthors}
+            className="px-2 py-1 rounded-[6px] border text-xs cursor-pointer"
+            style={{
+              backgroundColor: showAuthors ? 'rgba(99, 102, 241, 0.14)' : 'var(--surface-2)',
+              borderColor: showAuthors ? 'var(--accent)' : 'var(--border)',
+              color: showAuthors ? 'var(--accent)' : 'var(--text-secondary)'
+            }}
+          >
+            Authors: {showAuthors ? 'On' : 'Off'}
+          </button>
         </div>
 
         <div className="flex flex-wrap items-center gap-1.5">
@@ -1470,6 +1881,23 @@ export function WhiteboardView(props: WhiteboardViewProps) {
         </div>
       )}
 
+      {actionNotice && (
+        <div
+          className="px-3 py-1.5 text-xs border-b flex items-center justify-between gap-2"
+          style={{ borderColor: 'var(--border)', backgroundColor: 'var(--surface-2)', color: 'var(--text-primary)' }}
+        >
+          <span>{actionNotice}</span>
+          <button
+            type="button"
+            onClick={() => setActionNotice(null)}
+            className="text-[11px] underline cursor-pointer"
+            style={{ color: 'var(--text-secondary)' }}
+          >
+            Dismiss
+          </button>
+        </div>
+      )}
+
       {selectedIds.length > 0 && (
         <div
           className="px-3 py-1.5 border-b flex flex-wrap items-center gap-2 text-xs"
@@ -1480,27 +1908,134 @@ export function WhiteboardView(props: WhiteboardViewProps) {
               <span className="font-mono uppercase" style={{ color: 'var(--text-secondary)' }}>
                 {selectedElement.kind} ({Math.round(selectedElement.w)}×{Math.round(selectedElement.h)})
               </span>
+              {selectedElement.createdByName && (
+                <span
+                  className="px-1.5 py-0.5 rounded text-[10px] border"
+                  style={{ borderColor: 'var(--border)', backgroundColor: 'var(--surface-1)', color: 'var(--text-secondary)' }}
+                >
+                  {selectedElement.createdByKind === 'agent' ? 'Agent' : 'By'} {selectedElement.updatedByName ?? selectedElement.createdByName}
+                </span>
+              )}
               {selectedElement.kind !== 'smart_card' &&
                 selectedElement.kind !== 'connector' &&
                 selectedElement.kind !== 'freehand' && (
-                  <input
-                    type="text"
-                    aria-label="Selected element text"
-                    value={selectedElement.text ?? ''}
-                    onChange={(e) => {
-                      const value = e.target.value
-                      mutateDoc((elementsMap) => {
-                        const cur = elementsMap.get(selectedElement.id)
-                        if (cur) elementsMap.set(selectedElement.id, { ...cur, text: value })
-                      })
-                    }}
-                    className="rounded-[6px] border px-2 py-0.5 text-xs"
-                    style={{
-                      backgroundColor: 'var(--surface-1)',
-                      borderColor: 'var(--border)',
-                      color: 'var(--text-primary)'
-                    }}
-                  />
+                  <>
+                    <input
+                      type="text"
+                      aria-label="Selected element text"
+                      value={selectedElement.text ?? ''}
+                      onChange={(e) => {
+                        const value = e.target.value
+                        const now = new Date().toISOString()
+                        mutateDoc((elementsMap) => {
+                          const cur = elementsMap.get(selectedElement.id)
+                          if (cur) {
+                            elementsMap.set(selectedElement.id, {
+                              ...cur,
+                              text: value,
+                              updatedBy: props.principalId,
+                              updatedByName: props.principalName,
+                              updatedByKind: principalKind,
+                              updatedAt: now
+                            })
+                          }
+                        })
+                      }}
+                      className="rounded-[6px] border px-2 py-0.5 text-xs min-w-[140px]"
+                      style={{
+                        backgroundColor: 'var(--surface-1)',
+                        borderColor: 'var(--border)',
+                        color: 'var(--text-primary)'
+                      }}
+                    />
+                    {/* Color swatches */}
+                    {selectedElement.kind !== 'text' && (
+                      <div className="flex items-center gap-1" aria-label="Color palette">
+                        {(selectedElement.kind === 'sticky' ? MIRO_STICKY_SWATCHES : MIRO_SHAPE_SWATCHES).map((sw) => (
+                          <button
+                            key={sw.id}
+                            type="button"
+                            title={sw.label}
+                            aria-label={`Color ${sw.label}`}
+                            onClick={() => updateSelectedStyle({ fill: sw.fill, stroke: sw.stroke })}
+                            className="w-4 h-4 rounded-full border cursor-pointer"
+                            style={{
+                              backgroundColor: sw.fill,
+                              borderColor: selectedElement.fill === sw.fill ? '#6366f1' : sw.stroke,
+                              boxShadow: selectedElement.fill === sw.fill ? '0 0 0 1.5px #6366f1' : undefined
+                            }}
+                          />
+                        ))}
+                      </div>
+                    )}
+                    {/* Font size */}
+                    <div className="flex items-center gap-0.5">
+                      {(['sm', 'md', 'lg'] as const).map((sz) => (
+                        <button
+                          key={sz}
+                          type="button"
+                          onClick={() => updateSelectedStyle({ fontSize: sz })}
+                          className="px-1.5 py-0.5 rounded border text-[10px] uppercase cursor-pointer"
+                          style={{
+                            borderColor: (selectedElement.fontSize ?? 'md') === sz ? 'var(--accent)' : 'var(--border)',
+                            color: (selectedElement.fontSize ?? 'md') === sz ? 'var(--accent)' : 'var(--text-secondary)'
+                          }}
+                        >
+                          {sz}
+                        </button>
+                      ))}
+                    </div>
+                  </>
+                )}
+              <button
+                type="button"
+                onClick={() => reorderSelected('front')}
+                className="px-1.5 py-0.5 rounded-[6px] border text-[11px] cursor-pointer"
+                style={{ borderColor: 'var(--border)', color: 'var(--text-secondary)' }}
+              >
+                Front
+              </button>
+              <button
+                type="button"
+                onClick={() => reorderSelected('back')}
+                className="px-1.5 py-0.5 rounded-[6px] border text-[11px] cursor-pointer"
+                style={{ borderColor: 'var(--border)', color: 'var(--text-secondary)' }}
+              >
+                Back
+              </button>
+              <button
+                type="button"
+                onClick={toggleSelectedLock}
+                className="px-1.5 py-0.5 rounded-[6px] border text-[11px] cursor-pointer"
+                style={{
+                  borderColor: selectedElement.locked ? 'var(--warning)' : 'var(--border)',
+                  color: selectedElement.locked ? 'var(--warning)' : 'var(--text-secondary)'
+                }}
+              >
+                {selectedElement.locked ? 'Unlock' : 'Lock'}
+              </button>
+              {(selectedElement.kind === 'sticky' || selectedElement.kind === 'rect' || selectedElement.kind === 'text') &&
+                (selectedElement.text ?? '').trim().length > 0 && (
+                  <>
+                    <button
+                      type="button"
+                      disabled={busy}
+                      onClick={() => void convertSelectedToNode('task')}
+                      className="px-1.5 py-0.5 rounded-[6px] border text-[11px] cursor-pointer"
+                      style={{ borderColor: 'var(--border)', color: 'var(--accent)' }}
+                    >
+                      → Task
+                    </button>
+                    <button
+                      type="button"
+                      disabled={busy}
+                      onClick={() => void convertSelectedToNode('page')}
+                      className="px-1.5 py-0.5 rounded-[6px] border text-[11px] cursor-pointer"
+                      style={{ borderColor: 'var(--border)', color: 'var(--accent)' }}
+                    >
+                      → Wiki
+                    </button>
+                  </>
                 )}
             </>
           ) : (
@@ -1527,8 +2062,70 @@ export function WhiteboardView(props: WhiteboardViewProps) {
         </div>
       )}
 
-      {/* Canvas + Optional History Panel */}
+      {/* Canvas + Optional Right Panel */}
       <div className="flex-1 flex min-h-0 overflow-hidden relative">
+        {/* Miro-style Floating Left Vertical Tool Rail */}
+        <div
+          role="toolbar"
+          aria-label="Whiteboard tools"
+          onPointerDown={(e) => e.stopPropagation()}
+          className="absolute left-3 top-1/2 -translate-y-1/2 z-30 flex flex-col gap-1 p-1.5 rounded-[12px] border shadow-lg"
+          style={{ backgroundColor: 'var(--surface-1)', borderColor: 'var(--border-strong)' }}
+        >
+          {(
+            [
+              ['select', 'Select', 'V', '↖'],
+              ['pan', 'Pan', 'H', '✋'],
+              ['sticky', 'Sticky', 'N', '🗒'],
+              ['text', 'Text', 'T', 'T'],
+              ['rect', 'Rect', 'R', '▭'],
+              ['ellipse', 'Ellipse', 'O', '◯'],
+              ['diamond', 'Diamond', 'D', '◇'],
+              ['connector', 'Connector', 'C', '↗'],
+              ['freehand', 'Pen', 'P', '✎'],
+              ['frame', 'Frame', 'F', '⊞'],
+              ['smart_card', 'Smart Card', 'K', '⬡']
+            ] as [ToolMode, string, string, string][]
+          ).map(([mode, label, shortcut, glyph]) => {
+            const active = tool === mode
+            return (
+              <button
+                key={mode}
+                type="button"
+                title={`${label} (${shortcut})`}
+                aria-label={label}
+                aria-pressed={active}
+                onClick={() => {
+                  if (mode === 'smart_card') {
+                    setAttachModalOpen(true)
+                    setTool('select')
+                  } else {
+                    setTool(mode)
+                  }
+                }}
+                className="group relative flex items-center justify-between gap-2 px-2 py-1.5 rounded-[8px] text-xs cursor-pointer transition-colors"
+                style={{
+                  backgroundColor: active ? 'var(--accent)' : 'transparent',
+                  color: active ? '#fff' : 'var(--text-primary)'
+                }}
+              >
+                <span className="flex items-center gap-1.5">
+                  <span className="w-4 text-center text-xs leading-none" aria-hidden="true">
+                    {glyph}
+                  </span>
+                  <span className="hidden xl:inline text-[11px] font-medium">{label}</span>
+                </span>
+                <span
+                  className="hidden xl:inline text-[10px] font-mono opacity-70"
+                  aria-hidden="true"
+                >
+                  {shortcut}
+                </span>
+              </button>
+            )
+          })}
+        </div>
+
         <div
           ref={canvasRef}
           role="region"
@@ -1537,6 +2134,21 @@ export function WhiteboardView(props: WhiteboardViewProps) {
           onPointerDown={handleCanvasPointerDown}
           onPointerMove={handleCanvasPointerMove}
           onPointerUp={handleCanvasPointerUp}
+          onDoubleClick={(e) => {
+            if (e.target !== e.currentTarget) return
+            const rect = e.currentTarget.getBoundingClientRect()
+            const worldX = (e.clientX - rect.left - pan.x) / zoom - 90
+            const worldY = (e.clientY - rect.top - pan.y) / zoom - 60
+            createElementAt('sticky', worldX, worldY, { text: '', autoEdit: true })
+            setTool('select')
+          }}
+          onDragOver={(e) => {
+            if (e.dataTransfer.types.includes('application/x-opendkg-node-id')) {
+              e.preventDefault()
+              e.dataTransfer.dropEffect = 'copy'
+            }
+          }}
+          onDrop={handleCanvasDrop}
           onWheel={(e) => {
             if (e.ctrlKey || e.metaKey) {
               e.preventDefault()
@@ -1547,7 +2159,7 @@ export function WhiteboardView(props: WhiteboardViewProps) {
             }
           }}
           className={`flex-1 relative overflow-hidden select-none ${
-            tool === 'pan' ? 'cursor-grab' : tool === 'select' ? 'cursor-default' : 'cursor-crosshair'
+            tool === 'pan' || spacePanning ? 'cursor-grab' : tool === 'select' ? 'cursor-default' : 'cursor-crosshair'
           }`}
           style={{
             backgroundColor: 'var(--bg)',
@@ -1561,10 +2173,69 @@ export function WhiteboardView(props: WhiteboardViewProps) {
             className="absolute top-2 left-2 z-10 px-2 py-0.5 rounded text-[11px] border pointer-events-none"
             style={{ backgroundColor: 'var(--surface-1)', borderColor: 'var(--border)', color: 'var(--text-secondary)' }}
           >
-            {streamConnected ? 'CRDT Live' : 'Local CRDT'} · {elements.length} elements
+            {streamConnected ? 'CRDT Live' : 'Local CRDT'} · {elements.length} elements · Double-click canvas for sticky · Hold Space to pan
             {selectedIds.length > 1 ? ` · ${selectedIds.length} selected` : ''}
             {elements.length > 2000 ? ' (consider splitting into frames or a second board)' : ''}
           </div>
+
+          {/* Empty-board Starter Overlay */}
+          {elements.length === 0 && (
+            <div
+              onPointerDown={(e) => e.stopPropagation()}
+              className="absolute inset-0 z-20 flex items-center justify-center pointer-events-none p-6"
+            >
+              <div
+                className="pointer-events-auto max-w-lg w-full rounded-[14px] border p-5 shadow-xl space-y-4"
+                style={{ backgroundColor: 'var(--surface-1)', borderColor: 'var(--border-strong)' }}
+              >
+                <div>
+                  <h2 className="text-sm font-semibold">Start collaborating on this board</h2>
+                  <p className="text-xs mt-1" style={{ color: 'var(--text-secondary)' }}>
+                    Double-click anywhere to drop a sticky note, drag Sidekick captures onto the canvas, or launch a starter template. Every human and AI agent edit is attributed automatically.
+                  </p>
+                </div>
+                <div className="flex flex-wrap gap-2">
+                  <button
+                    type="button"
+                    onClick={() => createElementAt('sticky', 220, 140, { text: '', autoEdit: true })}
+                    className="px-3 py-1.5 rounded-[6px] text-xs font-medium text-white cursor-pointer"
+                    style={{ backgroundColor: 'var(--accent)' }}
+                  >
+                    + New Sticky Note
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setRightPanel('sidekick')}
+                    className="px-3 py-1.5 rounded-[6px] border text-xs font-medium cursor-pointer"
+                    style={{ borderColor: 'var(--border)', color: 'var(--text-primary)', backgroundColor: 'var(--surface-2)' }}
+                  >
+                    Drop Sidekick Notes &amp; Wiki Cards
+                  </button>
+                </div>
+                <div className="space-y-1.5">
+                  <div className="text-[11px] uppercase tracking-wider font-semibold" style={{ color: 'var(--text-secondary)' }}>
+                    Starter Templates
+                  </div>
+                  <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
+                    {WHITEBOARD_TEMPLATES.map((tpl) => (
+                      <button
+                        key={tpl.id}
+                        type="button"
+                        onClick={() => applyTemplate(tpl)}
+                        className="text-left rounded-[8px] border p-2.5 space-y-1 cursor-pointer hover:opacity-90"
+                        style={{ backgroundColor: 'var(--surface-2)', borderColor: 'var(--border)' }}
+                      >
+                        <div className="text-xs font-semibold leading-snug">{tpl.name}</div>
+                        <div className="text-[11px] leading-snug" style={{ color: 'var(--text-secondary)' }}>
+                          {tpl.description}
+                        </div>
+                      </button>
+                    ))}
+                  </div>
+                </div>
+              </div>
+            </div>
+          )}
 
           {/* World transform layer */}
           <div
@@ -1820,24 +2491,67 @@ export function WhiteboardView(props: WhiteboardViewProps) {
                   )
                 }
 
+                const authorLabel = el.updatedByName ?? el.createdByName
+                const authorIsAgent = (el.updatedByKind ?? el.createdByKind) === 'agent'
+                const authorBadge =
+                  showAuthors && authorLabel ? (
+                    <span
+                      data-testid={`wb-author-${el.id}`}
+                      className="absolute -bottom-2.5 right-1.5 px-1.5 py-0.2 rounded-full border text-[9px] font-medium pointer-events-none whitespace-nowrap shadow-xs"
+                      style={{
+                        backgroundColor: authorIsAgent ? '#312e81' : 'var(--surface-1)',
+                        borderColor: authorIsAgent ? '#6366f1' : 'var(--border-strong)',
+                        color: authorIsAgent ? '#e0e7ff' : 'var(--text-secondary)'
+                      }}
+                    >
+                      {authorIsAgent ? 'Agent · ' : ''}
+                      {authorLabel}
+                    </span>
+                  ) : null
+
+                const fontSizePx = el.fontSize === 'lg' ? '15px' : el.fontSize === 'sm' ? '11px' : '13px'
+                const isEditingThis = editingId === el.id
+
                 if (el.kind === 'frame') {
                   return (
                     <div
                       key={el.id}
                       onPointerDown={onElementPointerDown}
+                      onDoubleClick={(ev) => {
+                        ev.stopPropagation()
+                        startInlineEdit(el)
+                      }}
                       className="absolute rounded-[10px] border-2 border-dashed p-2 cursor-move"
                       style={{
                         left: el.x,
                         top: el.y,
                         width: el.w,
                         height: el.h,
-                        borderColor: isSelected ? 'var(--accent)' : '#64748b',
+                        borderColor: isSelected ? 'var(--accent)' : el.stroke ?? '#64748b',
                         backgroundColor: 'rgba(148, 163, 184, 0.08)'
                       }}
                     >
-                      <div className="text-xs font-semibold" style={{ color: 'var(--text-secondary)' }}>
-                        {el.text ?? 'Frame'}
-                      </div>
+                      {isEditingThis ? (
+                        <input
+                          autoFocus
+                          type="text"
+                          aria-label="Edit frame title"
+                          value={editingText}
+                          onChange={(e) => setEditingText(e.target.value)}
+                          onBlur={commitInlineEdit}
+                          onKeyDown={(e) => {
+                            if (e.key === 'Enter') commitInlineEdit()
+                            if (e.key === 'Escape') setEditingId(null)
+                          }}
+                          className="w-full bg-transparent text-xs font-semibold outline-none border-b"
+                          style={{ borderColor: 'var(--accent)', color: 'var(--text-primary)' }}
+                        />
+                      ) : (
+                        <div className="text-xs font-semibold" style={{ color: 'var(--text-secondary)' }}>
+                          {el.text ?? 'Frame'}
+                        </div>
+                      )}
+                      {authorBadge}
                       {resizeOverlay}
                     </div>
                   )
@@ -1848,17 +2562,42 @@ export function WhiteboardView(props: WhiteboardViewProps) {
                     <div
                       key={el.id}
                       onPointerDown={onElementPointerDown}
-                      className="absolute px-2 py-1 text-sm font-medium cursor-move rounded"
+                      onDoubleClick={(ev) => {
+                        ev.stopPropagation()
+                        startInlineEdit(el)
+                      }}
+                      className="absolute px-2 py-1 font-medium cursor-move rounded"
                       style={{
                         left: el.x,
                         top: el.y,
                         width: el.w,
                         minHeight: el.h,
+                        fontSize: fontSizePx,
                         outline: isSelected ? '2px solid var(--accent)' : 'none',
                         color: 'var(--text-primary)'
                       }}
                     >
-                      {el.text ?? 'Text'}
+                      {isEditingThis ? (
+                        <textarea
+                          autoFocus
+                          aria-label="Edit text element"
+                          value={editingText}
+                          onChange={(e) => setEditingText(e.target.value)}
+                          onBlur={commitInlineEdit}
+                          onKeyDown={(e) => {
+                            if (e.key === 'Enter' && !e.shiftKey) {
+                              e.preventDefault()
+                              commitInlineEdit()
+                            }
+                            if (e.key === 'Escape') setEditingId(null)
+                          }}
+                          className="w-full h-full bg-transparent resize-none outline-none"
+                          style={{ fontSize: fontSizePx, color: 'var(--text-primary)' }}
+                        />
+                      ) : (
+                        <div className="whitespace-pre-wrap break-words">{el.text ?? 'Text'}</div>
+                      )}
+                      {authorBadge}
                       {resizeOverlay}
                     </div>
                   )
@@ -1873,12 +2612,17 @@ export function WhiteboardView(props: WhiteboardViewProps) {
                     key={el.id}
                     data-testid={`wb-element-${el.id}`}
                     onPointerDown={onElementPointerDown}
-                    className="absolute flex items-center justify-center p-2 text-xs font-medium cursor-move shadow-sm"
+                    onDoubleClick={(ev) => {
+                      ev.stopPropagation()
+                      startInlineEdit(el)
+                    }}
+                    className="absolute flex items-center justify-center p-2.5 font-medium cursor-move shadow-sm"
                     style={{
                       left: el.x,
                       top: el.y,
                       width: el.w,
                       height: el.h,
+                      fontSize: fontSizePx,
                       borderRadius: isEllipse ? '9999px' : isSticky ? '4px' : '8px',
                       transform: isDiamond ? 'rotate(45deg)' : undefined,
                       backgroundColor: el.fill ?? (isSticky ? '#fef08a' : '#e0f2fe'),
@@ -1886,9 +2630,35 @@ export function WhiteboardView(props: WhiteboardViewProps) {
                       color: '#0f172a'
                     }}
                   >
-                    <span style={{ transform: isDiamond ? 'rotate(-45deg)' : undefined }} className="text-center break-words">
-                      {el.text ?? ''}
-                    </span>
+                    {isEditingThis ? (
+                      <textarea
+                        autoFocus
+                        aria-label="Inline element editor"
+                        value={editingText}
+                        onChange={(e) => setEditingText(e.target.value)}
+                        onBlur={commitInlineEdit}
+                        onKeyDown={(e) => {
+                          if (e.key === 'Enter' && !e.shiftKey) {
+                            e.preventDefault()
+                            commitInlineEdit()
+                          }
+                          if (e.key === 'Escape') setEditingId(null)
+                        }}
+                        style={{
+                          transform: isDiamond ? 'rotate(-45deg)' : undefined,
+                          fontSize: fontSizePx
+                        }}
+                        className="w-full h-full bg-transparent text-center resize-none outline-none text-[#0f172a]"
+                      />
+                    ) : (
+                      <span
+                        style={{ transform: isDiamond ? 'rotate(-45deg)' : undefined }}
+                        className="text-center whitespace-pre-wrap break-words overflow-hidden"
+                      >
+                        {el.text || (isSticky ? 'Double-click to type…' : '')}
+                      </span>
+                    )}
+                    {!isDiamond && authorBadge}
                     {resizeOverlay}
                   </div>
                 )
@@ -1989,6 +2759,27 @@ export function WhiteboardView(props: WhiteboardViewProps) {
             </svg>
           </div>
         </div>
+
+        {/* Sidekick & Workspace Drop Drawer */}
+        {rightPanel === 'sidekick' && (
+          <WhiteboardSidekickDrawer
+            nodes={props.nodes}
+            busy={busy}
+            onAttachNode={(node) => void attachNodeAtPosition(node)}
+            onClose={() => setRightPanel('none')}
+          />
+        )}
+
+        {/* Board Activity & Authors Panel */}
+        {rightPanel === 'activity' && (
+          <WhiteboardActivityPanel
+            entries={activityLog}
+            showAuthors={showAuthors}
+            onToggleShowAuthors={() => setShowAuthors((v) => !v)}
+            onFocusElement={focusElementOnCanvas}
+            onClose={() => setRightPanel('none')}
+          />
+        )}
 
         {/* Snapshot History Panel */}
         {historyOpen && (
