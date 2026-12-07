@@ -54,6 +54,8 @@ import { handleGraphComputerRoutes } from './routes/graph-computer.js'
 import { handleLedgerRollbackGroup } from './routes/ledger-rollback-group.js'
 import { handleLedgerVerify } from './routes/ledger-verify.js'
 import { handleMemoryRoutes, resolveNodeProvenance } from './routes/memory.js'
+import { createAiHarnessController } from './ai-harnesses.js'
+import { handleAiHarnessRoutes } from './routes/ai-harnesses.js'
 import { createRelayController, handleRelayRoutes } from './routes/relay.js'
 import { handleNotebookRoutes } from './routes/notebooks.js'
 import { handleTaskDelegationRoutes } from './routes/tasks-delegation.js'
@@ -196,6 +198,10 @@ export function createApiServer(options: ApiOptions): Server {
     initialMode: options.initialDkgTransportMode,
     initialRelayUrl: options.initialRelayUrl,
     fetchImpl: options.relayFetch
+  })
+  const harnessController = createAiHarnessController({
+    dataDir: options.relayDataDir,
+    detectOptions: options.aiHarnessDetectOptions
   })
 
   const server = createServer((request, response) => {
@@ -453,6 +459,18 @@ export function createApiServer(options: ApiOptions): Server {
           url,
           principal,
           relayController
+        })
+      ) {
+        return
+      }
+
+      if (
+        await handleAiHarnessRoutes({
+          request,
+          response,
+          url,
+          principal,
+          harnessController
         })
       ) {
         return

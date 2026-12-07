@@ -75,6 +75,15 @@ export interface ApiOptions {
   readonly initialRelayUrl?: string
   /** Optional fetch implementation override for relay health/ruleset calls in tests. */
   readonly relayFetch?: typeof fetch
+  /** Optional overrides for ToS-safe AI harness auto-detection (used in tests). */
+  readonly aiHarnessDetectOptions?: {
+    apiBaseUrl?: string
+    workspaceDir?: string
+    fetchImpl?: typeof fetch
+    commandExistsFn?: (cmd: string) => boolean
+    homeDir?: string
+    env?: NodeJS.ProcessEnv
+  }
   readonly notebooks?: NotebookStore
   readonly whiteboards?: WhiteboardStore
   readonly whiteboardHub?: WhiteboardHub
