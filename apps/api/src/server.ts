@@ -53,6 +53,7 @@ import { handleGraphComputerRoutes } from './routes/graph-computer.js'
 import { handleLedgerRollbackGroup } from './routes/ledger-rollback-group.js'
 import { handleLedgerVerify } from './routes/ledger-verify.js'
 import { handleMemoryRoutes, resolveNodeProvenance } from './routes/memory.js'
+import { createRelayController, handleRelayRoutes } from './routes/relay.js'
 import { handleNotebookRoutes } from './routes/notebooks.js'
 import { handleTaskDelegationRoutes } from './routes/tasks-delegation.js'
 import { handleWhiteboardRoutes } from './routes/whiteboards.js'
@@ -189,6 +190,12 @@ export function createApiServer(options: ApiOptions): Server {
 
   let effectiveFederationEngine = options.federationEngine
   let bootstrapInFlight = false
+  const relayController = createRelayController({
+    dataDir: options.relayDataDir,
+    initialMode: options.initialDkgTransportMode,
+    initialRelayUrl: options.initialRelayUrl,
+    fetchImpl: options.relayFetch
+  })
 
   const server = createServer((request, response) => {
     if (options.corsOrigin) {
@@ -303,7 +310,7 @@ export function createApiServer(options: ApiOptions): Server {
         getGraphComputer
       }
 
-      if (request.method === 'GET' && url.pathname === '/healthz') {
+      if (request.method === 'GET' && (url.pathname === '/healthz' || url.pathname === '/api/health')) {
         sendJson(response, 200, { status: 'ok', version: options.version })
         return
       }
@@ -435,6 +442,18 @@ export function createApiServer(options: ApiOptions): Server {
           },
           memberships: enriched
         })
+        return
+      }
+
+      if (
+        await handleRelayRoutes({
+          request,
+          response,
+          url,
+          principal,
+          relayController
+        })
+      ) {
         return
       }
 

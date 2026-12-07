@@ -31,6 +31,7 @@ import {
   type DbHandle
 } from '@opendkg/db'
 import {
+  CloudflareRelayDkgAdapter,
   FakeDkgAdapter,
   FederationSyncEngine,
   GraphComputerClient,
@@ -173,6 +174,10 @@ export async function serve(options: ServeOptions = {}): Promise<ServeHandle> {
   const aiSettings = createAiSettingsStore(handle)
   const storage = createObjectStorageFromEnv()
   const dkgUrl = options.dkgUrl ?? process.env.DKG_URL
+  const dkgMode = (process.env.DKG_MODE ?? '').trim().toLowerCase()
+  const relayDataDir = databaseUrl.startsWith('postgres')
+    ? process.cwd()
+    : dirname(resolve(databaseUrl.replace(/^file:/, '')))
   const adapter =
     options.dkgAdapter ??
     (dkgUrl
@@ -181,7 +186,13 @@ export async function serve(options: ServeOptions = {}): Promise<ServeHandle> {
           apiKey: options.dkgApiKey ?? process.env.DKG_API_KEY ?? process.env.DKG_TOKEN,
           apiMode: process.env.DKG_API_MODE === 'legacy' ? 'legacy' : 'v10-edge'
         })
-      : new FakeDkgAdapter())
+      : dkgMode === 'local'
+        ? new FakeDkgAdapter()
+        : new CloudflareRelayDkgAdapter({
+            relayUrl: process.env.DKG_RELAY_URL,
+            apiKey: process.env.DKG_RELAY_TOKEN ?? process.env.DKG_API_KEY,
+            encryptionKey: process.env.DKG_WORKSPACE_E2EE_KEY
+          }))
   const memory = new MemoryService(memoryStore, adapter)
   const graphComputer = new GraphComputerClient({
     baseUrl: dkgUrl,
@@ -226,6 +237,9 @@ export async function serve(options: ServeOptions = {}): Promise<ServeHandle> {
         .filter(Boolean),
     allowInsecureFederationDev:
       options.allowInsecureFederationDev ?? process.env.FEDERATION_ALLOW_INSECURE_DEV === 'true',
+    relayDataDir,
+    initialDkgTransportMode: dkgUrl ? 'local-node' : 'cloud-relay',
+    initialRelayUrl: process.env.DKG_RELAY_URL,
     notebooks,
     whiteboards,
     documents,

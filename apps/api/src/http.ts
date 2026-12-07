@@ -67,6 +67,14 @@ export interface ApiOptions {
   readonly allowInsecureFederationDev?: boolean
   /** Optional one-time setup token required for non-loopback first-run bootstrap requests. */
   readonly bootstrapToken?: string
+  /** Optional directory for persisting thin-layer relay settings and cached Blackbox ruleset. */
+  readonly relayDataDir?: string
+  /** Optional initial DKG transport mode (defaults to `'cloud-relay'`). */
+  readonly initialDkgTransportMode?: 'cloud-relay' | 'byo-remote' | 'local-node'
+  /** Optional initial OpenDKG Cloud Relay URL (defaults to `https://relay.opendkg.org`). */
+  readonly initialRelayUrl?: string
+  /** Optional fetch implementation override for relay health/ruleset calls in tests. */
+  readonly relayFetch?: typeof fetch
   readonly notebooks?: NotebookStore
   readonly whiteboards?: WhiteboardStore
   readonly whiteboardHub?: WhiteboardHub

@@ -114,6 +114,8 @@ const server = createApiServer({
     .map((s) => s.trim())
     .filter(Boolean),
   allowInsecureFederationDev: process.env.FEDERATION_ALLOW_INSECURE_DEV === 'true',
+  initialDkgTransportMode: process.env.DKG_URL ? 'local-node' : 'cloud-relay',
+  initialRelayUrl: process.env.DKG_RELAY_URL,
   notebooks,
   whiteboards,
   documents,
