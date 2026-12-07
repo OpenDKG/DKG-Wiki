@@ -6,6 +6,22 @@ import { redactSensitiveContent } from './http-adapter.js'
 export const DEFAULT_WIKI_RELAY_URL = 'https://relay.opendkg.org'
 const E2EE_PREFIX = 'e2ee:aes256gcm:v1:'
 
+export type DkgTransportMode = 'cloud-relay' | 'byo-remote' | 'local-node'
+
+export interface RelayHealthSnapshot {
+  ok: boolean
+  relayUrl: string
+  service?: string
+  version?: string
+  findingsCount?: number
+  verifiedRules?: number
+  downloadedTriples?: number
+  graphAssets?: number
+  contextGraphId?: string
+  checkedAt: string
+  error?: string
+}
+
 export interface CloudflareRelayDkgAdapterOptions {
   /** Base URL of the OpenDKG Cloudflare Relay (default `https://relay.opendkg.org`). */
   relayUrl?: string
@@ -23,7 +39,7 @@ export interface CloudflareRelayDkgAdapterOptions {
   timeoutMs?: number
 }
 
-function assertSafeRelayUrl(rawUrl: string): string {
+export function assertSafeRelayUrl(rawUrl: string): string {
   const parsed = new URL(rawUrl.trim())
   const isLoopback =
     parsed.hostname === '127.0.0.1' ||
@@ -76,6 +92,7 @@ export class CloudflareRelayDkgAdapter implements DkgAdapter {
   private readonly fetchImpl: typeof fetch
   private readonly timeoutMs: number
   private readonly localWorking = new Map<string, string>()
+  private lastHealth: RelayHealthSnapshot | null = null
 
   constructor(options: CloudflareRelayDkgAdapterOptions = {}) {
     this.relayUrl = assertSafeRelayUrl(options.relayUrl || DEFAULT_WIKI_RELAY_URL)
@@ -83,6 +100,52 @@ export class CloudflareRelayDkgAdapter implements DkgAdapter {
     this.encryptionKey = options.encryptionKey?.trim() || undefined
     this.fetchImpl = options.fetchImpl ?? fetch
     this.timeoutMs = options.timeoutMs ?? 10_000
+  }
+
+  public getLastHealth(): RelayHealthSnapshot | null {
+    return this.lastHealth
+  }
+
+  public async checkHealth(): Promise<RelayHealthSnapshot> {
+    const checkedAt = new Date().toISOString()
+    try {
+      const res = await this.requestJson('/v1/health')
+      if (!res.ok || res.data.ok !== true) {
+        this.lastHealth = {
+          ok: false,
+          relayUrl: this.relayUrl,
+          checkedAt,
+          error: `HTTP ${res.status}`
+        }
+        return this.lastHealth
+      }
+      const stats =
+        res.data.networkStats && typeof res.data.networkStats === 'object'
+          ? (res.data.networkStats as Record<string, unknown>)
+          : undefined
+      this.lastHealth = {
+        ok: true,
+        relayUrl: this.relayUrl,
+        service: typeof res.data.service === 'string' ? res.data.service : 'opendkg-relay',
+        version: typeof res.data.version === 'string' ? res.data.version : undefined,
+        findingsCount: typeof res.data.findingsCount === 'number' ? res.data.findingsCount : 0,
+        verifiedRules: typeof stats?.verifiedRules === 'number' ? stats.verifiedRules : undefined,
+        downloadedTriples:
+          typeof stats?.downloadedTriples === 'number' ? stats.downloadedTriples : undefined,
+        graphAssets: typeof stats?.graphAssets === 'number' ? stats.graphAssets : undefined,
+        contextGraphId: typeof stats?.contextGraphId === 'string' ? stats.contextGraphId : undefined,
+        checkedAt
+      }
+      return this.lastHealth
+    } catch (err) {
+      this.lastHealth = {
+        ok: false,
+        relayUrl: this.relayUrl,
+        checkedAt,
+        error: err instanceof Error ? err.message : String(err)
+      }
+      return this.lastHealth
+    }
   }
 
   private encodeOutbound(content: string): string {
