@@ -1392,6 +1392,90 @@ export class ApiClient {
   exportWorkflowN8n(workflowId: string): Promise<Record<string, unknown>> {
     return this.request(`/api/v1/workflows/${encodeURIComponent(workflowId)}/export-n8n`)
   }
+
+  getSidekickStatus(): Promise<SidekickStatusDto> {
+    return this.request('/api/v1/sidekick/status')
+  }
+
+  updateSidekickSettings(input: { url?: string; token?: string; clearToken?: boolean }): Promise<SidekickStatusDto> {
+    return this.request('/api/v1/sidekick/settings', {
+      method: 'PATCH',
+      body: JSON.stringify(input)
+    })
+  }
+
+  pushToSidekick(input: {
+    workspaceId?: string
+    nodeId?: string
+    mode?: 'note' | 'sticky' | 'plan' | 'reminder' | 'handoff'
+    title?: string
+    body?: string
+    tags?: string[]
+  }): Promise<{ ok: boolean; sidekickUrl?: string; sidekickItemId?: string; error?: string }> {
+    return this.request('/api/v1/sidekick/push', {
+      method: 'POST',
+      body: JSON.stringify(input)
+    })
+  }
+
+  pullFromSidekick(input: {
+    workspaceId: string
+    projectId: string
+    moduleId?: string | null
+  }): Promise<{ ok: boolean; pulled: number; updated: number; pushedBack: number; error?: string }> {
+    return this.request('/api/v1/sidekick/pull', {
+      method: 'POST',
+      body: JSON.stringify(input)
+    })
+  }
+
+  syncWithSidekick(input: {
+    workspaceId: string
+    projectId: string
+    moduleId?: string | null
+  }): Promise<{ ok: boolean; mode?: string; pulled: number; updated: number; pushedBack: number; error?: string }> {
+    return this.request('/api/v1/sidekick/sync', {
+      method: 'POST',
+      body: JSON.stringify(input)
+    })
+  }
+
+  sidekickChat(input: {
+    workspaceId: string
+    projectId: string
+    moduleId?: string | null
+    prompt: string
+    tools?: string[]
+  }): Promise<SidekickChatResponseDto> {
+    return this.request('/api/v1/sidekick/chat', {
+      method: 'POST',
+      body: JSON.stringify(input)
+    })
+  }
+}
+
+export interface SidekickStatusDto {
+  url: string
+  reachable: boolean
+  hasToken: boolean
+  version?: string
+  lastError?: string
+  checkedAt: string
+}
+
+export interface SidekickChatResponseDto {
+  reply: string
+  provider: string
+  usedSidekickAi: boolean
+  citations: Array<{ id: string; type: string; key: string; title: string; status: string }>
+  executedActions: Array<{
+    tool: string
+    label: string
+    ok: boolean
+    nodeId?: string
+    sidekickItemId?: string
+    detail?: string
+  }>
 }
 
 export interface WorkflowGraphNodeDto {

@@ -264,6 +264,30 @@ export function NotesGridView(props: NotesGridViewProps) {
     }
   }
 
+  const sendNoteToSidekick = async (note: EnrichedNoteItem) => {
+    setBusy(true)
+    setError(null)
+    setNotice(null)
+    try {
+      const res = await props.api.pushToSidekick({
+        workspaceId: props.workspaceId,
+        nodeId: note.id,
+        mode: 'note',
+        title: note.title || note.key,
+        body: note.body || ''
+      })
+      if (res.ok) {
+        setNotice(`Sent "${note.title || note.key}" to DKG Sidekick.`)
+      } else {
+        setError(res.error ?? 'Could not reach DKG Sidekick.')
+      }
+    } catch (err) {
+      setError(formatErrorSentence(err))
+    } finally {
+      setBusy(false)
+    }
+  }
+
   const renderCard = (note: EnrichedNoteItem, pinnedIdx?: number) => {
     const pinned = note.meta.pinned === true
     const manualTags = Array.isArray(note.meta.tags) ? (note.meta.tags as string[]) : []
@@ -447,6 +471,16 @@ export function NotesGridView(props: NotesGridViewProps) {
               title="Convert note into a Task on the board"
             >
               → Task
+            </button>
+            <button
+              type="button"
+              disabled={busy}
+              onClick={() => void sendNoteToSidekick(note)}
+              className="cursor-pointer"
+              style={{ color: 'var(--accent)' }}
+              title="Send this note back to your floating DKG Sidekick desktop companion"
+            >
+              → Sidekick
             </button>
             <button
               type="button"

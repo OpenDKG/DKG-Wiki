@@ -15,6 +15,7 @@ import { connectWorkspaceStream, type StreamStatus } from './api/ws'
 import { AuthGate } from './components/AuthGate'
 import { CommandPalette } from './components/CommandPalette'
 import { ContextDrawer, type DrawerTab } from './components/ContextDrawer'
+import { SidekickChatDrawer } from './components/SidekickChatDrawer'
 import { Sidebar } from './components/Sidebar'
 import { Topbar } from './components/Topbar'
 import { useKeyboardShortcuts } from './hooks/useKeyboardShortcuts'
@@ -75,6 +76,7 @@ export function App() {
   const [drawerTab, setDrawerTab] = useState<DrawerTab>('chat')
   const [drawerNode, setDrawerNode] = useState<NodeEnvelope | null>(null)
   const [drawerTelemetry, setDrawerTelemetry] = useState<NodeSyncTelemetry | null>(null)
+  const [sidekickChatOpen, setSidekickChatOpen] = useState(false)
 
   const [streamStatus, setStreamStatus] = useState<StreamStatus>('disconnected')
   const [streamGapNotice, setStreamGapNotice] = useState<string | null>(null)
@@ -422,6 +424,8 @@ export function App() {
         onOpenPalette={() => setPaletteOpen(true)}
         onToggleTheme={() => setTheme((prev) => (prev === 'dark' ? 'light' : 'dark'))}
         onToggleShortcuts={() => setShortcutsOpen((prev) => !prev)}
+        sidekickChatOpen={sidekickChatOpen}
+        onToggleSidekickChat={() => setSidekickChatOpen((prev) => !prev)}
         onSignOut={() => {
           localStorage.removeItem(TOKEN_STORAGE_KEY)
           setToken(null)
@@ -668,6 +672,16 @@ export function App() {
             />
           )}
         </main>
+
+        <SidekickChatDrawer
+          open={sidekickChatOpen}
+          api={api}
+          workspaceId={selectedWorkspaceId}
+          projectId={selectedProjectId}
+          moduleId={selectedModuleId}
+          onClose={() => setSidekickChatOpen(false)}
+          onWorkspaceChanged={refreshWorkspace}
+        />
 
         <ContextDrawer
           open={drawerOpen}

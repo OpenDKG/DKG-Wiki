@@ -4,6 +4,7 @@ import { formatErrorSentence, type ApiClient } from '../api/client'
 import type { AgentRow, MemberRow, ModuleRow, ModuleSubscriptionRow, ProjectRow, PublicInvitationRow, Role } from '../api/types'
 import { AiHarnessCard } from '../components/AiHarnessCard'
 import { RelaySyncCard } from '../components/RelaySyncCard'
+import { SidekickBridgeCard } from '../components/SidekickBridgeCard'
 
 interface SettingsViewProps {
   api: ApiClient
@@ -321,6 +322,15 @@ export function SettingsView(props: SettingsViewProps) {
 
       {/* ToS-Safe AI Provider & Harness Auto-Detection */}
       <AiHarnessCard api={props.api} />
+
+      {/* DKG Sidekick Two-Way Bridge */}
+      <SidekickBridgeCard
+        api={props.api}
+        workspaceId={props.workspaceId}
+        projectId={props.projectId}
+        moduleId={null}
+        onSynced={props.onUpdated}
+      />
 
       {/* Connect DKG Sidekick & AI Agents (MCP) */}
       {props.activeToken && (

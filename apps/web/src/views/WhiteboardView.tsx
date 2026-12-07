@@ -1591,6 +1591,29 @@ export function WhiteboardView(props: WhiteboardViewProps) {
     }
   }
 
+  const sendSelectedToSidekick = async () => {
+    if (!selectedElement) return
+    const text = (selectedElement.text ?? '').trim()
+    if (!text) return
+    setBusy(true)
+    setError(null)
+    try {
+      const res = await props.api.pushToSidekick({
+        workspaceId: props.workspaceId,
+        mode: selectedElement.kind === 'sticky' ? 'sticky' : 'note',
+        title: text.slice(0, 80),
+        body: text,
+        tags: ['from-whiteboard']
+      })
+      if (res.ok) setActionNotice(`Sent "${text.slice(0, 48)}" to DKG Sidekick.`)
+      else setError(res.error ?? 'Could not reach DKG Sidekick.')
+    } catch (err) {
+      setError(formatErrorSentence(err))
+    } finally {
+      setBusy(false)
+    }
+  }
+
   const focusElementOnCanvas = (elementId: string) => {
     const el = elements.find((item) => item.id === elementId)
     if (!el) return
@@ -2034,6 +2057,16 @@ export function WhiteboardView(props: WhiteboardViewProps) {
                       style={{ borderColor: 'var(--border)', color: 'var(--accent)' }}
                     >
                       → Wiki
+                    </button>
+                    <button
+                      type="button"
+                      disabled={busy}
+                      onClick={() => void sendSelectedToSidekick()}
+                      title="Send this sticky/note directly to your floating DKG Sidekick desktop companion"
+                      className="px-1.5 py-0.5 rounded-[6px] border text-[11px] cursor-pointer"
+                      style={{ borderColor: 'var(--border)', color: 'var(--accent)' }}
+                    >
+                      → Sidekick
                     </button>
                   </>
                 )}

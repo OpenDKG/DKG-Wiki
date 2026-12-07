@@ -47,6 +47,7 @@ import { handleAgentsExtra } from './routes/agents-extra.js'
 import { handleAnalyticsRoutes } from './routes/analytics.js'
 import { handleAnnotationRoutes } from './routes/annotations.js'
 import { handleDocumentRoutes } from './routes/documents.js'
+import { DEFAULT_SIDEKICK_URL, handleSidekickRoutes, type SidekickBridgeState } from './routes/sidekick.js'
 import { handleWorkflowRoutes } from './routes/workflows.js'
 import { handleFederationRoutes } from './routes/federation.js'
 import { attachSyncTelemetry, handleWorkspaceGraphRoutes } from './routes/graph.js'
@@ -194,6 +195,10 @@ export function createApiServer(options: ApiOptions): Server {
 
   let effectiveFederationEngine = options.federationEngine
   let bootstrapInFlight = false
+  const sidekickBridgeState: SidekickBridgeState = {
+    url: process.env.OPENDKG_SIDEKICK_URL?.trim() || DEFAULT_SIDEKICK_URL,
+    token: null
+  }
   const relayController = createRelayController({
     dataDir: options.relayDataDir,
     initialMode: options.initialDkgTransportMode,
@@ -507,6 +512,25 @@ export function createApiServer(options: ApiOptions): Server {
           segments,
           principal,
           store,
+          denied,
+          sendJson: (res, status, body) => sendJson(res, status, body),
+          sendProblem: (res, status, code, title, detail) => sendProblem(res, status, code, title, detail),
+          readJsonBody
+        })
+      ) {
+        return
+      }
+
+      if (
+        await handleSidekickRoutes({
+          request,
+          response,
+          url,
+          segments,
+          principal,
+          store,
+          whiteboards: options.whiteboards,
+          bridgeState: sidekickBridgeState,
           denied,
           sendJson: (res, status, body) => sendJson(res, status, body),
           sendProblem: (res, status, code, title, detail) => sendProblem(res, status, code, title, detail),

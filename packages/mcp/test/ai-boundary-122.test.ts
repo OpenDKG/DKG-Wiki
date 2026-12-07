@@ -37,6 +37,7 @@ describe('MCP exposes no AI provider / BYOK surface (#122)', () => {
       'node_search',
       'node_update',
       'notes_list',
+      'sidekick_push',
       'task_claim',
       'task_delegate',
       'task_list',

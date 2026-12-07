@@ -15,6 +15,8 @@ interface TopbarProps {
   onOpenPalette: () => void
   onToggleTheme: () => void
   onToggleShortcuts: () => void
+  sidekickChatOpen?: boolean
+  onToggleSidekickChat?: () => void
   onSignOut: () => void
 }
 
@@ -73,6 +75,23 @@ export function Topbar(props: TopbarProps) {
           >
             {props.streamGapNotice}
           </span>
+        )}
+
+        {props.onToggleSidekickChat && (
+          <button
+            type="button"
+            onClick={props.onToggleSidekickChat}
+            aria-pressed={props.sidekickChatOpen}
+            title="Open Sidekick Assistant Chat bound to Wiki tools (Search, Tasks, Notes, Whiteboard & Sidekick)"
+            className="flex items-center gap-1.5 px-2.5 py-1 rounded-[6px] border text-xs font-medium cursor-pointer"
+            style={{
+              backgroundColor: props.sidekickChatOpen ? 'var(--accent)' : 'var(--surface-2)',
+              borderColor: props.sidekickChatOpen ? 'var(--accent)' : 'var(--border)',
+              color: props.sidekickChatOpen ? '#fff' : 'var(--text-primary)'
+            }}
+          >
+            <span>Sidekick Chat</span>
+          </button>
         )}
 
         <button

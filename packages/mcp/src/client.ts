@@ -239,4 +239,15 @@ export class OpenDkgClient {
       patch
     )
   }
+
+  pushToSidekick(input: {
+    workspaceId?: string
+    nodeId?: string
+    mode?: 'note' | 'sticky' | 'plan' | 'reminder' | 'handoff'
+    title?: string
+    body?: string
+    tags?: string[]
+  }) {
+    return this.request('POST', '/sidekick/push', input)
+  }
 }

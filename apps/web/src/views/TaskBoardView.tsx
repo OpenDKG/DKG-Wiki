@@ -45,6 +45,28 @@ export function TaskBoardView(props: TaskBoardViewProps) {
   const [dragOverCol, setDragOverCol] = useState<string | null>(null)
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState<string | null>(null)
+  const [notice, setNotice] = useState<string | null>(null)
+
+  const sendTaskToSidekick = async (task: NodeEnvelope) => {
+    setBusy(true)
+    setError(null)
+    setNotice(null)
+    try {
+      const res = await props.api.pushToSidekick({
+        workspaceId: props.workspaceId,
+        nodeId: task.id,
+        mode: 'plan',
+        title: task.title,
+        body: task.body || `Task status: ${task.status}`
+      })
+      if (res.ok) setNotice(`Sent task "${task.title}" to DKG Sidekick.`)
+      else setError(res.error ?? 'Could not reach DKG Sidekick.')
+    } catch (err) {
+      setError(formatErrorSentence(err))
+    } finally {
+      setBusy(false)
+    }
+  }
 
   const createTask = async (event: FormEvent) => {
     event.preventDefault()
@@ -253,6 +275,15 @@ export function TaskBoardView(props: TaskBoardViewProps) {
         />
       </div>
 
+      {notice && (
+        <div
+          className="rounded-[6px] border px-3 py-2 text-xs"
+          style={{ borderColor: 'var(--success)', color: 'var(--success)', backgroundColor: 'var(--surface-2)' }}
+        >
+          {notice}
+        </div>
+      )}
+
       {error && (
         <div
           role="alert"
@@ -421,6 +452,16 @@ export function TaskBoardView(props: TaskBoardViewProps) {
                             Block
                           </button>
                         )}
+                        <button
+                          type="button"
+                          disabled={busy}
+                          onClick={() => void sendTaskToSidekick(task)}
+                          title="Send this task to your floating DKG Sidekick desktop companion"
+                          className="px-2 py-0.5 rounded border cursor-pointer"
+                          style={{ borderColor: 'var(--border)', color: 'var(--accent)' }}
+                        >
+                          → Sidekick
+                        </button>
                         <button
                           type="button"
                           onClick={() => props.onOpenDrawer(task, 'chat')}

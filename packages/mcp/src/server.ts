@@ -324,5 +324,22 @@ export function createMcpServer(client: OpenDkgClient, version = '0.0.0'): McpSe
       guard(() => client.updateWhiteboardElement(whiteboardId, elementId, patch))
   )
 
+  server.registerTool(
+    'sidekick_push',
+    {
+      description:
+        'Send a note, sticky, plan, reminder, or handoff from OpenDKG Workspace directly to the user’s floating DKG Sidekick desktop companion.',
+      inputSchema: {
+        workspaceId: z.string().optional(),
+        nodeId: z.string().optional(),
+        mode: z.enum(['note', 'sticky', 'plan', 'reminder', 'handoff']).optional(),
+        title: z.string().optional(),
+        body: z.string().optional(),
+        tags: z.array(z.string()).optional()
+      }
+    },
+    (args) => guard(() => client.pushToSidekick(args))
+  )
+
   return server
 }
