@@ -40,6 +40,9 @@ export function TaskBoardView(props: TaskBoardViewProps) {
   const [assistSummary, setAssistSummary] = useState('')
   const [assistBlockers, setAssistBlockers] = useState('')
   const [assistNextSteps, setAssistNextSteps] = useState('')
+  const [ownerFilter, setOwnerFilter] = useState<'all' | 'human' | 'agent' | 'unassigned'>('all')
+  const [searchQuery, setSearchQuery] = useState('')
+  const [dragOverCol, setDragOverCol] = useState<string | null>(null)
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState<string | null>(null)
 
@@ -163,14 +166,26 @@ export function TaskBoardView(props: TaskBoardViewProps) {
   }
 
   const members = props.members ?? []
+  const memberById = new Map(members.map((m) => [m.principalId, m]))
+
+  const filteredTasks = props.tasks.filter((task) => {
+    const q = searchQuery.trim().toLowerCase()
+    if (q && !task.title.toLowerCase().includes(q) && !task.key.toLowerCase().includes(q)) return false
+    if (ownerFilter === 'all') return true
+    const assigneeId = typeof task.meta.assignee === 'string' && task.meta.assignee ? task.meta.assignee : task.leaseOwner
+    if (ownerFilter === 'unassigned') return !assigneeId
+    if (!assigneeId) return false
+    const m = memberById.get(assigneeId)
+    return m?.kind === ownerFilter
+  })
 
   return (
-    <section className="max-w-[1280px] mx-auto p-6 space-y-5">
+    <section className="max-w-[1480px] mx-auto p-6 space-y-4">
       <div className="flex flex-wrap items-center justify-between gap-3">
         <div>
           <h1 className="text-xl font-semibold">Task Board</h1>
           <p className="text-xs" style={{ color: 'var(--text-secondary)' }}>
-            Claim a lease before executing work; transitions enforce artifact and reviewer checks.
+            Claim a lease or drag cards across columns; transitions enforce artifact and reviewer checks.
           </p>
         </div>
 
@@ -202,6 +217,42 @@ export function TaskBoardView(props: TaskBoardViewProps) {
         </form>
       </div>
 
+      {/* Filter bar (Humans vs Agents vs Unassigned) */}
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <div className="flex flex-wrap items-center gap-1.5">
+          {(
+            [
+              ['all', `All (${props.tasks.length})`],
+              ['human', 'Humans'],
+              ['agent', 'AI Agents'],
+              ['unassigned', 'Unassigned']
+            ] as const
+          ).map(([id, label]) => (
+            <button
+              key={id}
+              type="button"
+              onClick={() => setOwnerFilter(id)}
+              className="px-2.5 py-1 rounded-[6px] border text-xs cursor-pointer"
+              style={{
+                backgroundColor: ownerFilter === id ? 'var(--accent)' : 'var(--surface-1)',
+                borderColor: ownerFilter === id ? 'var(--accent)' : 'var(--border)',
+                color: ownerFilter === id ? '#fff' : 'var(--text-secondary)'
+              }}
+            >
+              {label}
+            </button>
+          ))}
+        </div>
+        <input
+          type="search"
+          value={searchQuery}
+          onChange={(e) => setSearchQuery(e.target.value)}
+          placeholder="Filter tasks…"
+          className="rounded-[6px] border px-2.5 py-1 text-xs w-52"
+          style={{ backgroundColor: 'var(--surface-2)', borderColor: 'var(--border)', color: 'var(--text-primary)' }}
+        />
+      </div>
+
       {error && (
         <div
           role="alert"
@@ -212,14 +263,37 @@ export function TaskBoardView(props: TaskBoardViewProps) {
         </div>
       )}
 
-      <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-4 gap-4">
+      <div className="flex gap-3.5 overflow-x-auto pb-4 items-start">
         {COLUMNS.map((col) => {
-          const items = props.tasks.filter((task) => task.status === col)
+          const items = filteredTasks.filter((task) => task.status === col)
+          const isDropTarget = dragOverCol === col
           return (
             <div
               key={col}
-              className="rounded-[10px] border p-3 space-y-2.5"
-              style={{ backgroundColor: 'var(--surface-1)', borderColor: 'var(--border)' }}
+              onDragOver={(e) => {
+                if (e.dataTransfer.types.includes('text/opendkg-node-id')) {
+                  e.preventDefault()
+                  if (dragOverCol !== col) setDragOverCol(col)
+                }
+              }}
+              onDragLeave={() => {
+                if (dragOverCol === col) setDragOverCol(null)
+              }}
+              onDrop={(e) => {
+                e.preventDefault()
+                setDragOverCol(null)
+                const taskId = e.dataTransfer.getData('text/opendkg-node-id')
+                const dragged = props.tasks.find((t) => t.id === taskId)
+                if (dragged && dragged.status !== col) {
+                  void transition(taskId, col)
+                }
+              }}
+              className="w-[276px] shrink-0 rounded-[10px] border p-3 space-y-2.5 transition-colors"
+              style={{
+                backgroundColor: 'var(--surface-1)',
+                borderColor: isDropTarget ? 'var(--accent)' : 'var(--border)',
+                boxShadow: isDropTarget ? '0 0 0 1px var(--accent)' : undefined
+              }}
             >
               <div className="flex items-center justify-between text-xs font-semibold uppercase tracking-wider" style={{ color: 'var(--text-secondary)' }}>
                 <span>{col.replace('_', ' ')}</span>

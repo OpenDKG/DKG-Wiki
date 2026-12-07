@@ -84,10 +84,13 @@ export function ModuleHomeView(props: ModuleHomeViewProps) {
   const pagesCount = scopedNodes.filter((n) => n.type === 'page').length
   const decisionsCount = scopedNodes.filter((n) => n.type === 'decision').length
   const notesCount = scopedNodes.filter((n) => n.type === 'note').length
+  const sidekickNotesCount = scopedNodes.filter((n) => n.type === 'note' && n.meta?.sourceType === 'dkg-mini').length
   const tasksCount = scopedNodes.filter((n) => n.type === 'task').length
   const verifiedCount = scopedNodes.filter((n) => Boolean(n.dkgRef)).length
   const totalTyped = Math.max(1, pagesCount + decisionsCount + notesCount + tasksCount)
   const memberList = props.members ?? []
+  const humanCount = memberList.filter((m) => m.kind === 'human').length
+  const agentCount = memberList.filter((m) => m.kind === 'agent').length
 
   if (scopedNodes.length === 0 && props.inbox.length === 0) {
     return (
@@ -130,7 +133,7 @@ export function ModuleHomeView(props: ModuleHomeViewProps) {
             Recent updates, open work, and items needing your attention.
           </p>
         </div>
-        <div className="flex gap-2">
+        <div className="flex flex-wrap gap-2">
           <button
             type="button"
             onClick={props.onNewPage}
@@ -139,6 +142,24 @@ export function ModuleHomeView(props: ModuleHomeViewProps) {
           >
             New page
           </button>
+          <button
+            type="button"
+            onClick={() => props.onNavigate({ view: 'whiteboard' })}
+            className="px-3 py-1.5 rounded-[6px] border text-xs cursor-pointer"
+            style={{ borderColor: 'var(--border)', color: 'var(--text-primary)' }}
+          >
+            Open whiteboard
+          </button>
+          {sidekickNotesCount > 0 && (
+            <button
+              type="button"
+              onClick={() => props.onNavigate({ view: 'notes' })}
+              className="px-3 py-1.5 rounded-[6px] border text-xs font-medium cursor-pointer"
+              style={{ borderColor: 'var(--accent)', color: 'var(--accent)', backgroundColor: 'var(--surface-2)' }}
+            >
+              Sidekick Intake ({sidekickNotesCount})
+            </button>
+          )}
           <button
             type="button"
             onClick={() =>
@@ -205,17 +226,25 @@ export function ModuleHomeView(props: ModuleHomeViewProps) {
 
         <div className="rounded-[10px] border p-3.5 space-y-1.5" style={{ backgroundColor: 'var(--surface-1)', borderColor: 'var(--border)' }}>
           <div className="text-[11px] uppercase tracking-wider font-semibold" style={{ color: 'var(--text-secondary)' }}>
-            Contributors
+            Humans &amp; Agents
           </div>
           <div className="text-2xl font-semibold tabular-nums">{memberList.length || 1}</div>
+          <div className="text-[11px]" style={{ color: 'var(--text-disabled)' }}>
+            {humanCount} human{humanCount === 1 ? '' : 's'} · {agentCount} agent{agentCount === 1 ? '' : 's'}
+          </div>
           {memberList.length > 0 && (
             <div className="flex flex-wrap gap-1">
               {memberList.slice(0, 4).map((m) => (
                 <span
                   key={m.membershipId}
                   className="px-1.5 py-0.5 rounded text-[10px] border"
-                  style={{ borderColor: 'var(--border)', backgroundColor: 'var(--surface-2)', color: 'var(--text-secondary)' }}
+                  style={{
+                    borderColor: m.kind === 'agent' ? 'rgba(139, 92, 246, 0.45)' : 'var(--border)',
+                    backgroundColor: m.kind === 'agent' ? 'rgba(139, 92, 246, 0.12)' : 'var(--surface-2)',
+                    color: m.kind === 'agent' ? '#a78bfa' : 'var(--text-secondary)'
+                  }}
                 >
+                  {m.kind === 'agent' ? 'AI · ' : ''}
                   {m.displayName}
                 </span>
               ))}

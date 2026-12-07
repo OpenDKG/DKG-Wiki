@@ -19,8 +19,17 @@ export function InboxView(props: InboxViewProps) {
   const [summary, setSummary] = useState('')
   const [blocker, setBlocker] = useState('')
   const [nextStep, setNextStep] = useState('')
+  const [inboxFilter, setInboxFilter] = useState<'all' | 'pending' | 'agent' | 'human'>('all')
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState<string | null>(null)
+
+  const memberById = new Map(props.members.map((m) => [m.principalId, m]))
+  const filteredHandoffs = props.handoffs.filter((h) => {
+    if (inboxFilter === 'pending') return h.status === 'sent'
+    if (inboxFilter === 'agent') return memberById.get(h.createdBy)?.kind === 'agent'
+    if (inboxFilter === 'human') return (memberById.get(h.createdBy)?.kind ?? 'human') === 'human'
+    return true
+  })
 
   const sendHandoff = async (event: FormEvent) => {
     event.preventDefault()
@@ -75,11 +84,37 @@ export function InboxView(props: InboxViewProps) {
 
   return (
     <section className="max-w-[1100px] mx-auto p-6 space-y-6">
-      <div>
-        <h1 className="text-xl font-semibold">Handoff Inbox</h1>
-        <p className="text-xs mt-0.5" style={{ color: 'var(--text-secondary)' }}>
-          Structured handoffs addressed to you. Unacknowledged items older than 24 hours are highlighted.
-        </p>
+      <div className="flex flex-wrap items-center justify-between gap-3">
+        <div>
+          <h1 className="text-xl font-semibold">Handoff &amp; Approval Inbox</h1>
+          <p className="text-xs mt-0.5" style={{ color: 'var(--text-secondary)' }}>
+            Structured handoffs and Curator approval gates from teammates and AI agents. Unacknowledged items older than 24 hours are highlighted.
+          </p>
+        </div>
+        <div className="flex flex-wrap items-center gap-1.5">
+          {(
+            [
+              ['all', `All (${props.handoffs.length})`],
+              ['pending', `Needs Action (${props.handoffs.filter((h) => h.status === 'sent').length})`],
+              ['agent', 'From Agents'],
+              ['human', 'From Humans']
+            ] as const
+          ).map(([id, label]) => (
+            <button
+              key={id}
+              type="button"
+              onClick={() => setInboxFilter(id)}
+              className="px-2.5 py-1 rounded-[6px] border text-xs cursor-pointer"
+              style={{
+                backgroundColor: inboxFilter === id ? 'var(--accent)' : 'var(--surface-1)',
+                borderColor: inboxFilter === id ? 'var(--accent)' : 'var(--border)',
+                color: inboxFilter === id ? '#fff' : 'var(--text-secondary)'
+              }}
+            >
+              {label}
+            </button>
+          ))}
+        </div>
       </div>
 
       {error && (
@@ -93,16 +128,18 @@ export function InboxView(props: InboxViewProps) {
       )}
 
       <div className="space-y-3">
-        {props.handoffs.length === 0 ? (
+        {filteredHandoffs.length === 0 ? (
           <div className="rounded-[10px] border p-5 text-sm" style={{ backgroundColor: 'var(--surface-1)', borderColor: 'var(--border)', color: 'var(--text-secondary)' }}>
             Inbox clear. No pending handoffs require your response right now.
           </div>
         ) : (
-          props.handoffs.map((handoff) => {
+          filteredHandoffs.map((handoff) => {
             const ageHours = (Date.now() - new Date(handoff.createdAt).getTime()) / 3_600_000
             const overdue = handoff.status === 'sent' && ageHours >= 24
             const blockers = Array.isArray(handoff.meta.blockers) ? (handoff.meta.blockers as string[]) : []
             const nextSteps = Array.isArray(handoff.meta.nextSteps) ? (handoff.meta.nextSteps as string[]) : []
+            const sender = memberById.get(handoff.createdBy)
+            const fromAgent = sender?.kind === 'agent'
 
             return (
               <div
@@ -114,7 +151,16 @@ export function InboxView(props: InboxViewProps) {
                 }}
               >
                 <div className="flex flex-wrap items-center justify-between gap-2">
-                  <div className="flex items-center gap-2">
+                  <div className="flex flex-wrap items-center gap-2">
+                    <span
+                      className="px-1.5 py-0.5 rounded text-[10px] uppercase font-semibold"
+                      style={{
+                        backgroundColor: fromAgent ? 'rgba(139, 92, 246, 0.18)' : 'rgba(16, 185, 129, 0.14)',
+                        color: fromAgent ? '#a78bfa' : '#34d399'
+                      }}
+                    >
+                      {fromAgent ? `Agent · ${sender?.displayName ?? 'AI'}` : sender?.displayName ?? 'Teammate'}
+                    </span>
                     <span className="text-sm font-semibold">{handoff.title}</span>
                     <span className="px-2 py-0.5 rounded border text-xs" style={{ borderColor: 'var(--border)' }}>
                       {handoff.status}

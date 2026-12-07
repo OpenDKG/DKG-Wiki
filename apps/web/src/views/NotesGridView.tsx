@@ -34,10 +34,57 @@ export function NotesGridView(props: NotesGridViewProps) {
   const [activeSourceType, setActiveSourceType] = useState('')
   const [activeVerification, setActiveVerification] = useState('')
   const [pinnedOnly, setPinnedOnly] = useState(false)
+  const [selectedNoteIds, setSelectedNoteIds] = useState<string[]>([])
   const [draggedPinnedId, setDraggedPinnedId] = useState<string | null>(null)
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState<string | null>(null)
   const [notice, setNotice] = useState<string | null>(null)
+
+  const toggleSelectNote = (id: string) => {
+    setSelectedNoteIds((prev) => (prev.includes(id) ? prev.filter((x) => x !== id) : [...prev, id]))
+  }
+
+  const bulkPromoteSelected = async (target: 'page' | 'task') => {
+    const picked = notes.filter((n) => selectedNoteIds.includes(n.id))
+    if (picked.length === 0) return
+    setBusy(true)
+    setError(null)
+    setNotice(null)
+    try {
+      for (const note of picked) {
+        const slug =
+          (note.title || note.key)
+            .toLowerCase()
+            .replace(/[^a-z0-9]+/g, '-')
+            .replace(/^-+|-+$/g, '')
+            .slice(0, 40) || 'item'
+        const created = await props.api.createNode({
+          type: target,
+          workspaceId: props.workspaceId,
+          projectId: props.projectId,
+          moduleId: props.moduleId,
+          key: `${target === 'page' ? 'wiki' : 'task'}/${slug}-${Date.now().toString(36).slice(-4)}`,
+          title: note.title || note.key,
+          body: note.body || '',
+          status: target === 'page' ? 'draft' : 'backlog',
+          meta: {
+            promotedFromNoteId: note.id,
+            ...(note.sourceType ? { originSourceType: note.sourceType } : {})
+          }
+        })
+        await props.api.createLink(created.id, note.id, 'produced').catch(() => undefined)
+      }
+      setSelectedNoteIds([])
+      setNotice(
+        `Bulk promoted ${picked.length} note${picked.length > 1 ? 's' : ''} to ${target === 'page' ? 'Wiki Pages' : 'Tasks'}.`
+      )
+      await props.onNotesChanged()
+    } catch (err) {
+      setError(formatErrorSentence(err))
+    } finally {
+      setBusy(false)
+    }
+  }
 
   const loadNotes = async () => {
     try {
@@ -259,9 +306,26 @@ export function NotesGridView(props: NotesGridViewProps) {
         <div className="space-y-1.5">
           <div className="flex items-start justify-between gap-2">
             <div className="space-y-1 min-w-0">
-              <h3 className="text-sm font-semibold">{note.title || note.key}</h3>
+              <div className="flex items-center gap-1.5">
+                <input
+                  type="checkbox"
+                  aria-label={`Select ${note.title || note.key}`}
+                  checked={selectedNoteIds.includes(note.id)}
+                  onChange={() => toggleSelectNote(note.id)}
+                  className="cursor-pointer"
+                />
+                <h3 className="text-sm font-semibold truncate">{note.title || note.key}</h3>
+              </div>
               <div className="flex flex-wrap items-center gap-1.5 text-[10px]" style={{ color: 'var(--text-disabled)' }}>
-                <span>{note.verificationStatus ?? 'local_draft'}</span>
+                <span
+                  className="px-1.5 py-0.2 rounded border"
+                  style={{
+                    borderColor: note.dkgRef ? 'var(--success)' : 'var(--border)',
+                    color: note.dkgRef ? 'var(--success)' : 'var(--text-secondary)'
+                  }}
+                >
+                  {note.dkgRef ? 'Verified' : note.verificationStatus ?? 'WM draft'}
+                </span>
                 {note.sourceType === 'dkg-mini' ? (
                   <span
                     className="px-1.5 py-0.5 rounded-full border font-semibold"
@@ -404,7 +468,7 @@ export function NotesGridView(props: NotesGridViewProps) {
         <div>
           <h1 className="text-xl font-semibold">Smart Notes</h1>
           <p className="text-xs" style={{ color: 'var(--text-secondary)' }}>
-            Quick thoughts, pinned cards, auto-summaries, and tagged references. Drag pinned cards to reorder or drop onto a page to link.
+            Quick thoughts, DKG Sidekick captures, pinned cards, and tagged references. Select multiple notes for bulk triage or drop them onto Whiteboards.
           </p>
         </div>
 
@@ -579,6 +643,45 @@ export function NotesGridView(props: NotesGridViewProps) {
           {error}
         </div>
       )}
+      {selectedNoteIds.length > 0 && (
+        <div
+          className="rounded-[8px] border px-3 py-2 flex flex-wrap items-center justify-between gap-2 text-xs"
+          style={{ backgroundColor: 'var(--surface-2)', borderColor: 'var(--accent)' }}
+        >
+          <span className="font-medium">
+            {selectedNoteIds.length} note{selectedNoteIds.length > 1 ? 's' : ''} selected for bulk triage
+          </span>
+          <div className="flex flex-wrap items-center gap-2">
+            <button
+              type="button"
+              disabled={busy}
+              onClick={() => void bulkPromoteSelected('task')}
+              className="px-2.5 py-1 rounded-[6px] text-xs font-medium text-white cursor-pointer disabled:opacity-50"
+              style={{ backgroundColor: 'var(--accent)' }}
+            >
+              Create Tasks ({selectedNoteIds.length})
+            </button>
+            <button
+              type="button"
+              disabled={busy}
+              onClick={() => void bulkPromoteSelected('page')}
+              className="px-2.5 py-1 rounded-[6px] border text-xs cursor-pointer disabled:opacity-50"
+              style={{ borderColor: 'var(--border)', color: 'var(--text-primary)' }}
+            >
+              Promote to Wiki ({selectedNoteIds.length})
+            </button>
+            <button
+              type="button"
+              onClick={() => setSelectedNoteIds([])}
+              className="px-2 py-1 rounded-[6px] border text-xs cursor-pointer"
+              style={{ borderColor: 'var(--border)', color: 'var(--text-secondary)' }}
+            >
+              Clear
+            </button>
+          </div>
+        </div>
+      )}
+
       {notice && (
         <div role="status" className="rounded-[6px] border px-3 py-2 text-xs" style={{ borderColor: 'var(--success)', color: 'var(--success)' }}>
           {notice}

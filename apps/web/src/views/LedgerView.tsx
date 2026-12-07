@@ -41,6 +41,7 @@ function formatRevisionForDiff(revision: NodeRevision): string {
 export function LedgerView(props: LedgerViewProps) {
   const [groupBy, setGroupBy] = useState<'principal' | 'module'>('principal')
   const [filterPrincipal, setFilterPrincipal] = useState('')
+  const [filterKind, setFilterKind] = useState<'all' | 'human' | 'agent'>('all')
   const [filterModule, setFilterModule] = useState('')
   const [filterType, setFilterType] = useState('')
   const [heatmap, setHeatmap] = useState<HeatmapCell[]>([])
@@ -334,6 +335,30 @@ export function LedgerView(props: LedgerViewProps) {
             <option value="module">Heatmap by module</option>
           </select>
 
+          <div className="flex items-center gap-1">
+            {(
+              [
+                ['all', 'All'],
+                ['human', 'Humans'],
+                ['agent', 'Agents']
+              ] as const
+            ).map(([id, label]) => (
+              <button
+                key={id}
+                type="button"
+                onClick={() => setFilterKind(id)}
+                className="px-2 py-1 rounded-[6px] border text-xs cursor-pointer"
+                style={{
+                  backgroundColor: filterKind === id ? 'var(--accent)' : 'var(--surface-2)',
+                  borderColor: filterKind === id ? 'var(--accent)' : 'var(--border)',
+                  color: filterKind === id ? '#fff' : 'var(--text-secondary)'
+                }}
+              >
+                {label}
+              </button>
+            ))}
+          </div>
+
           <select
             value={filterPrincipal}
             onChange={(e) => setFilterPrincipal(e.target.value)}
@@ -513,38 +538,44 @@ export function LedgerView(props: LedgerViewProps) {
       )}
 
       {/* Timeline */}
-      <div className="rounded-[10px] border p-4 space-y-3" style={{ backgroundColor: 'var(--surface-1)', borderColor: 'var(--border)' }}>
-        <div className="flex flex-wrap items-center justify-between gap-2">
-          <h2 className="text-xs uppercase tracking-wider font-semibold" style={{ color: 'var(--text-secondary)' }}>
-            Timeline ({events.length})
-          </h2>
+      {(() => {
+        const visibleEvents =
+          filterKind === 'all'
+            ? events
+            : events.filter((evt) => (memberById.get(evt.principalId)?.kind ?? 'human') === filterKind)
+        return (
+          <div className="rounded-[10px] border p-4 space-y-3" style={{ backgroundColor: 'var(--surface-1)', borderColor: 'var(--border)' }}>
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <h2 className="text-xs uppercase tracking-wider font-semibold" style={{ color: 'var(--text-secondary)' }}>
+                Timeline ({visibleEvents.length})
+              </h2>
 
-          {selectedList.length > 0 && (
-            <div className="flex flex-wrap items-center gap-2 text-xs">
-              <input
-                type="text"
-                value={groupReason}
-                onChange={(e) => setGroupReason(e.target.value)}
-                aria-label="Rollback reason"
-                placeholder="Reason (optional)"
-                className="rounded-[6px] border px-2 py-1"
-                style={{ backgroundColor: 'var(--surface-2)', borderColor: 'var(--border)', color: 'var(--text-primary)' }}
-              />
-              <button
-                type="button"
-                disabled={busy}
-                onClick={() => void executeGroupRollback()}
-                className="px-2.5 py-1 rounded-[6px] text-xs font-medium text-white cursor-pointer"
-                style={{ backgroundColor: 'var(--warning)' }}
-              >
-                Rollback selected ({selectedList.length})
-              </button>
+              {selectedList.length > 0 && (
+                <div className="flex flex-wrap items-center gap-2 text-xs">
+                  <input
+                    type="text"
+                    value={groupReason}
+                    onChange={(e) => setGroupReason(e.target.value)}
+                    aria-label="Rollback reason"
+                    placeholder="Reason (optional)"
+                    className="rounded-[6px] border px-2 py-1"
+                    style={{ backgroundColor: 'var(--surface-2)', borderColor: 'var(--border)', color: 'var(--text-primary)' }}
+                  />
+                  <button
+                    type="button"
+                    disabled={busy}
+                    onClick={() => void executeGroupRollback()}
+                    className="px-2.5 py-1 rounded-[6px] text-xs font-medium text-white cursor-pointer"
+                    style={{ backgroundColor: 'var(--warning)' }}
+                  >
+                    Rollback selected ({selectedList.length})
+                  </button>
+                </div>
+              )}
             </div>
-          )}
-        </div>
 
-        <ul className="divide-y" style={{ borderColor: 'var(--border)' }}>
-          {events.map((evt) => {
+            <ul className="divide-y" style={{ borderColor: 'var(--border)' }}>
+              {visibleEvents.map((evt) => {
             const payloadVersion = typeof evt.payload.version === 'number' ? evt.payload.version : null
             const canRollback = Boolean(
               evt.nodeId && payloadVersion !== null && payloadVersion > 1 && evt.type === 'node.updated'
@@ -612,8 +643,10 @@ export function LedgerView(props: LedgerViewProps) {
               </li>
             )
           })}
-        </ul>
-      </div>
+            </ul>
+          </div>
+        )
+      })()}
     </section>
   )
 }
