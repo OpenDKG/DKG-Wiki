@@ -1,5 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 import { randomUUID } from 'node:crypto'
+import fs from 'node:fs'
+import os from 'node:os'
+import path from 'node:path'
 import type { IncomingMessage, ServerResponse } from 'node:http'
 import * as Y from 'yjs'
 import type { NodeStore, PrincipalRow, WhiteboardStore } from '@opendkg/db'
@@ -10,6 +13,97 @@ export const DEFAULT_SIDEKICK_URL = 'http://127.0.0.1:43110'
 export interface SidekickBridgeState {
   url: string
   token: string | null
+  manualOverride?: boolean
+  autoPairedFrom?: string | null
+}
+
+function appLocalDataDir(id: string): string {
+  if (process.platform === 'win32') {
+    return path.join(process.env.LOCALAPPDATA || path.join(os.homedir(), 'AppData', 'Local'), id)
+  }
+  if (process.platform === 'darwin') {
+    return path.join(os.homedir(), 'Library', 'Application Support', id)
+  }
+  return path.join(process.env.XDG_DATA_HOME || path.join(os.homedir(), '.local', 'share'), id)
+}
+
+function isPidAlive(pid: unknown): boolean {
+  if (typeof pid !== 'number' || !Number.isInteger(pid) || pid <= 0) return false
+  try {
+    process.kill(pid, 0)
+    return true
+  } catch (err) {
+    const code = (err as NodeJS.ErrnoException)?.code
+    return code === 'EPERM' ? false : false
+  }
+}
+
+/**
+ * Auto-discovers a locally running DKG Sidekick daemon from its official
+ * OS-user-private `connection.json` file so users never have to copy-paste
+ * bearer tokens across installs/restarts on the same machine.
+ */
+export function discoverLocalSidekickConnection(
+  state: SidekickBridgeState
+): { url: string; token: string; source: string } | null {
+  if (state.manualOverride) return null
+  const candidates = Array.from(
+    new Set(
+      [
+        process.env.DKG_MINI_CONNECTION_FILE?.trim()
+          ? path.resolve(process.env.DKG_MINI_CONNECTION_FILE.trim())
+          : null,
+        process.env.DKG_MINI_DATA_DIR?.trim()
+          ? path.join(path.resolve(process.env.DKG_MINI_DATA_DIR.trim()), 'connection.json')
+          : null,
+        path.join(appLocalDataDir('org.opendkg.sidekick'), 'connection.json'),
+        path.join(os.homedir(), '.dkg-mini', 'connection.json'),
+        path.join(appLocalDataDir('org.origintrail.dkgmini'), 'connection.json')
+      ].filter((p): p is string => Boolean(p))
+    )
+  )
+
+  let best: { url: string; token: string; source: string; updatedAt: string; alive: boolean } | null = null
+  for (const file of candidates) {
+    try {
+      const raw = fs.readFileSync(file, 'utf8')
+      const parsed = JSON.parse(raw) as {
+        url?: unknown
+        token?: unknown
+        pid?: unknown
+        updatedAt?: unknown
+      }
+      if (typeof parsed.url !== 'string' || typeof parsed.token !== 'string' || !parsed.token.trim()) {
+        continue
+      }
+      const normalizedUrl = validateSidekickUrl(parsed.url)
+      const alive = isPidAlive(parsed.pid)
+      const updatedAt = typeof parsed.updatedAt === 'string' ? parsed.updatedAt : ''
+      if (
+        !best ||
+        (alive && !best.alive) ||
+        (alive === best.alive && updatedAt > best.updatedAt)
+      ) {
+        best = {
+          url: normalizedUrl,
+          token: parsed.token.trim(),
+          source: file,
+          updatedAt,
+          alive
+        }
+      }
+    } catch {
+      // Missing or unreadable candidate — skip
+    }
+  }
+
+  if (best) {
+    state.url = best.url
+    state.token = best.token
+    state.autoPairedFrom = best.source
+    return { url: best.url, token: best.token, source: best.source }
+  }
+  return null
 }
 
 export interface SidekickRouteContext {
@@ -206,31 +300,50 @@ export async function handleSidekickRoutes(ctx: SidekickRouteContext): Promise<b
 
   const fetchImpl = ctx.fetchFn ?? fetch
 
+  // Auto-discover local Sidekick connection.json (survives reinstalls/restarts with zero manual token entry)
+  if (!bridgeState.manualOverride) {
+    discoverLocalSidekickConnection(bridgeState)
+  }
+
   // GET /api/v1/sidekick/status
   if (segments.length === 4 && segments[3] === 'status' && request.method === 'GET') {
     const status = await checkSidekickHealth(bridgeState, fetchImpl)
-    sendJson(response, 200, status)
+    sendJson(response, 200, {
+      ...status,
+      autoPaired: Boolean(bridgeState.autoPairedFrom && !bridgeState.manualOverride)
+    })
     return true
   }
 
   // PATCH /api/v1/sidekick/settings
   if (segments.length === 4 && segments[3] === 'settings' && request.method === 'PATCH') {
     const body = asObject(await ctx.readJsonBody(request))
-    if (typeof body.url === 'string' && body.url.trim()) {
-      try {
-        bridgeState.url = validateSidekickUrl(body.url)
-      } catch (err) {
-        sendProblem(response, 400, 'invalid_url', err instanceof Error ? err.message : 'Invalid Sidekick URL')
-        return true
+    if (body.autoDiscover === true) {
+      bridgeState.manualOverride = false
+      discoverLocalSidekickConnection(bridgeState)
+    } else {
+      if (typeof body.url === 'string' && body.url.trim()) {
+        try {
+          bridgeState.url = validateSidekickUrl(body.url)
+          bridgeState.manualOverride = true
+        } catch (err) {
+          sendProblem(response, 400, 'invalid_url', err instanceof Error ? err.message : 'Invalid Sidekick URL')
+          return true
+        }
+      }
+      if (body.clearToken === true) {
+        bridgeState.token = null
+        bridgeState.manualOverride = true
+      } else if (typeof body.token === 'string' && body.token.trim()) {
+        bridgeState.token = body.token.trim()
+        bridgeState.manualOverride = true
       }
     }
-    if (body.clearToken === true) {
-      bridgeState.token = null
-    } else if (typeof body.token === 'string' && body.token.trim()) {
-      bridgeState.token = body.token.trim()
-    }
     const status = await checkSidekickHealth(bridgeState, fetchImpl)
-    sendJson(response, 200, status)
+    sendJson(response, 200, {
+      ...status,
+      autoPaired: Boolean(bridgeState.autoPairedFrom && !bridgeState.manualOverride)
+    })
     return true
   }
 
