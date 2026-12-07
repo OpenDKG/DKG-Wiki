@@ -70,6 +70,84 @@ export function createMcpServer(client: OpenDkgClient, version = '0.0.0'): McpSe
   )
 
   server.registerTool(
+    'notes_list',
+    {
+      description:
+        'List notes in a workspace, including incoming DKG Sidekick captures (pass sourceType: "dkg-mini") for triage and organization.',
+      inputSchema: {
+        workspaceId: z.string(),
+        sourceType: z.string().optional(),
+        moduleId: z.string().optional(),
+        q: z.string().optional(),
+        tag: z.string().optional(),
+        limit: z.number().int().min(1).max(100).optional()
+      }
+    },
+    ({ workspaceId, ...opts }) => guard(() => client.listNotes(workspaceId, opts))
+  )
+
+  server.registerTool(
+    'node_create',
+    {
+      description:
+        'Create a structured note, draft wiki page, decision, or task to organize workspace knowledge (agents cannot directly publish protected pages/decisions).',
+      inputSchema: {
+        workspaceId: z.string(),
+        projectId: z.string(),
+        moduleId: z.string().nullable().optional(),
+        type: z.enum(['note', 'page', 'task', 'decision']),
+        key: z.string(),
+        title: z.string(),
+        body: z.string().optional(),
+        status: z.string().optional(),
+        meta: z.record(z.string(), z.unknown()).optional()
+      }
+    },
+    (args) => guard(() => client.createNode(args))
+  )
+
+  server.registerTool(
+    'node_update',
+    {
+      description:
+        'Update a node title, body, tags/meta, status, or moduleId to sort and organize incoming notes and workspace pages.',
+      inputSchema: {
+        id: z.string(),
+        expectedVersion: z.number().int().min(1),
+        title: z.string().optional(),
+        body: z.string().optional(),
+        status: z.string().optional(),
+        moduleId: z.string().nullable().optional(),
+        meta: z.record(z.string(), z.unknown()).optional()
+      }
+    },
+    ({ id, expectedVersion, ...patch }) => guard(() => client.updateNode(id, expectedVersion, patch))
+  )
+
+  server.registerTool(
+    'link_create',
+    {
+      description:
+        'Create a directed knowledge graph edge between two nodes (e.g. references, cites, implements, produced, parent).',
+      inputSchema: {
+        fromNodeId: z.string(),
+        toNodeId: z.string(),
+        relation: z.enum([
+          'references',
+          'cites',
+          'implements',
+          'blocks',
+          'attached_to',
+          'produced',
+          'mentions',
+          'parent'
+        ])
+      }
+    },
+    (args) => guard(() => client.link(args.fromNodeId, args.toNodeId, args.relation))
+  )
+
+  server.registerTool(
     'task_list',
     {
       description: 'Open tasks in a workspace, optionally filtered by status.',

@@ -68,6 +68,66 @@ export class OpenDkgClient {
     return this.request('GET', `/nodes/${encodeURIComponent(id)}`)
   }
 
+  listNotes(
+    workspaceId: string,
+    opts: { sourceType?: string; moduleId?: string; q?: string; tag?: string; limit?: number } = {}
+  ): Promise<{ items: NodeEnvelope[] }> {
+    const params = new URLSearchParams({ workspaceId })
+    if (opts.sourceType) params.set('sourceType', opts.sourceType)
+    if (opts.moduleId) params.set('moduleId', opts.moduleId)
+    if (opts.q) params.set('q', opts.q)
+    if (opts.tag) params.set('tag', opts.tag)
+    if (opts.limit) params.set('limit', String(opts.limit))
+    return this.request('GET', `/notes?${params.toString()}`)
+  }
+
+  createNode(input: {
+    workspaceId: string
+    projectId: string
+    moduleId?: string | null
+    type: string
+    key: string
+    title: string
+    body?: string
+    status?: string
+    meta?: Record<string, unknown>
+  }): Promise<NodeEnvelope> {
+    return this.request('POST', '/nodes', {
+      moduleId: input.moduleId ?? null,
+      body: input.body ?? '',
+      status: input.status ?? 'draft',
+      meta: input.meta ?? {},
+      ...input
+    })
+  }
+
+  async updateNode(
+    id: string,
+    expectedVersion: number,
+    patch: {
+      title?: string
+      body?: string
+      status?: string
+      moduleId?: string | null
+      meta?: Record<string, unknown>
+    }
+  ): Promise<NodeEnvelope> {
+    const response = await this.fetchImpl(`${this.baseUrl}/api/v1/nodes/${encodeURIComponent(id)}`, {
+      method: 'PATCH',
+      headers: {
+        authorization: `Bearer ${this.token}`,
+        'content-type': 'application/json',
+        'if-match': `"${expectedVersion}"`
+      },
+      body: JSON.stringify(patch)
+    })
+    if (!response.ok) {
+      const problem = (await response.json().catch(() => ({}))) as { code?: string; title?: string }
+      throw new OpenDkgError(response.status, problem.code ?? 'http_error', problem.title ?? response.statusText)
+    }
+    return (await response.json()) as NodeEnvelope
+  }
+
   listTasks(workspaceId: string, status?: string): Promise<{ items: NodeEnvelope[] }> {
     const query = status ? `&status=${encodeURIComponent(status)}` : ''
     return this.request('GET', `/tasks?workspaceId=${encodeURIComponent(workspaceId)}${query}`)
