@@ -12,6 +12,7 @@ interface FinanceViewProps {
   api: ApiClient
   workspaceId: string
   projectId: string
+  initialTab?: 'treasury' | 'public'
   onChanged?: () => Promise<void>
 }
 
@@ -30,7 +31,11 @@ function fmtMoney(amount: number, currency = 'USD'): string {
 
 export function FinanceView(props: FinanceViewProps) {
   const [data, setData] = useState<FinanceSummaryResponseDto | null>(null)
-  const [tab, setTab] = useState<'treasury' | 'public'>('treasury')
+  const [tab, setTab] = useState<'treasury' | 'public'>(props.initialTab ?? 'treasury')
+
+  useEffect(() => {
+    if (props.initialTab) setTab(props.initialTab)
+  }, [props.initialTab])
   const [filterKind, setFilterKind] = useState<'all' | FinanceEntryKindDto>('all')
   const [publicFilter, setPublicFilter] = useState<'all' | 'grant' | 'bounty' | 'open'>('all')
   const [showForm, setShowForm] = useState(false)

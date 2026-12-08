@@ -156,12 +156,20 @@ export function Sidebar(props: SidebarProps) {
       onClick: () => props.onNavigate({ view: 'ledger' })
     },
     {
-      id: 'finance',
-      label: 'Finance & Grants',
-      description: 'Private team Treasury & Budgets (Admin/Owner only) + Public Grants & Bounties board for all members.',
-      active: props.route.view === 'finance',
-      icon: <span className="text-[13px] leading-none">💰</span>,
-      onClick: () => props.onNavigate({ view: 'finance' })
+      id: 'finance_team',
+      label: 'Team Finances',
+      description: 'Private team Treasury, Budgets, Income & Expenses (Workspace Owners & Admins only).',
+      active: props.route.view === 'finance' && props.route.section !== 'public',
+      icon: <span className="text-[13px] leading-none">🔒</span>,
+      onClick: () => props.onNavigate({ view: 'finance', section: 'team' })
+    },
+    {
+      id: 'finance_public',
+      label: 'Public Finances',
+      description: 'Public Grants & Bounties board funded by the team — visible to all members & contributors.',
+      active: props.route.view === 'finance' && props.route.section === 'public',
+      icon: <span className="text-[13px] leading-none">🌍</span>,
+      onClick: () => props.onNavigate({ view: 'finance', section: 'public' })
     },
     {
       id: 'settings',
@@ -232,7 +240,8 @@ export function Sidebar(props: SidebarProps) {
           [
             { title: 'Workspace', ids: ['home', 'page', 'notes', 'board', 'whiteboard'] },
             { title: 'AI & Automation', ids: ['workflows', 'notebook', 'documents'] },
-            { title: 'Knowledge & Team', ids: ['graph', 'inbox', 'github', 'finance', 'ledger', 'settings'] }
+            { title: 'Knowledge & Team', ids: ['graph', 'inbox', 'github', 'ledger', 'settings'] },
+            { title: 'Finance', ids: ['finance_team', 'finance_public'] }
           ] as const
         ).map((group) => {
           const groupItems = group.ids

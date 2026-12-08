@@ -817,6 +817,7 @@ export function App() {
               api={api}
               workspaceId={selectedWorkspaceId}
               projectId={selectedProjectId}
+              initialTab={route.section === 'public' ? 'public' : 'treasury'}
               onChanged={refreshWorkspace}
             />
           )}

@@ -14,7 +14,7 @@ export type AppRoute =
   | { view: 'workflows' }
   | { view: 'graph'; rootNodeId?: string; depth?: 1 | 2 | 3 }
   | { view: 'ledger' }
-  | { view: 'finance' }
+  | { view: 'finance'; section?: 'team' | 'public' }
   | { view: 'settings' }
 
 export function parseRoute(pathname: string): AppRoute {
@@ -62,7 +62,10 @@ export function parseRoute(pathname: string): AppRoute {
     return rootNodeId ? { view: 'graph', rootNodeId, ...(depth ? { depth } : {}) } : { view: 'graph' }
   }
   if (parts[0] === 'ledger') return { view: 'ledger' }
-  if (parts[0] === 'finance') return { view: 'finance' }
+  if (parts[0] === 'finance') {
+    const section = parts[1] === 'public' ? 'public' : 'team'
+    return { view: 'finance', section }
+  }
   if (parts[0] === 'settings') return { view: 'settings' }
   return { view: 'overview' }
 }
@@ -102,7 +105,7 @@ export function routeToPath(route: AppRoute): string {
     case 'ledger':
       return '/ledger'
     case 'finance':
-      return '/finance'
+      return route.section === 'public' ? '/finance/public' : '/finance/team'
     case 'settings':
       return '/settings'
   }
