@@ -1,11 +1,25 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
+import { spawn } from 'node:child_process'
+import fs from 'node:fs'
+import os from 'node:os'
+import path from 'node:path'
 import type { AiRuntime } from '../ai-runtime.js'
 import type { AiHarnessController } from '../ai-harnesses.js'
 import type { SidekickBridgeState } from './sidekick.js'
-import type { WorkflowGraphNode, WorkflowNodeKind } from './workflows.js'
+import type { ChiefMessageRecord, WorkflowGraphNode, WorkflowNodeKind } from './workflows.js'
+
+export interface ChiefStepSpec {
+  kind: WorkflowNodeKind
+  label: string
+  description?: string
+  assigneeName?: string
+  channel?: string
+  targetAccount?: string
+  schedule?: string
+}
 
 export interface ChiefStepOperation {
-  op: 'add_step' | 'remove_step' | 'update_step' | 'add_task'
+  op: 'add_step' | 'remove_step' | 'update_step' | 'replace_workflow' | 'add_task'
   /** 1-based step index or step id or keyword to match for remove/update */
   targetStep?: number | string
   kind?: WorkflowNodeKind
@@ -16,6 +30,8 @@ export interface ChiefStepOperation {
   targetAccount?: string
   schedule?: string
   taskTitle?: string
+  /** For replace_workflow: complete new ordered list of steps */
+  steps?: ChiefStepSpec[]
 }
 
 export interface ChiefHarnessResult {
@@ -40,6 +56,87 @@ const VALID_KINDS = new Set<WorkflowNodeKind>([
   'n8n_webhook'
 ])
 
+function resolveOpenCodeBinary(): string | null {
+  const candidates: string[] = []
+  if (process.env.OPENCODE_CLI_BIN?.trim()) candidates.push(process.env.OPENCODE_CLI_BIN.trim())
+  if (process.platform === 'win32') {
+    const localApp = process.env.LOCALAPPDATA || path.join(os.homedir(), 'AppData', 'Local')
+    candidates.push(
+      path.join(localApp, 'Programs', '@opencode-aidesktop', 'resources', 'opencode-cli.exe'),
+      path.join(localApp, 'Programs', '@openchamberelectron', 'resources', 'opencode-cli', 'opencode-cli.exe'),
+      path.join(os.homedir(), '.opencode', 'bin', 'opencode.exe'),
+      path.join(os.homedir(), '.bun', 'bin', 'opencode.exe')
+    )
+  } else {
+    candidates.push(
+      path.join(os.homedir(), '.opencode', 'bin', 'opencode'),
+      path.join(os.homedir(), '.local', 'bin', 'opencode'),
+      '/usr/local/bin/opencode',
+      '/opt/homebrew/bin/opencode'
+    )
+  }
+  for (const c of candidates) {
+    if (c && fs.existsSync(c)) return c
+  }
+  return null
+}
+
+function runOpenCodeCli(
+  binaryPath: string,
+  model: string | null,
+  prompt: string,
+  timeoutMs = 55_000
+): Promise<{ ok: boolean; stdout: string; stderr: string }> {
+  return new Promise((resolve) => {
+    const args = ['run', '--archived']
+    if (model && model.trim()) {
+      args.push('--model', model.trim())
+    }
+    args.push(prompt)
+
+    const child = spawn(binaryPath, args, {
+      stdio: ['ignore', 'pipe', 'pipe'],
+      windowsHide: true
+    })
+    let stdout = ''
+    let stderr = ''
+    let settled = false
+
+    const timer = setTimeout(() => {
+      if (!settled) {
+        settled = true
+        try {
+          child.kill()
+        } catch {
+          // ignore
+        }
+        resolve({ ok: false, stdout, stderr: `${stderr}\n[timeout after ${timeoutMs}ms]` })
+      }
+    }, timeoutMs)
+
+    child.stdout?.on('data', (chunk: Buffer) => {
+      stdout += chunk.toString('utf8')
+    })
+    child.stderr?.on('data', (chunk: Buffer) => {
+      stderr += chunk.toString('utf8')
+    })
+    child.on('error', (err) => {
+      if (!settled) {
+        settled = true
+        clearTimeout(timer)
+        resolve({ ok: false, stdout, stderr: err.message })
+      }
+    })
+    child.on('close', (code) => {
+      if (!settled) {
+        settled = true
+        clearTimeout(timer)
+        resolve({ ok: code === 0 && stdout.trim().length > 0, stdout: stdout.trim(), stderr: stderr.trim() })
+      }
+    })
+  })
+}
+
 function extractJsonObject(raw: string): Record<string, unknown> | null {
   const trimmed = raw.trim()
   const fenced = trimmed.match(/```(?:json)?\s*([\s\S]*?)```/i)
@@ -58,6 +155,24 @@ function extractJsonObject(raw: string): Record<string, unknown> | null {
   return null
 }
 
+function sanitizeStepSpec(raw: unknown): ChiefStepSpec | null {
+  if (!raw || typeof raw !== 'object') return null
+  const rec = raw as Record<string, unknown>
+  const label = typeof rec.label === 'string' && rec.label.trim() ? rec.label.trim().slice(0, 64) : ''
+  if (!label) return null
+  const kind: WorkflowNodeKind =
+    typeof rec.kind === 'string' && VALID_KINDS.has(rec.kind as WorkflowNodeKind)
+      ? (rec.kind as WorkflowNodeKind)
+      : 'agent_triage'
+  const spec: ChiefStepSpec = { kind, label }
+  if (typeof rec.description === 'string' && rec.description.trim()) spec.description = rec.description.trim().slice(0, 220)
+  if (typeof rec.assigneeName === 'string' && rec.assigneeName.trim()) spec.assigneeName = rec.assigneeName.trim().slice(0, 64)
+  if (typeof rec.channel === 'string' && rec.channel.trim()) spec.channel = rec.channel.trim().slice(0, 32)
+  if (typeof rec.targetAccount === 'string') spec.targetAccount = rec.targetAccount.trim().slice(0, 96)
+  if (typeof rec.schedule === 'string' && rec.schedule.trim()) spec.schedule = rec.schedule.trim().slice(0, 32)
+  return spec
+}
+
 function sanitizeOperations(raw: unknown): ChiefStepOperation[] {
   if (!Array.isArray(raw)) return []
   const out: ChiefStepOperation[] = []
@@ -65,7 +180,15 @@ function sanitizeOperations(raw: unknown): ChiefStepOperation[] {
     if (!item || typeof item !== 'object') continue
     const rec = item as Record<string, unknown>
     const op = rec.op
-    if (op !== 'add_step' && op !== 'remove_step' && op !== 'update_step' && op !== 'add_task') continue
+    if (
+      op !== 'add_step' &&
+      op !== 'remove_step' &&
+      op !== 'update_step' &&
+      op !== 'replace_workflow' &&
+      op !== 'add_task'
+    ) {
+      continue
+    }
     const clean: ChiefStepOperation = { op }
     if (typeof rec.targetStep === 'number' || typeof rec.targetStep === 'string') clean.targetStep = rec.targetStep
     if (typeof rec.kind === 'string' && VALID_KINDS.has(rec.kind as WorkflowNodeKind)) {
@@ -78,242 +201,36 @@ function sanitizeOperations(raw: unknown): ChiefStepOperation[] {
     if (typeof rec.targetAccount === 'string') clean.targetAccount = rec.targetAccount.trim().slice(0, 96)
     if (typeof rec.schedule === 'string' && rec.schedule.trim()) clean.schedule = rec.schedule.trim().slice(0, 32)
     if (typeof rec.taskTitle === 'string' && rec.taskTitle.trim()) clean.taskTitle = rec.taskTitle.trim().slice(0, 120)
+    if (op === 'replace_workflow' && Array.isArray(rec.steps)) {
+      const steps = rec.steps.map(sanitizeStepSpec).filter((s): s is ChiefStepSpec => s !== null).slice(0, 10)
+      if (steps.length > 0) clean.steps = steps
+      else continue
+    }
     out.push(clean)
   }
   return out
 }
 
 function looksSerbian(text: string): boolean {
-  return /\b(zdravo|cao|ćao|pozdrav|ej|dodaj|obrisi|obriši|izbaci|skloni|promeni|izmeni|preimenuj|dodeli|korak|plan|sta|šta|kako|misliš|mislis|predloži|predlozi|može|moze|treba|nalog|svaki|dan|hvala)\b/i.test(
+  return /\b(zdravo|cao|ćao|pozdrav|ej|dodaj|obrisi|obriši|izbaci|skloni|promeni|izmeni|preimenuj|dodeli|korak|plan|sta|šta|kako|misliš|mislis|predloži|predlozi|može|moze|treba|nalog|svaki|dan|hvala|hajde|uradimo|napravi)\b/i.test(
     text
   )
 }
 
-function buildConversationalReview(input: {
+function buildConversationalFallback(input: {
   instruction: string
   workflowTitle: string
   nodes: WorkflowGraphNode[]
-  agentNames: string[]
   harnessLabel: string
 }): ChiefHarnessResult {
-  const { instruction, workflowTitle, nodes, agentNames, harnessLabel } = input
-  const sr = looksSerbian(instruction)
-  const stepList = nodes
-    .map((n, i) => {
-      const acct = typeof n.config?.targetAccount === 'string' && n.config.targetAccount ? ` (${n.config.targetAccount})` : ''
-      const owner = typeof n.config?.assigneeName === 'string' && n.config.assigneeName ? ` — ${n.config.assigneeName}` : ''
-      return `${i + 1}. ${n.label}${acct}${owner}`
-    })
-    .join('\n')
-
-  const missingAccounts = nodes
-    .map((n, i) => ({ idx: i + 1, n }))
-    .filter(({ n }) => n.kind === 'n8n_webhook' && !(typeof n.config?.targetAccount === 'string' && n.config.targetAccount.trim()))
-  const hasHumanGate = nodes.some((n) => n.kind === 'human_gate')
-
-  const suggestions: string[] = []
-  if (missingAccounts.length > 0) {
-    suggestions.push(
-      sr
-        ? `Korak #${missingAccounts[0]!.idx} ("${missingAccounts[0]!.n.label}") još nema upisan nalog/@handle — možeš reći npr. "postavi nalog na korak ${missingAccounts[0]!.idx} @opendkg".`
-        : `Step #${missingAccounts[0]!.idx} ("${missingAccounts[0]!.n.label}") has no target @handle/email yet — say e.g. "set account on step ${missingAccounts[0]!.idx} to @opendkg".`
-    )
-  }
-  if (!hasHumanGate && nodes.length > 0) {
-    suggestions.push(
-      sr
-        ? 'Nemaš Human Approval Gate pre objave — mogu da dodam korak za ljudsko odobrenje ako želiš.'
-        : 'There is no Human Approval Gate before publishing — I can add one if you want.'
-    )
-  }
-  if (agentNames.length === 0) {
-    suggestions.push(
-      sr
-        ? 'Još nemaš dodatih AI agenata u ovom workspace-u (možeš ih dodati u Settings → Members).'
-        : 'No AI agents are registered in this workspace yet (you can add them under Settings → Members).'
-    )
-  }
-
-  const reply = sr
-    ? [
-        `Zdravo! Gledam tvoj workflow "${workflowTitle}" (${nodes.length} koraka):`,
-        stepList || '(trenutno je prazan)',
-        suggestions.length > 0 ? `\nPredlozi:\n• ${suggestions.join('\n• ')}` : '',
-        '\nReci mi šta ti se sviđa, šta da promenimo, ili mi zadaj konkretno npr.: "dodaj korak za X.com @opendkg svaki dan u 9h" ili "obriši korak 2". Ništa neću menjati na tabli dok mi ne kažeš.'
-      ]
-        .filter(Boolean)
-        .join('\n')
-    : [
-        `Hi! I'm looking at your workflow "${workflowTitle}" (${nodes.length} steps):`,
-        stepList || '(currently empty)',
-        suggestions.length > 0 ? `\nSuggestions:\n• ${suggestions.join('\n• ')}` : '',
-        '\nTell me what you like or want to improve, or give me an edit command like "add step for X.com @opendkg daily 09:00" or "remove step 2". I will not modify the canvas until you ask.'
-      ]
-        .filter(Boolean)
-        .join('\n')
-
+  const sr = looksSerbian(input.instruction)
+  const stepList = input.nodes.map((n, i) => `${i + 1}. ${n.label}`).join('\n')
   return {
-    reply,
+    reply: sr
+      ? `Trenutno gledam "${input.workflowTitle}" (${input.nodes.length} koraka):\n${stepList || '(prazno)'}\n\nLokalni AI model (${input.harnessLabel}) nije odgovorio na vreme — proveri da li je izabrani harness/model aktivan u dropdownu iznad pa pokušaj ponovo.`
+      : `Looking at "${input.workflowTitle}" (${input.nodes.length} steps):\n${stepList || '(empty)'}\n\nThe local AI model (${input.harnessLabel}) did not respond in time — check the selected harness/model in the dropdown above and try again.`,
     operations: [],
-    engineLabel: harnessLabel,
-    harnessId: null,
-    model: null
-  }
-}
-
-function buildSmartLocalPlan(input: {
-  instruction: string
-  workflowTitle: string
-  nodes: WorkflowGraphNode[]
-  agentNames: string[]
-  harnessLabel: string
-}): ChiefHarnessResult {
-  const { instruction, workflowTitle, nodes, agentNames, harnessLabel } = input
-  const trimmed = instruction.trim()
-  const lower = trimmed.toLowerCase()
-  const operations: ChiefStepOperation[] = []
-
-  // Explicit intent detection — NEVER mutate the workflow on greetings, questions, or general chat!
-  const wantsAdd = /\b(add|create|insert|append|dodaj|ubaci|napravi|kreiraj|stavi nov[iu]?)\b/i.test(lower)
-  const wantsRemove = /\b(remove|delete|drop|izbaci|obrisi|obriši|skloni|ukloni)\b/i.test(lower)
-  const wantsUpdate = /\b(rename|preimenuj|promeni|izmeni|update|change|dodeli|assign|set|postavi|stavi nalog)\b/i.test(lower)
-
-  const isGreetingOrQuestion =
-    /^(hi|hello|hey|yo|sup|zdravo|cao|ćao|pozdrav|ej|dobar dan|dobro jutro|dobro vece|dobro veče|hvala|thanks|ok|okej|važi|vazi|super|cool)[\s!.,?]*$/i.test(
-      trimmed
-    ) ||
-    (!wantsAdd && !wantsRemove && !wantsUpdate)
-
-  if (isGreetingOrQuestion) {
-    return buildConversationalReview({
-      instruction: trimmed,
-      workflowTitle,
-      nodes,
-      agentNames,
-      harnessLabel
-    })
-  }
-
-  const stepNumMatch = trimmed.match(/\b(?:step|korak|kartic[au]|#)\s*(\d+)\b/i)
-  const stepNum = stepNumMatch ? Number(stepNumMatch[1]) : undefined
-
-  const handleMatch = trimmed.match(/(@[a-zA-Z0-9_.-]{2,40}|[a-zA-Z0-9._%+-]+@[a-zA-Z0-9.-]+\.[a-zA-Z]{2,})/)
-  const extractedHandle = handleMatch?.[1]
-
-  const detectedChannel =
-    /\b(x\.com|twitter|tweet|tvit)\b/i.test(lower)
-      ? 'x.com'
-      : /\b(email|mail|mejl|gmail|smtp)\b/i.test(lower)
-        ? 'email'
-        : /\b(sidekick|podsetnik|reminder)\b/i.test(lower)
-          ? 'sidekick'
-          : /\b(github|pr|repo|commit)\b/i.test(lower)
-            ? 'github'
-            : /\b(slack|telegram|discord)\b/i.test(lower)
-              ? 'slack'
-              : undefined
-
-  const detectedSchedule =
-    /\b(svaki dan|daily|svako jutro|every day|9h|09:00)\b/i.test(lower)
-      ? 'daily 09:00'
-      : /\b(nedeljno|weekly|ponedeljak|monday)\b/i.test(lower)
-        ? 'weekly Mon 09:00'
-        : /\b(satno|hourly|svaki sat)\b/i.test(lower)
-          ? 'hourly'
-          : undefined
-
-  const matchedAgent = agentNames.find((name) => lower.includes(name.toLowerCase()))
-
-  if (wantsRemove && nodes.length > 0) {
-    if (stepNum !== undefined && stepNum >= 1 && stepNum <= nodes.length) {
-      operations.push({ op: 'remove_step', targetStep: stepNum })
-    } else {
-      const stopWords = new Set(['remove', 'delete', 'drop', 'izbaci', 'obrisi', 'obriši', 'skloni', 'ukloni', 'korak', 'step', 'karticu', 'kartica', 'task', 'zadatak'])
-      const words = lower.split(/\s+/).filter((w) => w.length > 2 && !stopWords.has(w))
-      const matched = nodes.find((n) => words.some((w) => n.label.toLowerCase().includes(w)))
-      operations.push({ op: 'remove_step', targetStep: matched ? matched.id : nodes.length })
-    }
-    return {
-      reply: looksSerbian(trimmed)
-        ? 'Obrisao sam traženi korak iz workflow-a. (Ako si se predomislio, klikni ↶ Undo gore.)'
-        : 'Done — removed the requested step from the pipeline. (Tip: click ↶ Undo in the toolbar anytime to revert.)',
-      operations,
-      engineLabel: harnessLabel,
-      harnessId: null,
-      model: null
-    }
-  }
-
-  if (wantsUpdate && nodes.length > 0) {
-    const target =
-      stepNum !== undefined && stepNum >= 1 && stepNum <= nodes.length
-        ? stepNum
-        : nodes.find((n) =>
-            detectedChannel && String(n.config?.channel ?? '').toLowerCase() === detectedChannel
-          )?.id ?? nodes.length
-    const quoteMatch = trimmed.match(/["“]([^"”]{2,60})["”]/)
-    const afterU = trimmed.match(/\b(?:u|to|na)\s+([A-Za-z0-9@._\-\s]{3,45})$/i)
-    const newLabel =
-      quoteMatch?.[1]?.trim() ??
-      (/\b(rename|preimenuj)\b/i.test(lower) && afterU?.[1] ? afterU[1].trim() : undefined)
-
-    operations.push({
-      op: 'update_step',
-      targetStep: target,
-      ...(newLabel ? { label: newLabel } : {}),
-      ...(detectedChannel ? { channel: detectedChannel } : {}),
-      ...(extractedHandle ? { targetAccount: extractedHandle } : {}),
-      ...(detectedSchedule ? { schedule: detectedSchedule } : {}),
-      ...(matchedAgent ? { assigneeName: matchedAgent } : {})
-    })
-    return {
-      reply: looksSerbian(trimmed)
-        ? `Izmenio sam korak${extractedHandle ? ` (${extractedHandle})` : ''}${detectedSchedule ? ` · ${detectedSchedule}` : ''}${matchedAgent ? ` · dodeljen ${matchedAgent}` : ''}.`
-        : `Updated the step configuration${extractedHandle ? ` (${extractedHandle})` : ''}${detectedSchedule ? ` · ${detectedSchedule}` : ''}${matchedAgent ? ` · assigned to ${matchedAgent}` : ''}.`,
-      operations,
-      engineLabel: harnessLabel,
-      harnessId: null,
-      model: null
-    }
-  }
-
-  // Explicit Add Step + Task
-  const kind: WorkflowNodeKind =
-    detectedChannel === 'x.com' || detectedChannel === 'email' || detectedChannel === 'slack' || /\b(n8n|webhook)\b/i.test(lower)
-      ? 'n8n_webhook'
-      : /\b(whiteboard|tabla)\b/i.test(lower)
-        ? 'pin_whiteboard'
-        : /\b(gate|odobrenje|approval|review|pregled)\b/i.test(lower)
-          ? 'human_gate'
-          : /\b(swm|publish|objavi u bazu)\b/i.test(lower)
-            ? 'promote_swm'
-            : /\b(task|zadatak|kanban)\b/i.test(lower)
-              ? 'create_task'
-              : 'agent_triage'
-
-  const label = trimmed.replace(/^(dodaj|add|napravi|create|ubaci)\s+(korak|step|karticu)?\s*(za|for)?\s*/i, '').trim().slice(0, 44) || trimmed.slice(0, 44)
-  operations.push({
-    op: 'add_step',
-    kind,
-    label,
-    description: trimmed.slice(0, 180),
-    assigneeName: matchedAgent ?? agentNames[0] ?? 'AI Agent',
-    channel: detectedChannel ?? 'internal',
-    targetAccount: extractedHandle ?? '',
-    schedule: detectedSchedule ?? 'manual'
-  })
-  operations.push({
-    op: 'add_task',
-    taskTitle: `[Chief] ${label}`,
-    assigneeName: matchedAgent ?? agentNames[0]
-  })
-
-  return {
-    reply: looksSerbian(trimmed)
-      ? `Dodao sam korak "${label}"${detectedChannel ? ` (${detectedChannel})` : ''}${extractedHandle ? ` · ${extractedHandle}` : ''}${matchedAgent ? ` · agent ${matchedAgent}` : ''} i kreirao povezan zadatak.`
-      : `Added step "${label}"${detectedChannel ? ` on ${detectedChannel}` : ''}${extractedHandle ? ` (${extractedHandle})` : ''}${matchedAgent ? ` assigned to ${matchedAgent}` : ''} and created a matching Kanban task.`,
-    operations,
-    engineLabel: harnessLabel,
+    engineLabel: `${input.harnessLabel} (offline fallback)`,
     harnessId: null,
     model: null
   }
@@ -324,6 +241,7 @@ export async function invokeChiefHarness(input: {
   workflowTitle: string
   nodes: WorkflowGraphNode[]
   agentNames: string[]
+  chatHistory?: ChiefMessageRecord[]
   workspaceId: string
   moduleId: string | null
   principal: { id: string; kind: 'human' | 'agent' | 'system' }
@@ -338,33 +256,86 @@ export async function invokeChiefHarness(input: {
   const activeModel = harnessState?.selectedModel ?? null
   const fallbackLabel = activeHarnessId
     ? `${activeHarnessId}${activeModel ? ` · ${activeModel}` : ''}`
-    : 'local-chief-advisor'
+    : 'local-chief'
 
   const systemPrompt = [
-    'You are Chief, a friendly conversational workflow architect inside OpenDKG Workspace.',
-    'You can see the user\'s entire current workflow plan.',
-    'Discuss the plan naturally, answer questions, suggest improvements, and collaborate with the user in their language.',
-    'CRITICAL RULE: ONLY put items in "operations" when the user EXPLICITLY asks to add, remove, rename, reorder, or modify steps/tasks.',
-    'For greetings ("hi", "zdravo"), questions, opinions, or brainstorming, ALWAYS return "operations": [].',
-    'Respond ONLY with a valid JSON object matching:',
-    '{"reply":"natural conversational reply in the user language","operations":[{"op":"add_step"|"remove_step"|"update_step"|"add_task","targetStep":1,"kind":"agent_triage"|"human_gate"|"n8n_webhook"|"create_task"|"pin_whiteboard"|"stage_wm"|"promote_swm","label":"...","description":"...","assigneeName":"...","channel":"x.com"|"email"|"sidekick"|"github"|"slack"|"internal","targetAccount":"@handle or email","schedule":"manual"|"daily 09:00"|"weekly Mon 09:00","taskTitle":"..."}]}'
+    'You are Chief, an intelligent conversational workflow architect inside OpenDKG Workspace.',
+    'You can see the user\'s entire current visual workflow and recent conversation.',
+    'Always reply naturally in the SAME language the user writes in (e.g. Serbian if they write in Serbian, English if in English).',
+    'DECISION RULES:',
+    '1. If the user is greeting you ("hi", "zdravo"), asking questions, or brainstorming WITHOUT asking to change the canvas, reply conversationally and return "operations": [].',
+    '2. If the user asks to design or replace the workflow with a new workflow (e.g. "napravi mali workflow koji ce da scrapuje X za origintrail i novosti"), return a single "replace_workflow" operation with 3-5 clean, well-structured steps (proper short titles, clear descriptions, channel like "x.com"/"email"/"sidekick"/"github"/"internal", targetAccount like "@origin_trail", schedule like "daily 09:00", and a human_gate if publishing externally).',
+    '3. If the user asks to add, remove, or edit specific step(s), use "add_step", "remove_step", or "update_step".',
+    '4. NEVER copy raw user sentences as a step label. Always craft clean, concise step titles (2-6 words).',
+    '5. Respond ONLY with a single valid JSON object (no markdown outside JSON):',
+    '{"reply":"your natural reply explaining your thoughts or what you built","operations":[{"op":"replace_workflow","steps":[{"kind":"trigger_manual"|"agent_triage"|"n8n_webhook"|"human_gate"|"promote_swm"|"create_task"|"pin_whiteboard"|"stage_wm","label":"Short Step Title","description":"Clear explanation of what happens","assigneeName":"AI Agent or Human Curator","channel":"x.com"|"email"|"sidekick"|"github"|"slack"|"internal","targetAccount":"@handle or email or empty","schedule":"manual"|"daily 09:00"|"weekly Mon 09:00"}]}]}'
   ].join('\n')
 
   const workflowSummary = input.nodes
     .map(
       (n, idx) =>
-        `${idx + 1}. [${n.kind}] "${n.label}" (owner=${String(n.config?.assigneeName ?? 'AI Agent')}, channel=${String(n.config?.channel ?? 'internal')}, account=${String(n.config?.targetAccount ?? '')})`
+        `${idx + 1}. [${n.kind}] "${n.label}" (desc=${String(n.config?.description ?? '')}, owner=${String(n.config?.assigneeName ?? 'AI Agent')}, channel=${String(n.config?.channel ?? 'internal')}, account=${String(n.config?.targetAccount ?? '')}, schedule=${String(n.config?.schedule ?? 'manual')})`
     )
     .join('\n')
 
-  const userPrompt = [
-    `Workflow: ${input.workflowTitle}`,
-    `Available AI Agents: ${input.agentNames.length > 0 ? input.agentNames.join(', ') : 'none yet'}`,
-    `Current Steps:\n${workflowSummary || '(empty)'}`,
-    `User Message: ${input.instruction}`
-  ].join('\n\n')
+  const recentChat = (input.chatHistory ?? [])
+    .slice(-6)
+    .map((m) => `${m.role === 'user' ? 'User' : 'Chief'}: ${m.text.slice(0, 260)}`)
+    .join('\n')
 
-  // 1. Try configured Workspace AI Runtime (Ollama / BYOK) first if allowed by egress policy
+  const userPrompt = [
+    `Current Workflow Title: ${input.workflowTitle}`,
+    `Available AI Agents in Workspace: ${input.agentNames.length > 0 ? input.agentNames.join(', ') : 'none yet (use "AI Agent" or "Human Curator")'}`,
+    `Current Steps on Canvas:\n${workflowSummary || '(empty)'}`,
+    recentChat ? `Recent Chat:\n${recentChat}` : '',
+    `Latest User Message: ${input.instruction}`
+  ]
+    .filter(Boolean)
+    .join('\n\n')
+
+  const parseLlmReply = (rawText: string, engineLabel: string, hId: string | null, mod: string | null): ChiefHarnessResult | null => {
+    const parsed = extractJsonObject(rawText)
+    if (parsed && typeof parsed.reply === 'string') {
+      return {
+        reply: parsed.reply.trim(),
+        operations: sanitizeOperations(parsed.operations),
+        engineLabel,
+        harnessId: hId,
+        model: mod
+      }
+    }
+    // Even if the model replied with plain conversational text instead of JSON, return it cleanly without mutating canvas!
+    const plain = rawText.trim()
+    if (plain.length > 0) {
+      return {
+        reply: plain,
+        operations: [],
+        engineLabel,
+        harnessId: hId,
+        model: mod
+      }
+    }
+    return null
+  }
+
+  // 1. LIVE OPENCODE / OPENCHAMBER CLI HARNESS (uses user's real configured model, e.g. opencode-go/deepseek-v4.1-flash!)
+  if (activeHarnessId === 'opencode' || activeHarnessId === 'openchamber' || !activeHarnessId) {
+    const bin = resolveOpenCodeBinary()
+    if (bin) {
+      const modelToUse =
+        activeModel && activeModel.includes('/')
+          ? activeModel
+          : 'opencode-go/deepseek-v4.1-flash'
+      const combined = `${systemPrompt}\n\n---\n\n${userPrompt}\n\nRemember: output ONLY valid JSON.`
+      const res = await runOpenCodeCli(bin, modelToUse, combined, 55_000)
+      if (res.ok) {
+        const parsed = parseLlmReply(res.stdout, `opencode · ${modelToUse}`, 'opencode', modelToUse)
+        if (parsed) return parsed
+      }
+    }
+  }
+
+  // 2. Configured Workspace AI Runtime (Ollama / BYOK) if allowed by egress policy
   if (input.aiRuntime) {
     try {
       const resolved = await input.aiRuntime.resolve({
@@ -376,33 +347,30 @@ export async function invokeChiefHarness(input: {
         const out = await resolved.llm.complete({
           system: systemPrompt,
           messages: [{ role: 'user', content: userPrompt }],
-          maxTokens: 700,
+          maxTokens: 900,
           temperature: 0.3,
           jsonMode: true
         })
-        const parsed = extractJsonObject(out.text)
-        if (parsed && typeof parsed.reply === 'string') {
-          return {
-            reply: parsed.reply.trim(),
-            operations: sanitizeOperations(parsed.operations),
-            engineLabel: `${resolved.disclosure.provider ?? 'llm'}${resolved.disclosure.model ? ` · ${resolved.disclosure.model}` : ''}`,
-            harnessId: activeHarnessId,
-            model: resolved.disclosure.model ?? activeModel
-          }
-        }
+        const parsed = parseLlmReply(
+          out.text,
+          `${resolved.disclosure.provider ?? 'llm'}${resolved.disclosure.model ? ` · ${resolved.disclosure.model}` : ''}`,
+          activeHarnessId,
+          resolved.disclosure.model ?? activeModel
+        )
+        if (parsed) return parsed
       }
     } catch {
-      // Fall through to local Ollama / local advisor
+      // Fall through to local Ollama
     }
   }
 
-  // 2. Try local Ollama daemon directly if detected/running in harnessController
+  // 3. Local Ollama daemon if running
   const ollamaHarness = harnessState?.harnesses.find((h) => h.id === 'ollama' && h.running)
   const ollamaModel = ollamaHarness?.detectedModel ?? ollamaHarness?.availableModels[0]
   if (ollamaHarness && ollamaModel) {
     try {
       const ac = new AbortController()
-      const timer = setTimeout(() => ac.abort(), 9000)
+      const timer = setTimeout(() => ac.abort(), 20_000)
       try {
         const res = await fetchImpl('http://127.0.0.1:11434/api/chat', {
           method: 'POST',
@@ -420,16 +388,8 @@ export async function invokeChiefHarness(input: {
         })
         if (res.ok) {
           const data = (await res.json()) as { message?: { content?: string } }
-          const parsed = extractJsonObject(data.message?.content ?? '')
-          if (parsed && typeof parsed.reply === 'string') {
-            return {
-              reply: parsed.reply.trim(),
-              operations: sanitizeOperations(parsed.operations),
-              engineLabel: `ollama · ${ollamaModel}`,
-              harnessId: 'ollama',
-              model: ollamaModel
-            }
-          }
+          const parsed = parseLlmReply(data.message?.content ?? '', `ollama · ${ollamaModel}`, 'ollama', ollamaModel)
+          if (parsed) return parsed
         }
       } finally {
         clearTimeout(timer)
@@ -439,17 +399,11 @@ export async function invokeChiefHarness(input: {
     }
   }
 
-  // 3. Conversational bilingual EN/SR local advisor (never mutates on greetings/questions)
-  const local = buildSmartLocalPlan({
+  // 4. Honest fallback — NEVER blindly corrupts the workflow with raw user sentences!
+  return buildConversationalFallback({
     instruction: input.instruction,
     workflowTitle: input.workflowTitle,
     nodes: input.nodes,
-    agentNames: input.agentNames,
     harnessLabel: fallbackLabel
   })
-  return {
-    ...local,
-    harnessId: activeHarnessId,
-    model: activeModel
-  }
 }

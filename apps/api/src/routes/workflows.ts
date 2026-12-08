@@ -615,6 +615,7 @@ export async function handleWorkflowRoutes(ctx: WorkflowRouteContext): Promise<b
       workflowTitle: wf.title,
       nodes: wf.nodes,
       agentNames,
+      chatHistory: wf.chiefHistory,
       workspaceId: wf.workspaceId,
       moduleId: wf.moduleId,
       principal: { id: principal.id, kind: principal.kind },
@@ -640,7 +641,33 @@ export async function handleWorkflowRoutes(ctx: WorkflowRouteContext): Promise<b
     }
 
     for (const op of harnessResult.operations) {
-      if (op.op === 'remove_step' && nextNodes.length > 0) {
+      if (op.op === 'replace_workflow' && op.steps && op.steps.length > 0) {
+        const builtNodes: WorkflowGraphNode[] = op.steps.map((s, idx) => ({
+          id: `c_${idx + 1}_${randomUUID().slice(0, 4)}`,
+          kind: s.kind,
+          label: s.label,
+          x: 40 + idx * 280,
+          y: 110,
+          config: {
+            description: s.description ?? '',
+            assigneeName: s.assigneeName ?? agents[idx % Math.max(agents.length, 1)]?.displayName ?? 'AI Agent',
+            channel: s.channel ?? 'internal',
+            targetAccount: s.targetAccount ?? '',
+            schedule: s.schedule ?? 'manual'
+          }
+        }))
+        const builtEdges: WorkflowGraphEdge[] = []
+        for (let i = 0; i < builtNodes.length - 1; i += 1) {
+          builtEdges.push({
+            id: `e_${randomUUID().slice(0, 6)}`,
+            source: builtNodes[i]!.id,
+            target: builtNodes[i + 1]!.id
+          })
+        }
+        nextNodes = builtNodes
+        nextEdges = builtEdges
+        actions.push(`Built ${builtNodes.length}-step workflow: ${builtNodes.map((n) => n.label).join(' → ')}`)
+      } else if (op.op === 'remove_step' && nextNodes.length > 0) {
         const idx = resolveTargetIndex(op.targetStep)
         const removed = idx >= 0 ? nextNodes[idx]! : nextNodes[nextNodes.length - 1]!
         nextNodes = nextNodes.filter((n) => n.id !== removed.id)
