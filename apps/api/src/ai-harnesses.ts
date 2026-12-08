@@ -98,12 +98,19 @@ function defaultCommandExists(cmd: string): boolean {
   }
 }
 
+function stripJsonc(raw: string): string {
+  return raw
+    .replace(/\/\*[\s\S]*?\*\//g, '')
+    .replace(/^\s*\/\/.*$/gm, '')
+    .replace(/,(\s*[}\]])/g, '$1')
+}
+
 function safeReadJson(filePath: string): Record<string, unknown> | null {
   try {
     if (!fs.existsSync(filePath)) return null
     const raw = fs.readFileSync(filePath, 'utf8').trim()
     if (!raw) return null
-    const parsed = JSON.parse(raw) as unknown
+    const parsed = JSON.parse(filePath.endsWith('.jsonc') ? stripJsonc(raw) : raw) as unknown
     if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return null
     return parsed as Record<string, unknown>
   } catch {
@@ -111,15 +118,60 @@ function safeReadJson(filePath: string): Record<string, unknown> | null {
   }
 }
 
-function readTomlModel(filePath: string): string | null {
+function readTomlModels(filePath: string): { primary: string | null; all: string[] } {
   try {
-    if (!fs.existsSync(filePath)) return null
+    if (!fs.existsSync(filePath)) return { primary: null, all: [] }
     const raw = fs.readFileSync(filePath, 'utf8')
-    const match = raw.match(/^\s*model\s*=\s*["']([^"']+)["']/m)
-    return match?.[1]?.trim() || null
+    const matches = Array.from(raw.matchAll(/^\s*model\s*=\s*["']([^"']+)["']/gm))
+      .map((m) => m[1]?.trim() || '')
+      .filter(Boolean)
+    const unique = Array.from(new Set(matches))
+    return { primary: unique[0] ?? null, all: unique }
   } catch {
-    return null
+    return { primary: null, all: [] }
   }
+}
+
+function extractModelsFromJson(data: Record<string, unknown> | null): string[] {
+  if (!data) return []
+  const models: string[] = []
+  const push = (val: unknown) => {
+    if (typeof val === 'string' && val.trim()) models.push(val.trim())
+  }
+  push(data.model)
+  push(data.small_model)
+  push(data.defaultModel)
+  if (data.model && typeof data.model === 'object' && !Array.isArray(data.model)) {
+    const nested = data.model as Record<string, unknown>
+    push(nested.name)
+    push(nested.default)
+  }
+  if (Array.isArray(data.models)) {
+    for (const item of data.models) push(item)
+  }
+  if (Array.isArray(data.availableModels)) {
+    for (const item of data.availableModels) push(item)
+  }
+  // OpenCode supports both `provider` and `providers`: { "<providerId>": { models: { "<modelId>": {...} } } }
+  for (const key of ['providers', 'provider'] as const) {
+    const section = data[key]
+    if (section && typeof section === 'object' && !Array.isArray(section)) {
+      for (const [provId, provVal] of Object.entries(section as Record<string, unknown>)) {
+        if (!provVal || typeof provVal !== 'object' || Array.isArray(provVal)) continue
+        const provRec = provVal as Record<string, unknown>
+        if (provRec.models && typeof provRec.models === 'object' && !Array.isArray(provRec.models)) {
+          for (const modelId of Object.keys(provRec.models as Record<string, unknown>)) {
+            push(`${provId}/${modelId}`)
+          }
+        }
+        // Include standard OpenCode Go Flash model alongside custom opencode-go entries when opencode-go is configured
+        if (provId === 'opencode-go') {
+          push('opencode-go/deepseek-v4.1-flash')
+        }
+      }
+    }
+  }
+  return Array.from(new Set(models))
 }
 
 function extractModelFromJson(data: Record<string, unknown> | null): string | null {
@@ -274,13 +326,33 @@ export async function detectAiHarnesses(
         .filter(Boolean)
     : []
 
-  const opencodeConfig = safeReadJson(configPathFor('opencode', home))
+  const opencodeConfigJsonc = safeReadJson(path.join(home, '.config', 'opencode', 'opencode.jsonc'))
+  const opencodeConfigJson = safeReadJson(configPathFor('opencode', home))
+  const opencodeStateModel = safeReadJson(path.join(home, '.local', 'state', 'opencode', 'model.json'))
+  const opencodeAvailableModels = Array.from(
+    new Set([
+      ...extractModelsFromJson(opencodeConfigJsonc),
+      ...extractModelsFromJson(opencodeConfigJson),
+      ...extractModelsFromJson(opencodeStateModel)
+    ])
+  )
+  const opencodeModel =
+    extractModelFromJson(opencodeConfigJsonc) ??
+    extractModelFromJson(opencodeConfigJson) ??
+    opencodeAvailableModels[0] ??
+    null
+
   const claudeSettings = safeReadJson(path.join(home, '.claude', 'settings.json'))
+  const claudeAvailableModels = extractModelsFromJson(claudeSettings)
+  const claudeModel = extractModelFromJson(claudeSettings) ?? claudeAvailableModels[0] ?? null
+
   const geminiSettings = safeReadJson(path.join(home, '.gemini', 'settings.json'))
-  const codexModel = readTomlModel(path.join(home, '.codex', 'config.toml'))
-  const opencodeModel = extractModelFromJson(opencodeConfig)
-  const claudeModel = extractModelFromJson(claudeSettings)
-  const geminiModel = extractModelFromJson(geminiSettings)
+  const geminiAvailableModels = extractModelsFromJson(geminiSettings)
+  const geminiModel = extractModelFromJson(geminiSettings) ?? geminiAvailableModels[0] ?? null
+
+  const codexToml = readTomlModels(path.join(home, '.codex', 'config.toml'))
+  const codexModel = codexToml.primary
+  const codexAvailableModels = codexToml.all
 
   const defs: Array<{
     id: HarnessId
@@ -301,7 +373,8 @@ export async function detectAiHarnesses(
       tosPolicy: 'official-mcp-auto',
       tosNote: 'ToS-safe: reads model & writes official MCP config (~/.config/opencode/opencode.json).',
       running: opencodeHealth.ok,
-      detectedModel: opencodeModel
+      detectedModel: opencodeModel,
+      availableModels: opencodeAvailableModels
     },
     {
       id: 'claude-code',
@@ -310,7 +383,8 @@ export async function detectAiHarnesses(
       dirs: [path.join(home, '.claude')],
       tosPolicy: 'official-mcp-auto',
       tosNote: 'ToS-safe: reads ~/.claude/settings.json model & registers official MCP entry in ~/.claude.json.',
-      detectedModel: claudeModel
+      detectedModel: claudeModel,
+      availableModels: claudeAvailableModels
     },
     {
       id: 'antigravity',
@@ -319,7 +393,8 @@ export async function detectAiHarnesses(
       dirs: [path.join(home, '.gemini', 'antigravity')],
       tosPolicy: 'official-mcp-auto',
       tosNote: 'ToS-safe: registers official user MCP config (~/.gemini/antigravity/mcp_config.json).',
-      detectedModel: geminiModel
+      detectedModel: geminiModel,
+      availableModels: geminiAvailableModels
     },
     {
       id: 'cursor',
@@ -344,7 +419,8 @@ export async function detectAiHarnesses(
       dirs: [path.join(home, '.codex')],
       tosPolicy: 'manual-snippet',
       tosNote: 'ToS-safe: reads ~/.codex/config.toml model; copy TOML snippet manually to preserve comments.',
-      detectedModel: codexModel
+      detectedModel: codexModel,
+      availableModels: codexAvailableModels
     },
     {
       id: 'gemini-cli',
@@ -353,7 +429,8 @@ export async function detectAiHarnesses(
       dirs: [path.join(home, '.gemini')],
       tosPolicy: 'official-mcp-auto',
       tosNote: 'ToS-safe: reads ~/.gemini/settings.json model & registers official MCP entry.',
-      detectedModel: geminiModel
+      detectedModel: geminiModel,
+      availableModels: geminiAvailableModels
     },
     {
       id: 'openchamber',
@@ -362,7 +439,8 @@ export async function detectAiHarnesses(
       dirs: [path.join(home, '.config', 'openchamber')],
       tosPolicy: 'official-mcp-auto',
       tosNote: 'ToS-safe: shares official OpenCode MCP config (~/.config/opencode/opencode.json).',
-      detectedModel: opencodeModel
+      detectedModel: opencodeModel,
+      availableModels: opencodeAvailableModels
     },
     {
       id: 'openbot',

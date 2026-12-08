@@ -47,9 +47,7 @@ export function AiHarnessCard({ api }: AiHarnessCardProps) {
   const handleSelectHarness = (nextId: string) => {
     setSelectedHarness(nextId)
     const item = harnesses.find((h) => h.id === nextId)
-    if (item?.detectedModel) {
-      setSelectedModel(item.detectedModel)
-    }
+    setSelectedModel(item?.detectedModel ?? item?.availableModels?.[0] ?? '')
     setNotice(null)
     setError(null)
   }
@@ -83,6 +81,13 @@ export function AiHarnessCard({ api }: AiHarnessCardProps) {
     setError(null)
     setNotice(null)
     try {
+      // Persist the currently selected harness & model FIRST so syncing never snaps back to another harness
+      if (typeof api.updateAiHarnessSelection === 'function') {
+        await api.updateAiHarnessSelection({
+          activeHarnessId: activeItem.id,
+          selectedModel: selectedModel.trim() || activeItem.detectedModel || activeItem.availableModels[0] || null
+        })
+      }
       const res = await api.connectAiHarnessMcp(activeItem.id)
       if (res.ok) {
         setNotice(res.message)
@@ -169,9 +174,27 @@ export function AiHarnessCard({ api }: AiHarnessCardProps) {
 
         <div className="space-y-1">
           <label htmlFor="ai-harness-model" className="block font-medium" style={{ color: 'var(--text-secondary)' }}>
-            Selected Model (picked up from harness)
+            Selected Model (extracted from {activeItem?.name ?? 'harness'})
           </label>
           <div className="flex gap-2">
+            {(activeItem?.availableModels?.length ?? 0) > 0 && (
+              <select
+                aria-label="Pick model from harness"
+                value={activeItem!.availableModels.includes(selectedModel) ? selectedModel : ''}
+                onChange={(e) => {
+                  if (e.target.value) setSelectedModel(e.target.value)
+                }}
+                className="rounded-[6px] border px-2 py-1.5 text-xs font-mono max-w-[55%]"
+                style={{ backgroundColor: 'var(--surface-2)', borderColor: 'var(--border)', color: 'var(--text-primary)' }}
+              >
+                <option value="">Models ({activeItem!.availableModels.length})…</option>
+                {activeItem!.availableModels.map((m) => (
+                  <option key={m} value={m}>
+                    {m}
+                  </option>
+                ))}
+              </select>
+            )}
             <input
               id="ai-harness-model"
               type="text"
@@ -179,7 +202,7 @@ export function AiHarnessCard({ api }: AiHarnessCardProps) {
               value={selectedModel}
               onChange={(e) => setSelectedModel(e.target.value)}
               placeholder={activeItem?.detectedModel ?? 'e.g. opencode-go/deepseek-v4.1-flash or llama3.2'}
-              className="flex-1 rounded-[6px] border px-2.5 py-1.5 text-xs font-mono"
+              className="flex-1 min-w-0 rounded-[6px] border px-2.5 py-1.5 text-xs font-mono"
               style={{ backgroundColor: 'var(--surface-2)', borderColor: 'var(--border)', color: 'var(--text-primary)' }}
             />
             <datalist id="ai-harness-models-list">

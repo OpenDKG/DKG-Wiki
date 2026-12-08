@@ -83,20 +83,121 @@ function sanitizeOperations(raw: unknown): ChiefStepOperation[] {
   return out
 }
 
-function buildSmartLocalPlan(input: {
+function looksSerbian(text: string): boolean {
+  return /\b(zdravo|cao|ćao|pozdrav|ej|dodaj|obrisi|obriši|izbaci|skloni|promeni|izmeni|preimenuj|dodeli|korak|plan|sta|šta|kako|misliš|mislis|predloži|predlozi|može|moze|treba|nalog|svaki|dan|hvala)\b/i.test(
+    text
+  )
+}
+
+function buildConversationalReview(input: {
   instruction: string
+  workflowTitle: string
   nodes: WorkflowGraphNode[]
   agentNames: string[]
   harnessLabel: string
 }): ChiefHarnessResult {
-  const { instruction, nodes, agentNames, harnessLabel } = input
-  const lower = instruction.toLowerCase()
+  const { instruction, workflowTitle, nodes, agentNames, harnessLabel } = input
+  const sr = looksSerbian(instruction)
+  const stepList = nodes
+    .map((n, i) => {
+      const acct = typeof n.config?.targetAccount === 'string' && n.config.targetAccount ? ` (${n.config.targetAccount})` : ''
+      const owner = typeof n.config?.assigneeName === 'string' && n.config.assigneeName ? ` — ${n.config.assigneeName}` : ''
+      return `${i + 1}. ${n.label}${acct}${owner}`
+    })
+    .join('\n')
+
+  const missingAccounts = nodes
+    .map((n, i) => ({ idx: i + 1, n }))
+    .filter(({ n }) => n.kind === 'n8n_webhook' && !(typeof n.config?.targetAccount === 'string' && n.config.targetAccount.trim()))
+  const hasHumanGate = nodes.some((n) => n.kind === 'human_gate')
+
+  const suggestions: string[] = []
+  if (missingAccounts.length > 0) {
+    suggestions.push(
+      sr
+        ? `Korak #${missingAccounts[0]!.idx} ("${missingAccounts[0]!.n.label}") još nema upisan nalog/@handle — možeš reći npr. "postavi nalog na korak ${missingAccounts[0]!.idx} @opendkg".`
+        : `Step #${missingAccounts[0]!.idx} ("${missingAccounts[0]!.n.label}") has no target @handle/email yet — say e.g. "set account on step ${missingAccounts[0]!.idx} to @opendkg".`
+    )
+  }
+  if (!hasHumanGate && nodes.length > 0) {
+    suggestions.push(
+      sr
+        ? 'Nemaš Human Approval Gate pre objave — mogu da dodam korak za ljudsko odobrenje ako želiš.'
+        : 'There is no Human Approval Gate before publishing — I can add one if you want.'
+    )
+  }
+  if (agentNames.length === 0) {
+    suggestions.push(
+      sr
+        ? 'Još nemaš dodatih AI agenata u ovom workspace-u (možeš ih dodati u Settings → Members).'
+        : 'No AI agents are registered in this workspace yet (you can add them under Settings → Members).'
+    )
+  }
+
+  const reply = sr
+    ? [
+        `Zdravo! Gledam tvoj workflow "${workflowTitle}" (${nodes.length} koraka):`,
+        stepList || '(trenutno je prazan)',
+        suggestions.length > 0 ? `\nPredlozi:\n• ${suggestions.join('\n• ')}` : '',
+        '\nReci mi šta ti se sviđa, šta da promenimo, ili mi zadaj konkretno npr.: "dodaj korak za X.com @opendkg svaki dan u 9h" ili "obriši korak 2". Ništa neću menjati na tabli dok mi ne kažeš.'
+      ]
+        .filter(Boolean)
+        .join('\n')
+    : [
+        `Hi! I'm looking at your workflow "${workflowTitle}" (${nodes.length} steps):`,
+        stepList || '(currently empty)',
+        suggestions.length > 0 ? `\nSuggestions:\n• ${suggestions.join('\n• ')}` : '',
+        '\nTell me what you like or want to improve, or give me an edit command like "add step for X.com @opendkg daily 09:00" or "remove step 2". I will not modify the canvas until you ask.'
+      ]
+        .filter(Boolean)
+        .join('\n')
+
+  return {
+    reply,
+    operations: [],
+    engineLabel: harnessLabel,
+    harnessId: null,
+    model: null
+  }
+}
+
+function buildSmartLocalPlan(input: {
+  instruction: string
+  workflowTitle: string
+  nodes: WorkflowGraphNode[]
+  agentNames: string[]
+  harnessLabel: string
+}): ChiefHarnessResult {
+  const { instruction, workflowTitle, nodes, agentNames, harnessLabel } = input
+  const trimmed = instruction.trim()
+  const lower = trimmed.toLowerCase()
   const operations: ChiefStepOperation[] = []
 
-  const stepNumMatch = instruction.match(/\b(?:step|korak|kartic[au]|#)\s*(\d+)\b/i)
+  // Explicit intent detection — NEVER mutate the workflow on greetings, questions, or general chat!
+  const wantsAdd = /\b(add|create|insert|append|dodaj|ubaci|napravi|kreiraj|stavi nov[iu]?)\b/i.test(lower)
+  const wantsRemove = /\b(remove|delete|drop|izbaci|obrisi|obriši|skloni|ukloni)\b/i.test(lower)
+  const wantsUpdate = /\b(rename|preimenuj|promeni|izmeni|update|change|dodeli|assign|set|postavi|stavi nalog)\b/i.test(lower)
+
+  const isGreetingOrQuestion =
+    /^(hi|hello|hey|yo|sup|zdravo|cao|ćao|pozdrav|ej|dobar dan|dobro jutro|dobro vece|dobro veče|hvala|thanks|ok|okej|važi|vazi|super|cool)[\s!.,?]*$/i.test(
+      trimmed
+    ) ||
+    (!wantsAdd && !wantsRemove && !wantsUpdate)
+
+  if (isGreetingOrQuestion) {
+    return buildConversationalReview({
+      instruction: trimmed,
+      workflowTitle,
+      nodes,
+      agentNames,
+      harnessLabel
+    })
+  }
+
+  const stepNumMatch = trimmed.match(/\b(?:step|korak|kartic[au]|#)\s*(\d+)\b/i)
   const stepNum = stepNumMatch ? Number(stepNumMatch[1]) : undefined
 
-  const handleMatch = instruction.match(/(@[a-zA-Z0-9_.-]{2,40}|[a-zA-Z0-9._%+-]+@[a-zA-Z0-9.-]+\.[a-zA-Z]{2,})/)
+  const handleMatch = trimmed.match(/(@[a-zA-Z0-9_.-]{2,40}|[a-zA-Z0-9._%+-]+@[a-zA-Z0-9.-]+\.[a-zA-Z]{2,})/)
   const extractedHandle = handleMatch?.[1]
 
   const detectedChannel =
@@ -123,11 +224,6 @@ function buildSmartLocalPlan(input: {
 
   const matchedAgent = agentNames.find((name) => lower.includes(name.toLowerCase()))
 
-  const wantsRemove = /\b(remove|delete|drop|izbaci|obrisi|obriši|skloni|ukloni)\b/i.test(lower)
-  const wantsUpdate =
-    /\b(rename|preimenuj|promeni|izmeni|update|change|dodeli|assign|set|postavi|stavi nalog|nalog)\b/i.test(lower) ||
-    (stepNum !== undefined && !wantsRemove && (Boolean(extractedHandle) || Boolean(detectedChannel) || Boolean(matchedAgent) || Boolean(detectedSchedule)))
-
   if (wantsRemove && nodes.length > 0) {
     if (stepNum !== undefined && stepNum >= 1 && stepNum <= nodes.length) {
       operations.push({ op: 'remove_step', targetStep: stepNum })
@@ -138,7 +234,9 @@ function buildSmartLocalPlan(input: {
       operations.push({ op: 'remove_step', targetStep: matched ? matched.id : nodes.length })
     }
     return {
-      reply: `Done — removed the requested step from the pipeline. (Tip: click ↶ Undo in the toolbar anytime to revert.)`,
+      reply: looksSerbian(trimmed)
+        ? 'Obrisao sam traženi korak iz workflow-a. (Ako si se predomislio, klikni ↶ Undo gore.)'
+        : 'Done — removed the requested step from the pipeline. (Tip: click ↶ Undo in the toolbar anytime to revert.)',
       operations,
       engineLabel: harnessLabel,
       harnessId: null,
@@ -153,8 +251,8 @@ function buildSmartLocalPlan(input: {
         : nodes.find((n) =>
             detectedChannel && String(n.config?.channel ?? '').toLowerCase() === detectedChannel
           )?.id ?? nodes.length
-    const quoteMatch = instruction.match(/["“]([^"”]{2,60})["”]/)
-    const afterU = instruction.match(/\b(?:u|to|na)\s+([A-Za-z0-9@._\-\s]{3,45})$/i)
+    const quoteMatch = trimmed.match(/["“]([^"”]{2,60})["”]/)
+    const afterU = trimmed.match(/\b(?:u|to|na)\s+([A-Za-z0-9@._\-\s]{3,45})$/i)
     const newLabel =
       quoteMatch?.[1]?.trim() ??
       (/\b(rename|preimenuj)\b/i.test(lower) && afterU?.[1] ? afterU[1].trim() : undefined)
@@ -169,7 +267,9 @@ function buildSmartLocalPlan(input: {
       ...(matchedAgent ? { assigneeName: matchedAgent } : {})
     })
     return {
-      reply: `Updated the step configuration${extractedHandle ? ` (${extractedHandle})` : ''}${detectedSchedule ? ` · ${detectedSchedule}` : ''}${matchedAgent ? ` · assigned to ${matchedAgent}` : ''}.`,
+      reply: looksSerbian(trimmed)
+        ? `Izmenio sam korak${extractedHandle ? ` (${extractedHandle})` : ''}${detectedSchedule ? ` · ${detectedSchedule}` : ''}${matchedAgent ? ` · dodeljen ${matchedAgent}` : ''}.`
+        : `Updated the step configuration${extractedHandle ? ` (${extractedHandle})` : ''}${detectedSchedule ? ` · ${detectedSchedule}` : ''}${matchedAgent ? ` · assigned to ${matchedAgent}` : ''}.`,
       operations,
       engineLabel: harnessLabel,
       harnessId: null,
@@ -177,7 +277,7 @@ function buildSmartLocalPlan(input: {
     }
   }
 
-  // Default: add a tailored workflow step + linked Kanban task
+  // Explicit Add Step + Task
   const kind: WorkflowNodeKind =
     detectedChannel === 'x.com' || detectedChannel === 'email' || detectedChannel === 'slack' || /\b(n8n|webhook)\b/i.test(lower)
       ? 'n8n_webhook'
@@ -191,12 +291,12 @@ function buildSmartLocalPlan(input: {
               ? 'create_task'
               : 'agent_triage'
 
-  const label = instruction.replace(/^(dodaj|add|napravi|create)\s+(korak|step|karticu)?\s*(za|for)?\s*/i, '').trim().slice(0, 44) || instruction.slice(0, 44)
+  const label = trimmed.replace(/^(dodaj|add|napravi|create|ubaci)\s+(korak|step|karticu)?\s*(za|for)?\s*/i, '').trim().slice(0, 44) || trimmed.slice(0, 44)
   operations.push({
     op: 'add_step',
     kind,
     label,
-    description: instruction.slice(0, 180),
+    description: trimmed.slice(0, 180),
     assigneeName: matchedAgent ?? agentNames[0] ?? 'AI Agent',
     channel: detectedChannel ?? 'internal',
     targetAccount: extractedHandle ?? '',
@@ -209,7 +309,9 @@ function buildSmartLocalPlan(input: {
   })
 
   return {
-    reply: `Added step "${label}"${detectedChannel ? ` on ${detectedChannel}` : ''}${extractedHandle ? ` (${extractedHandle})` : ''}${matchedAgent ? ` assigned to ${matchedAgent}` : ''} and created a matching Kanban task.`,
+    reply: looksSerbian(trimmed)
+      ? `Dodao sam korak "${label}"${detectedChannel ? ` (${detectedChannel})` : ''}${extractedHandle ? ` · ${extractedHandle}` : ''}${matchedAgent ? ` · agent ${matchedAgent}` : ''} i kreirao povezan zadatak.`
+      : `Added step "${label}"${detectedChannel ? ` on ${detectedChannel}` : ''}${extractedHandle ? ` (${extractedHandle})` : ''}${matchedAgent ? ` assigned to ${matchedAgent}` : ''} and created a matching Kanban task.`,
     operations,
     engineLabel: harnessLabel,
     harnessId: null,
@@ -235,15 +337,17 @@ export async function invokeChiefHarness(input: {
   const activeHarnessId = harnessState?.activeHarnessId ?? null
   const activeModel = harnessState?.selectedModel ?? null
   const fallbackLabel = activeHarnessId
-    ? `local-harness:${activeHarnessId}${activeModel ? ` (${activeModel})` : ''}`
-    : 'local-chief-planner'
+    ? `${activeHarnessId}${activeModel ? ` · ${activeModel}` : ''}`
+    : 'local-chief-advisor'
 
   const systemPrompt = [
-    'You are Chief, the workflow architect inside OpenDKG Workspace.',
-    'The user wants to modify or discuss their visual agent workflow.',
+    'You are Chief, a friendly conversational workflow architect inside OpenDKG Workspace.',
+    'You can see the user\'s entire current workflow plan.',
+    'Discuss the plan naturally, answer questions, suggest improvements, and collaborate with the user in their language.',
+    'CRITICAL RULE: ONLY put items in "operations" when the user EXPLICITLY asks to add, remove, rename, reorder, or modify steps/tasks.',
+    'For greetings ("hi", "zdravo"), questions, opinions, or brainstorming, ALWAYS return "operations": [].',
     'Respond ONLY with a valid JSON object matching:',
-    '{"reply":"short helpful answer in the user language","operations":[{"op":"add_step"|"remove_step"|"update_step"|"add_task","targetStep":1,"kind":"agent_triage"|"human_gate"|"n8n_webhook"|"create_task"|"pin_whiteboard"|"stage_wm"|"promote_swm","label":"...","description":"...","assigneeName":"...","channel":"x.com"|"email"|"sidekick"|"github"|"slack"|"internal","targetAccount":"@handle or email","schedule":"manual"|"daily 09:00"|"weekly Mon 09:00","taskTitle":"..."}]}',
-    'If the user is only asking a question or giving feedback without requesting edits, return "operations": [].'
+    '{"reply":"natural conversational reply in the user language","operations":[{"op":"add_step"|"remove_step"|"update_step"|"add_task","targetStep":1,"kind":"agent_triage"|"human_gate"|"n8n_webhook"|"create_task"|"pin_whiteboard"|"stage_wm"|"promote_swm","label":"...","description":"...","assigneeName":"...","channel":"x.com"|"email"|"sidekick"|"github"|"slack"|"internal","targetAccount":"@handle or email","schedule":"manual"|"daily 09:00"|"weekly Mon 09:00","taskTitle":"..."}]}'
   ].join('\n')
 
   const workflowSummary = input.nodes
@@ -273,7 +377,7 @@ export async function invokeChiefHarness(input: {
           system: systemPrompt,
           messages: [{ role: 'user', content: userPrompt }],
           maxTokens: 700,
-          temperature: 0.2,
+          temperature: 0.3,
           jsonMode: true
         })
         const parsed = extractJsonObject(out.text)
@@ -281,14 +385,14 @@ export async function invokeChiefHarness(input: {
           return {
             reply: parsed.reply.trim(),
             operations: sanitizeOperations(parsed.operations),
-            engineLabel: `${resolved.disclosure.provider ?? 'llm'}${resolved.disclosure.model ? ` (${resolved.disclosure.model})` : ''}`,
+            engineLabel: `${resolved.disclosure.provider ?? 'llm'}${resolved.disclosure.model ? ` · ${resolved.disclosure.model}` : ''}`,
             harnessId: activeHarnessId,
             model: resolved.disclosure.model ?? activeModel
           }
         }
       }
     } catch {
-      // Fall through to local Ollama / Sidekick / local planner
+      // Fall through to local Ollama / local advisor
     }
   }
 
@@ -321,7 +425,7 @@ export async function invokeChiefHarness(input: {
             return {
               reply: parsed.reply.trim(),
               operations: sanitizeOperations(parsed.operations),
-              engineLabel: `ollama (${ollamaModel})`,
+              engineLabel: `ollama · ${ollamaModel}`,
               harnessId: 'ollama',
               model: ollamaModel
             }
@@ -335,9 +439,10 @@ export async function invokeChiefHarness(input: {
     }
   }
 
-  // 3. Always-available local smart planner (instant, zero latency, bilingual EN/SR)
+  // 3. Conversational bilingual EN/SR local advisor (never mutates on greetings/questions)
   const local = buildSmartLocalPlan({
     instruction: input.instruction,
+    workflowTitle: input.workflowTitle,
     nodes: input.nodes,
     agentNames: input.agentNames,
     harnessLabel: fallbackLabel
