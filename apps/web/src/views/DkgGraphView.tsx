@@ -737,6 +737,21 @@ export function DkgGraphView(props: DkgGraphViewProps) {
                     setDepth(nextDepth)
                   }}
                   onOpenNodeId={openNodeById}
+                  onDeleteNode={(nodeId) => {
+                    const existing = props.nodes.find((n) => n.id === nodeId)
+                    const gNode = graphResponse?.nodes.find((n) => n.id === nodeId)
+                    const version =
+                      existing?.version ??
+                      (typeof gNode?.meta?.version === 'number' ? gNode.meta.version : 1)
+                    void props.api
+                      .deleteNode(nodeId, version)
+                      .then(async () => {
+                        setLiveSyncNotice('Deleted node from workspace graph.')
+                        await props.onChanged()
+                        await loadAll()
+                      })
+                      .catch((err) => setError(formatErrorSentence(err)))
+                  }}
                   onVerifyNode={(nodeId) => void runVerifyNode(nodeId)}
                   onRehydrateNode={(nodeId) => void handleRehydrateNode(nodeId)}
                   onRetrySyncNode={(nodeId) => void handleRetrySyncNode(nodeId)}

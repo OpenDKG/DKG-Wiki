@@ -57,6 +57,7 @@ interface DkgActivityGraphProps {
   onRehydrateNode?: (nodeId: string) => void
   onRetrySyncNode?: (nodeId: string) => void
   onPublishNode?: (nodeId: string) => void
+  onDeleteNode?: (nodeId: string) => void
   principalKind?: 'human' | 'agent' | 'system'
 }
 
@@ -366,6 +367,38 @@ function computePositions(
     }
   }
 
+  // Rectangular collision separation pass so node cards NEVER overlap in any layout mode
+  const minW = 248
+  const minH = 112
+  for (let pass = 0; pass < 24; pass += 1) {
+    let moved = false
+    for (let i = 0; i < coords.length; i += 1) {
+      for (let j = i + 1; j < coords.length; j += 1) {
+        const a = coords[i]!
+        const b = coords[j]!
+        const dx = b.x - a.x
+        const dy = b.y - a.y
+        const overlapX = minW - Math.abs(dx)
+        const overlapY = minH - Math.abs(dy)
+        if (overlapX > 0 && overlapY > 0) {
+          moved = true
+          if (overlapX < overlapY) {
+            const push = (overlapX / 2) + 4
+            const sign = dx >= 0 ? 1 : -1
+            a.x -= sign * push
+            b.x += sign * push
+          } else {
+            const push = (overlapY / 2) + 4
+            const sign = dy >= 0 ? 1 : -1
+            a.y -= sign * push
+            b.y += sign * push
+          }
+        }
+      }
+    }
+    if (!moved) break
+  }
+
   for (const c of coords) {
     positions.set(c.id, { x: Math.round(c.x), y: Math.round(c.y) })
   }
@@ -512,7 +545,9 @@ function FitHelper({
 }
 
 function DkgActivityGraphInner(props: DkgActivityGraphProps) {
-  const [layout, setLayout] = useState<DkgGraphLayoutMode>('force')
+  const [layout, setLayout] = useState<DkgGraphLayoutMode>('cluster')
+  const [hideIslands, setHideIslands] = useState(false)
+  const [hiddenNodeIds, setHiddenNodeIds] = useState<Set<string>>(() => new Set())
   const [internalOverlay, setInternalOverlay] = useState(false)
   const [internalSearch, setInternalSearch] = useState('')
   const [internalEntityType, setInternalEntityType] = useState('all')
@@ -593,9 +628,20 @@ function DkgActivityGraphInner(props: DkgActivityGraphProps) {
     return normalizeLegacyGraph(props.nodes ?? [], props.edges ?? [])
   }, [props.graphNodes, props.graphEdges, props.nodes, props.edges])
 
+  const connectedIdSet = useMemo(() => {
+    const s = new Set<string>()
+    for (const e of normalized.edges) {
+      s.add(e.source)
+      s.add(e.target)
+    }
+    return s
+  }, [normalized.edges])
+
   const filteredNodes = useMemo(() => {
     const q = search.trim().toLowerCase()
     return normalized.nodes.filter((n) => {
+      if (hiddenNodeIds.has(n.id)) return false
+      if (hideIslands && connectedIdSet.size > 0 && !connectedIdSet.has(n.id)) return false
       if (!telemetryOverlay && (n.entityType === 'peer' || n.entityType === 'knowledge_asset')) {
         if (entityTypeFilter !== n.entityType) return false
       }
@@ -608,7 +654,7 @@ function DkgActivityGraphInner(props: DkgActivityGraphProps) {
       }
       return true
     })
-  }, [normalized.nodes, telemetryOverlay, entityTypeFilter, memoryTierFilter, deliveryStateFilter, search])
+  }, [normalized.nodes, hiddenNodeIds, hideIslands, connectedIdSet, telemetryOverlay, entityTypeFilter, memoryTierFilter, deliveryStateFilter, search])
 
   const visibleIdSet = useMemo(() => new Set(filteredNodes.map((n) => n.id)), [filteredNodes])
 
@@ -804,11 +850,40 @@ function DkgActivityGraphInner(props: DkgActivityGraphProps) {
             className="rounded-[6px] border px-2 py-1 text-xs"
             style={{ backgroundColor: 'var(--surface-2)', borderColor: 'var(--border)', color: 'var(--text-primary)' }}
           >
-            <option value="force">Force-directed</option>
-            <option value="hierarchical">Hierarchical</option>
-            <option value="radial">Radial</option>
             <option value="cluster">Cluster by module</option>
+            <option value="hierarchical">Hierarchical</option>
+            <option value="force">Force-directed</option>
+            <option value="radial">Radial</option>
           </select>
+
+          <button
+            type="button"
+            aria-pressed={hideIslands}
+            onClick={() => {
+              setHideIslands((v) => !v)
+              setFitNonce((n) => n + 1)
+            }}
+            title="Hide unconnected orphan nodes to focus on linked knowledge clusters"
+            className="px-2.5 py-1 rounded-[6px] border text-xs cursor-pointer"
+            style={{
+              backgroundColor: hideIslands ? 'var(--accent)' : 'var(--surface-2)',
+              borderColor: hideIslands ? 'var(--accent)' : 'var(--border)',
+              color: hideIslands ? '#fff' : 'var(--text-primary)'
+            }}
+          >
+            {hideIslands ? 'Connected only: ON' : 'Hide unconnected'}
+          </button>
+
+          {hiddenNodeIds.size > 0 && (
+            <button
+              type="button"
+              onClick={() => setHiddenNodeIds(new Set())}
+              className="px-2 py-1 rounded-[6px] border text-xs cursor-pointer"
+              style={{ borderColor: 'var(--warning)', color: 'var(--warning)', backgroundColor: 'var(--surface-2)' }}
+            >
+              Restore hidden ({hiddenNodeIds.size})
+            </button>
+          )}
 
           <div className="flex items-center gap-1">
             <input
@@ -975,7 +1050,7 @@ function DkgActivityGraphInner(props: DkgActivityGraphProps) {
             </ReactFlow>
 
             <div
-              className="absolute left-3 bottom-3 z-10 rounded-[6px] border px-2.5 py-1 text-[10px] flex flex-wrap items-center gap-3 pointer-events-none"
+              className="absolute right-3 top-3 z-10 rounded-[6px] border px-2.5 py-1 text-[10px] flex flex-wrap items-center gap-3 pointer-events-none"
               style={{ backgroundColor: 'var(--surface-1)', borderColor: 'var(--border)', opacity: 0.94 }}
             >
               <span>{filteredNodes.length} nodes · {filteredEdges.length} edges</span>
@@ -1237,6 +1312,32 @@ function DkgActivityGraphInner(props: DkgActivityGraphProps) {
                       style={{ backgroundColor: 'var(--success)' }}
                     >
                       Publish to Archive
+                    </button>
+                  )}
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setHiddenNodeIds((prev) => new Set(prev).add(selectedNode.id))
+                      setSelectedNodeId(null)
+                    }}
+                    title="Temporarily hide this node from the graph view"
+                    className="px-2.5 py-1 rounded-[6px] border text-xs cursor-pointer"
+                    style={{ borderColor: 'var(--border-strong)', backgroundColor: 'var(--surface-1)', color: 'var(--text-secondary)' }}
+                  >
+                    Hide from graph
+                  </button>
+                  {props.onDeleteNode && selectedNode.entityType !== 'actor' && selectedNode.entityType !== 'module' && selectedNode.entityType !== 'peer' && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        props.onDeleteNode!(selectedNode.id)
+                        setSelectedNodeId(null)
+                      }}
+                      title="Delete / archive this node from the workspace"
+                      className="px-2.5 py-1 rounded-[6px] border text-xs font-medium cursor-pointer"
+                      style={{ borderColor: 'var(--danger)', color: 'var(--danger)', backgroundColor: 'var(--surface-1)' }}
+                    >
+                      Delete node
                     </button>
                   )}
                 </div>

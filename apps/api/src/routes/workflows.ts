@@ -113,24 +113,31 @@ async function fetchLiveNewsFeed(query: string, limit = 8): Promise<CollectedFee
   }
 }
 
-function extractSearchQueryFromStep(node: WorkflowGraphNode, fallbackTitle: string): string {
+function extractSearchQueryFromStep(node: WorkflowGraphNode, fallbackTitle: string): { query: string; mustMatch?: RegExp } {
   const cfg = (node.config ?? {}) as Record<string, unknown>
   const acct = typeof cfg.targetAccount === 'string' ? cfg.targetAccount.trim() : ''
   const desc = typeof cfg.description === 'string' ? cfg.description.trim() : ''
   const combined = `${acct} ${node.label} ${desc}`.toLowerCase()
   if (combined.includes('origintrail') || combined.includes('origin_trail') || combined.includes('ogirintrail')) {
-    return 'OriginTrail OR DKG OR @origin_trail'
+    return {
+      query: '"OriginTrail" OR "OriginTrail DKG" OR "TRAC" OriginTrail',
+      mustMatch: /\b(origintrail|origin_trail|trac|neuroweb|opendkg|paranet)\b/i
+    }
   }
   if (combined.includes('opendkg')) {
-    return 'OpenDKG OR OriginTrail'
+    return {
+      query: '"OpenDKG" OR "OriginTrail"',
+      mustMatch: /\b(opendkg|origintrail|origin_trail|dkg)\b/i
+    }
   }
   if (acct) {
-    return acct.replace(/^@/, '')
+    const clean = acct.replace(/^@/, '')
+    return { query: `"${clean}"` }
   }
   const meaningful = node.label
-    .replace(/\b(scrape|fetch|prikupi|novosti|news|na|za|on|from|test|x\.com|twitter)\b/gi, '')
+    .replace(/\b(scrape|fetch|prikupi|novosti|news|na|za|on|from|test|x\.com|twitter|pretraga|po|ključnim|rečima)\b/gi, '')
     .trim()
-  return meaningful.length >= 3 ? meaningful : fallbackTitle
+  return { query: meaningful.length >= 3 ? `"${meaningful}"` : fallbackTitle }
 }
 
 export interface ChiefMessageRecord {
@@ -764,22 +771,38 @@ export async function handleWorkflowRoutes(ctx: WorkflowRouteContext): Promise<b
         }
         actions.push(`Removed step "${removed.label}"`)
       } else if (op.op === 'update_step' && nextNodes.length > 0) {
-        const idx = resolveTargetIndex(op.targetStep)
-        const targetIdx = idx >= 0 ? idx : nextNodes.length - 1
-        const cur = nextNodes[targetIdx]!
-        const nextConfig: Record<string, unknown> = { ...(cur.config ?? {}) }
-        if (op.description) nextConfig.description = op.description
-        if (op.assigneeName) nextConfig.assigneeName = op.assigneeName
-        if (op.channel) nextConfig.channel = op.channel
-        if (op.targetAccount !== undefined) nextConfig.targetAccount = op.targetAccount
-        if (op.schedule) nextConfig.schedule = op.schedule
-        nextNodes[targetIdx] = {
-          ...cur,
-          kind: op.kind ?? cur.kind,
-          label: op.label ?? cur.label,
-          config: nextConfig
+        const applyPatchToIndex = (targetIdx: number) => {
+          const cur = nextNodes[targetIdx]!
+          const nextConfig: Record<string, unknown> = { ...(cur.config ?? {}) }
+          if (op.description) nextConfig.description = op.description
+          if (op.assigneeName) nextConfig.assigneeName = op.assigneeName
+          if (op.channel) nextConfig.channel = op.channel
+          if (op.targetAccount !== undefined) nextConfig.targetAccount = op.targetAccount
+          if (op.schedule) nextConfig.schedule = op.schedule
+          nextNodes[targetIdx] = {
+            ...cur,
+            kind: op.kind ?? cur.kind,
+            label: op.label ?? cur.label,
+            config: nextConfig
+          }
         }
-        actions.push(`Updated step #${targetIdx + 1} "${nextNodes[targetIdx]!.label}"`)
+        if (typeof op.targetStep === 'string' && op.targetStep.toLowerCase() === 'all') {
+          for (let i = 0; i < nextNodes.length; i += 1) {
+            applyPatchToIndex(i)
+          }
+          actions.push(`Updated all ${nextNodes.length} steps`)
+        } else {
+          const parsedNum =
+            typeof op.targetStep === 'number'
+              ? op.targetStep
+              : typeof op.targetStep === 'string' && /^\d+$/.test(op.targetStep.trim())
+                ? Number(op.targetStep.trim())
+                : undefined
+          const idx = parsedNum !== undefined ? resolveTargetIndex(parsedNum) : resolveTargetIndex(op.targetStep)
+          const targetIdx = idx >= 0 ? idx : nextNodes.length - 1
+          applyPatchToIndex(targetIdx)
+          actions.push(`Updated step #${targetIdx + 1} "${nextNodes[targetIdx]!.label}"`)
+        }
       } else if (op.op === 'add_step') {
         const stepId = `c_${randomUUID().slice(0, 6)}`
         const lastNode = nextNodes[nextNodes.length - 1]
@@ -1018,8 +1041,9 @@ export async function handleWorkflowRoutes(ctx: WorkflowRouteContext): Promise<b
           ))
 
       if (looksLikeLiveFetch) {
-        const q = extractSearchQueryFromStep(node, wf.title)
-        const fetched = await fetchLiveNewsFeed(q, 6)
+        const { query: q, mustMatch } = extractSearchQueryFromStep(node, wf.title)
+        const rawFetched = await fetchLiveNewsFeed(q, 12)
+        const fetched = mustMatch ? rawFetched.filter((it) => mustMatch.test(`${it.title} ${it.source}`)) : rawFetched
         let added = 0
         for (const item of fetched) {
           const norm = item.title.toLowerCase().replace(/[^a-z0-9]+/g, ' ').trim()
@@ -1028,6 +1052,7 @@ export async function handleWorkflowRoutes(ctx: WorkflowRouteContext): Promise<b
             collectedItems.push(item)
             added += 1
           }
+          if (added >= 6) break
         }
         steps.push({
           nodeId: node.id,
@@ -1036,8 +1061,8 @@ export async function handleWorkflowRoutes(ctx: WorkflowRouteContext): Promise<b
           status: 'completed',
           detail:
             added > 0
-              ? `Fetched ${added} live item${added === 1 ? '' : 's'} for "${q}"${targetTag}. Top: "${fetched[0]!.title}"`
-              : `Queried live feed for "${q}"${targetTag} (0 new items; live network may be restricted or no recent matches).`,
+              ? `Fetched ${added} verified item${added === 1 ? '' : 's'} for ${q}${targetTag}. Top: "${fetched[0]!.title}"`
+              : `Queried live feed for ${q}${targetTag} (0 matching items after strict relevance filter).`,
           timestamp: ts
         })
         continue

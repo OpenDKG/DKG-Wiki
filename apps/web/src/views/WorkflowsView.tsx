@@ -275,9 +275,12 @@ export function WorkflowsView(props: WorkflowsViewProps) {
   const [selectedNodeId, setSelectedNodeId] = useState<string | null>(null)
   const [nodeMenu, setNodeMenu] = useState<{ x: number; y: number; nodeId: string } | null>(null)
   const [rightTab, setRightTab] = useState<'trace' | 'deliverables' | 'n8n'>('trace')
+  const [leftPanelOpen, setLeftPanelOpen] = useState(true)
   const [rightPanelOpen, setRightPanelOpen] = useState(false)
   const [chiefGoal, setChiefGoal] = useState('')
   const [chiefRefineInput, setChiefRefineInput] = useState('')
+  const [pendingUserMsg, setPendingUserMsg] = useState<string | null>(null)
+  const [thinkingSeconds, setThinkingSeconds] = useState(0)
   const [chiefChatOpen, setChiefChatOpen] = useState(true)
   const [chiefHarnesses, setChiefHarnesses] = useState<AiHarnessItem[]>([])
   const [chiefHarnessId, setChiefHarnessId] = useState<string>('')
@@ -349,9 +352,22 @@ export function WorkflowsView(props: WorkflowsViewProps) {
   }, [handleUndo, handleRedo])
 
   useEffect(() => {
+    if (!pendingUserMsg) {
+      setThinkingSeconds(0)
+      return
+    }
+    const start = Date.now()
+    setThinkingSeconds(1)
+    const id = window.setInterval(() => {
+      setThinkingSeconds(Math.max(1, Math.round((Date.now() - start) / 1000)))
+    }, 1000)
+    return () => window.clearInterval(id)
+  }, [pendingUserMsg])
+
+  useEffect(() => {
     if (!chiefChatOpen) return
     chiefChatEndRef.current?.scrollIntoView({ behavior: 'smooth', block: 'end' })
-  }, [activeWf?.chiefHistory?.length, chiefChatOpen, busy])
+  }, [activeWf?.chiefHistory?.length, chiefChatOpen, pendingUserMsg])
 
   useEffect(() => {
     if (typeof props.api.getAiHarnesses !== 'function') return
@@ -675,23 +691,23 @@ export function WorkflowsView(props: WorkflowsViewProps) {
     setError(null)
     setNotice(null)
     setChiefRefineInput('')
+    setPendingUserMsg(text)
     try {
-      pushUndoSnapshot()
       const res = await props.api.chiefRefineWorkflow(activeWf.id, text)
+      if (res.actions.length > 0) {
+        pushUndoSnapshot()
+        setNotice(`Chief updated workflow: ${res.actions.join(' · ')}`)
+      }
       setActiveWf(res.workflow)
       setWorkflows((prev) => prev.map((w) => (w.id === res.workflow.id ? res.workflow : w)))
       setRfNodes(toFlowNodes(res.workflow.nodes, latestRun, defaultAgentName, handleInlineNodeChange))
       setRfEdges(toFlowEdges(res.workflow.edges))
-      setNotice(
-        res.actions.length > 0
-          ? `Chief updated workflow: ${res.actions.join(' · ')}`
-          : 'Chief replied in workflow chat below.'
-      )
       await props.onWorkspaceChanged()
     } catch (err) {
       setError(formatErrorSentence(err))
       setChiefRefineInput(text)
     } finally {
+      setPendingUserMsg(null)
       setBusy(false)
     }
   }
@@ -730,6 +746,18 @@ export function WorkflowsView(props: WorkflowsViewProps) {
         </div>
 
         <div className="flex flex-wrap items-center gap-2">
+          <button
+            type="button"
+            onClick={() => setLeftPanelOpen((v) => !v)}
+            title="Show or hide Workflows & Templates sidebar for more canvas room"
+            className="px-2.5 py-1 rounded-[6px] border text-xs cursor-pointer"
+            style={{
+              borderColor: leftPanelOpen ? 'var(--accent)' : 'var(--border)',
+              color: leftPanelOpen ? 'var(--accent)' : 'var(--text-primary)'
+            }}
+          >
+            {leftPanelOpen ? '◧ Hide List' : '◧ Workflows'}
+          </button>
           {activeWf && (
             <>
               <button
@@ -847,10 +875,11 @@ export function WorkflowsView(props: WorkflowsViewProps) {
 
       <div className="flex-1 flex min-h-0 overflow-hidden">
         {/* Left Sidebar: Collapsible +/- Sections (Your Workflows, Drag-and-Drop Steps, Ready-to-Use Pipelines) */}
-        <aside
-          className="w-64 border-r p-2.5 overflow-y-auto shrink-0 space-y-3"
-          style={{ backgroundColor: 'var(--surface-1)', borderColor: 'var(--border)' }}
-        >
+        {leftPanelOpen && (
+          <aside
+            className="w-60 border-r p-2.5 overflow-y-auto shrink-0 space-y-3"
+            style={{ backgroundColor: 'var(--surface-1)', borderColor: 'var(--border)' }}
+          >
           <CollapsibleSection title="Your Workflows" count={workflows.length} defaultOpen={true}>
             <div className="space-y-1">
               {workflows.map((wf) => {
@@ -909,7 +938,7 @@ export function WorkflowsView(props: WorkflowsViewProps) {
             </CollapsibleSection>
           )}
 
-          <CollapsibleSection title="Ready-to-Use Pipelines" count={STARTER_TEMPLATES.length} defaultOpen={true}>
+          <CollapsibleSection title="Ready-to-Use Pipelines" count={STARTER_TEMPLATES.length} defaultOpen={false}>
             <div className="space-y-1.5">
               {STARTER_TEMPLATES.map((tpl) => (
                 <button
@@ -934,7 +963,8 @@ export function WorkflowsView(props: WorkflowsViewProps) {
               ))}
             </div>
           </CollapsibleSection>
-        </aside>
+          </aside>
+        )}
 
         {/* Center Visual Canvas + Selected Step Inspector */}
         <div className="flex-1 flex flex-col min-w-0 relative" style={{ backgroundColor: 'var(--bg)' }}>
@@ -1092,6 +1122,7 @@ export function WorkflowsView(props: WorkflowsViewProps) {
                     setNodeMenu(null)
                   }}
                   deleteKeyCode="Delete"
+                  minZoom={0.25}
                   fitView
                 >
                   <Background gap={20} size={1} />
@@ -1254,6 +1285,32 @@ export function WorkflowsView(props: WorkflowsViewProps) {
                             </div>
                           </div>
                         ))
+                      )}
+                      {pendingUserMsg && (
+                        <>
+                          <div className="flex justify-end">
+                            <div
+                              className="max-w-[85%] rounded-[8px] border px-2.5 py-1.5 whitespace-pre-wrap leading-snug"
+                              style={{ backgroundColor: 'rgba(99, 102, 241, 0.14)', borderColor: 'var(--accent)' }}
+                            >
+                              <span className="text-[10px] font-semibold uppercase mr-1.5" style={{ color: 'var(--accent)' }}>
+                                You:
+                              </span>
+                              <span>{pendingUserMsg}</span>
+                            </div>
+                          </div>
+                          <div className="flex justify-start">
+                            <div
+                              className="rounded-[8px] border px-3 py-2 flex items-center gap-2 text-xs animate-pulse"
+                              style={{ backgroundColor: 'var(--surface-2)', borderColor: 'var(--accent)', color: 'var(--text-primary)' }}
+                            >
+                              <span className="inline-block w-2 h-2 rounded-full" style={{ backgroundColor: 'var(--accent)' }} />
+                              <span>
+                                <strong>Chief is working…</strong> ({thinkingSeconds}s · {chiefModel || activeChiefHarness?.name || 'Local Harness'})
+                              </span>
+                            </div>
+                          </div>
+                        </>
                       )}
                       <div ref={chiefChatEndRef} />
                     </div>
@@ -1434,7 +1491,32 @@ export function WorkflowsView(props: WorkflowsViewProps) {
                             className="px-2.5 py-1 rounded-[6px] text-xs font-medium text-white cursor-pointer"
                             style={{ backgroundColor: 'var(--accent)' }}
                           >
-                            📄 Open Full Report in Wiki
+                            📄 Open Report in Wiki
+                          </button>
+                        )}
+                        {latestRun.reportMarkdown && props.projectId && props.onNavigate && (
+                          <button
+                            type="button"
+                            onClick={async () => {
+                              try {
+                                const nb = await props.api.createNotebook({
+                                  workspaceId: props.workspaceId,
+                                  projectId: props.projectId,
+                                  moduleId: props.moduleId,
+                                  title: `Analysis: ${activeWf?.title ?? latestRun.id}`,
+                                  editorDraft: latestRun.reportMarkdown
+                                })
+                                await props.onWorkspaceChanged()
+                                props.onNavigate!({ view: 'notebook', notebookId: nb.id })
+                              } catch (err) {
+                                setError(formatErrorSentence(err))
+                              }
+                            }}
+                            title="Create a Research Notebook with these results to summarize, merge, and analyze with AI"
+                            className="px-2.5 py-1 rounded-[6px] border text-xs font-medium cursor-pointer"
+                            style={{ borderColor: 'var(--accent)', color: 'var(--accent)' }}
+                          >
+                            📓 Analyze in Notebook
                           </button>
                         )}
                         <button

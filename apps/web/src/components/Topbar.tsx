@@ -110,7 +110,7 @@ export function Topbar(props: TopbarProps) {
           type="button"
           onClick={props.onOpenPalette}
           aria-label="Open command palette"
-          className="flex items-center gap-2 px-2.5 py-1 rounded-[6px] border text-xs cursor-pointer"
+          className="flex items-center gap-3 px-2.5 py-1 rounded-[6px] border text-xs cursor-pointer whitespace-nowrap shrink-0"
           style={{
             backgroundColor: 'var(--surface-2)',
             borderColor: 'var(--border)',
@@ -120,7 +120,7 @@ export function Topbar(props: TopbarProps) {
           <SearchIcon size={13} />
           <span className="hidden sm:inline">Search or jump…</span>
           <kbd
-            className="px-1.5 py-0.5 rounded text-[11px] font-mono border"
+            className="px-1.5 py-0.5 rounded text-[11px] font-mono border shrink-0"
             style={{ borderColor: 'var(--border)', color: 'var(--text-primary)' }}
           >
             ⌘K

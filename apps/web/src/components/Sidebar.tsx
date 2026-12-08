@@ -213,36 +213,59 @@ export function Sidebar(props: SidebarProps) {
         </div>
       )}
 
-      <nav className="p-2 space-y-1">
-        {navItems.map((item) => (
-          <button
-            key={item.id}
-            type="button"
-            onClick={item.onClick}
-            aria-label={item.label}
-            title={collapsed ? `${item.label} — ${item.description}` : item.description}
-            aria-current={item.active ? 'page' : undefined}
-            className="w-full flex items-center justify-between gap-2 px-2.5 py-1.5 rounded-[6px] text-sm cursor-pointer text-left"
-            style={{
-              backgroundColor: item.active ? 'var(--surface-2)' : 'transparent',
-              color: item.active ? 'var(--text-primary)' : 'var(--text-secondary)',
-              borderLeft: item.active ? '2px solid var(--accent)' : '2px solid transparent'
-            }}
-          >
-            <span className="flex items-center gap-2.5 min-w-0">
-              <span className="shrink-0">{item.icon}</span>
-              {!collapsed && <span className="truncate">{item.label}</span>}
-            </span>
-            {!collapsed && item.badge !== undefined && item.badge > 0 && (
-              <span
-                className="px-1.5 py-0.5 rounded-full text-[11px] font-medium"
-                style={{ backgroundColor: 'var(--accent)', color: '#fff' }}
-              >
-                {item.badge}
-              </span>
-            )}
-          </button>
-        ))}
+      <nav className="p-2 space-y-2.5">
+        {(
+          [
+            { title: 'Workspace', ids: ['home', 'page', 'notes', 'board', 'whiteboard'] },
+            { title: 'AI & Automation', ids: ['workflows', 'notebook', 'documents'] },
+            { title: 'Knowledge & Team', ids: ['graph', 'inbox', 'github', 'ledger', 'settings'] }
+          ] as const
+        ).map((group) => {
+          const groupItems = group.ids
+            .map((id) => navItems.find((item) => item.id === id))
+            .filter((x): x is (typeof navItems)[number] => Boolean(x))
+          return (
+            <div key={group.title} className="space-y-0.5">
+              {!collapsed && (
+                <div
+                  className="px-2.5 pb-0.5 text-[10px] uppercase tracking-wider font-semibold"
+                  style={{ color: 'var(--text-disabled)' }}
+                >
+                  {group.title}
+                </div>
+              )}
+              {groupItems.map((item) => (
+                <button
+                  key={item.id}
+                  type="button"
+                  onClick={item.onClick}
+                  aria-label={item.label}
+                  title={collapsed ? `${item.label} — ${item.description}` : item.description}
+                  aria-current={item.active ? 'page' : undefined}
+                  className="w-full flex items-center justify-between gap-2 px-2.5 py-1.5 rounded-[6px] text-sm cursor-pointer text-left"
+                  style={{
+                    backgroundColor: item.active ? 'var(--surface-2)' : 'transparent',
+                    color: item.active ? 'var(--text-primary)' : 'var(--text-secondary)',
+                    borderLeft: item.active ? '2px solid var(--accent)' : '2px solid transparent'
+                  }}
+                >
+                  <span className="flex items-center gap-2.5 min-w-0">
+                    <span className="shrink-0">{item.icon}</span>
+                    {!collapsed && <span className="truncate">{item.label}</span>}
+                  </span>
+                  {!collapsed && item.badge !== undefined && item.badge > 0 && (
+                    <span
+                      className="px-1.5 py-0.5 rounded-full text-[11px] font-medium"
+                      style={{ backgroundColor: 'var(--accent)', color: '#fff' }}
+                    >
+                      {item.badge}
+                    </span>
+                  )}
+                </button>
+              ))}
+            </div>
+          )
+        })}
       </nav>
 
       {!collapsed && (

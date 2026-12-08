@@ -266,7 +266,7 @@ export async function invokeChiefHarness(input: {
     'DECISION RULES:',
     '1. If the user is greeting you ("hi", "zdravo"), asking questions, or brainstorming WITHOUT asking to change the canvas, reply conversationally and return "operations": [].',
     '2. If the user asks to design or replace the workflow with a new workflow (e.g. "napravi mali workflow koji ce da scrapuje X za origintrail i novosti"), return a single "replace_workflow" operation with 3-5 clean, well-structured steps (proper short titles, clear descriptions, channel like "x.com"/"email"/"sidekick"/"github"/"internal", targetAccount like "@origin_trail", schedule like "daily 09:00", and a human_gate if publishing externally).',
-    '3. If the user asks to add, remove, or edit specific step(s), use "add_step", "remove_step", or "update_step".',
+    '3. If the user asks to add, remove, or edit specific step(s), use "add_step", "remove_step", or "update_step" (set "targetStep" to a 1-based step number like 2, or "all" to update every step at once).',
     '4. NEVER copy raw user sentences as a step label. Always craft clean, concise step titles (2-6 words).',
     '5. Respond ONLY with a single valid JSON object (no markdown outside JSON):',
     '{"reply":"your natural reply explaining your thoughts or what you built","operations":[{"op":"replace_workflow","steps":[{"kind":"trigger_manual"|"agent_triage"|"n8n_webhook"|"human_gate"|"promote_swm"|"create_task"|"pin_whiteboard"|"stage_wm","label":"Short Step Title","description":"Clear explanation of what happens","assigneeName":"AI Agent or Human Curator","channel":"x.com"|"email"|"sidekick"|"github"|"slack"|"internal","targetAccount":"@handle or email or empty","schedule":"manual"|"daily 09:00"|"weekly Mon 09:00"}]}]}'
