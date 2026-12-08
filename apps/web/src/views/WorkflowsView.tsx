@@ -274,7 +274,8 @@ export function WorkflowsView(props: WorkflowsViewProps) {
   const [rfEdges, setRfEdges, onEdgesChange] = useEdgesState<Edge>([])
   const [selectedNodeId, setSelectedNodeId] = useState<string | null>(null)
   const [nodeMenu, setNodeMenu] = useState<{ x: number; y: number; nodeId: string } | null>(null)
-  const [rightTab, setRightTab] = useState<'chief' | 'trace' | 'n8n'>('chief')
+  const [rightTab, setRightTab] = useState<'trace' | 'deliverables' | 'n8n'>('trace')
+  const [rightPanelOpen, setRightPanelOpen] = useState(false)
   const [chiefGoal, setChiefGoal] = useState('')
   const [chiefRefineInput, setChiefRefineInput] = useState('')
   const [chiefChatOpen, setChiefChatOpen] = useState(true)
@@ -289,6 +290,7 @@ export function WorkflowsView(props: WorkflowsViewProps) {
   const [error, setError] = useState<string | null>(null)
   const [notice, setNotice] = useState<string | null>(null)
   const rfInstanceRef = useRef<ReactFlowInstance | null>(null)
+  const chiefChatEndRef = useRef<HTMLDivElement | null>(null)
   const rfNodesRef = useRef<Node[]>([])
   const rfEdgesRef = useRef<Edge[]>([])
   rfNodesRef.current = rfNodes
@@ -345,6 +347,11 @@ export function WorkflowsView(props: WorkflowsViewProps) {
     window.addEventListener('keydown', onKeyDown)
     return () => window.removeEventListener('keydown', onKeyDown)
   }, [handleUndo, handleRedo])
+
+  useEffect(() => {
+    if (!chiefChatOpen) return
+    chiefChatEndRef.current?.scrollIntoView({ behavior: 'smooth', block: 'end' })
+  }, [activeWf?.chiefHistory?.length, chiefChatOpen, busy])
 
   useEffect(() => {
     if (typeof props.api.getAiHarnesses !== 'function') return
@@ -618,10 +625,12 @@ export function WorkflowsView(props: WorkflowsViewProps) {
       setLatestRun(res.run)
       setRfNodes(toFlowNodes(wfToUse.nodes, res.run, defaultAgentName, handleInlineNodeChange))
       setRightTab('trace')
+      setRightPanelOpen(true)
+      const count = res.run.collectedItems?.length ?? 0
       setNotice(
         res.run.status === 'awaiting_approval'
-          ? 'Pipeline paused at Human Curator Gate. Click "✓ Approve Gate & Continue to SWM" on the right to finish.'
-          : `Pipeline completed (${res.run.steps.length} steps).`
+          ? `Fetched ${count} live result(s) and paused at Human Gate — see Results panel on the right.`
+          : `Pipeline completed (${res.run.steps.length} steps, ${count} live result(s) saved to Wiki).`
       )
       await props.onWorkspaceChanged()
     } catch (err) {
@@ -645,7 +654,8 @@ export function WorkflowsView(props: WorkflowsViewProps) {
       })
       setWorkflows((prev) => [res.workflow, ...prev])
       selectWorkflow(res.workflow)
-      setRightTab('chief')
+      setRightTab('deliverables')
+      setRightPanelOpen(true)
       setChiefGoal('')
       setNotice(
         `Chief created "${res.workflow.title}" with 6 visual steps, Research & Plan, and ${res.tasks.length} Tasks! Click any card to edit/assign an agent, or tell Chief on the right to adjust it.`
@@ -694,6 +704,7 @@ export function WorkflowsView(props: WorkflowsViewProps) {
       const exported = await props.api.exportWorkflowN8n(activeWf.id)
       setN8nExportJson(JSON.stringify(exported, null, 2))
       setRightTab('n8n')
+      setRightPanelOpen(true)
     } catch (err) {
       setError(formatErrorSentence(err))
     } finally {
@@ -760,6 +771,21 @@ export function WorkflowsView(props: WorkflowsViewProps) {
                 style={{ backgroundColor: 'var(--accent)' }}
               >
                 ▶ Run Pipeline
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  setRightTab('trace')
+                  setRightPanelOpen((v) => !v)
+                }}
+                title="Show or hide Results, Deliverables, and n8n panel"
+                className="px-2.5 py-1 rounded-[6px] border text-xs font-medium cursor-pointer"
+                style={{
+                  borderColor: rightPanelOpen ? 'var(--accent)' : 'var(--border)',
+                  color: rightPanelOpen ? 'var(--accent)' : 'var(--text-primary)'
+                }}
+              >
+                📊 Results{latestRun?.collectedItems?.length ? ` (${latestRun.collectedItems.length})` : ''}
               </button>
               <button
                 type="button"
@@ -1128,7 +1154,7 @@ export function WorkflowsView(props: WorkflowsViewProps) {
                 style={{
                   backgroundColor: 'var(--surface-1)',
                   borderColor: 'var(--border)',
-                  height: chiefChatOpen ? '210px' : '36px'
+                  height: chiefChatOpen ? '240px' : '38px'
                 }}
               >
                 <div
@@ -1229,6 +1255,7 @@ export function WorkflowsView(props: WorkflowsViewProps) {
                           </div>
                         ))
                       )}
+                      <div ref={chiefChatEndRef} />
                     </div>
                     <form
                       onSubmit={(e) => {
@@ -1266,265 +1293,291 @@ export function WorkflowsView(props: WorkflowsViewProps) {
           )}
         </div>
 
-        {/* Right Panel: Chief Mission Control, Run Trace & n8n Bridge */}
-        <aside
-          className="w-88 border-l flex flex-col shrink-0 overflow-hidden"
-          style={{ backgroundColor: 'var(--surface-1)', borderColor: 'var(--border)' }}
-        >
-          <div className="p-2 border-b flex gap-1" style={{ borderColor: 'var(--border)' }}>
-            {(
-              [
-                ['chief', 'Chief Mission'],
-                ['trace', 'Run Trace'],
-                ['n8n', 'n8n Bridge']
-              ] as const
-            ).map(([id, label]) => (
+        {/* Collapsible Right Panel: Live Results & Output, Deliverables & n8n Bridge */}
+        {rightPanelOpen && (
+          <aside
+            className="w-96 border-l flex flex-col shrink-0 overflow-hidden"
+            style={{ backgroundColor: 'var(--surface-1)', borderColor: 'var(--border)' }}
+          >
+            <div className="p-2 border-b flex items-center gap-1" style={{ borderColor: 'var(--border)' }}>
+              {(
+                [
+                  ['trace', '📊 Results'],
+                  ['deliverables', 'Deliverables'],
+                  ['n8n', 'n8n']
+                ] as const
+              ).map(([id, label]) => (
+                <button
+                  key={id}
+                  type="button"
+                  onClick={() => setRightTab(id)}
+                  className="flex-1 py-1.5 rounded-[6px] text-xs font-medium cursor-pointer"
+                  style={{
+                    backgroundColor: rightTab === id ? 'var(--accent)' : 'var(--surface-2)',
+                    color: rightTab === id ? '#fff' : 'var(--text-secondary)'
+                  }}
+                >
+                  {label}
+                </button>
+              ))}
               <button
-                key={id}
                 type="button"
-                onClick={() => setRightTab(id)}
-                className="flex-1 py-1 rounded-[6px] text-xs font-medium cursor-pointer"
-                style={{
-                  backgroundColor: rightTab === id ? 'var(--accent)' : 'var(--surface-2)',
-                  color: rightTab === id ? '#fff' : 'var(--text-secondary)'
-                }}
+                onClick={() => setRightPanelOpen(false)}
+                title="Close Results panel"
+                className="px-2 py-1 rounded-[6px] border text-xs cursor-pointer"
+                style={{ borderColor: 'var(--border)', color: 'var(--text-secondary)' }}
               >
-                {label}
+                ✕
               </button>
-            ))}
-          </div>
+            </div>
 
-          <div className="flex-1 overflow-y-auto p-3 space-y-3 text-xs">
-            {rightTab === 'chief' ? (
-              activeWf ? (
-                (() => {
-                  const allNodes = props.workspaceNodes ?? []
-                  const researchNode = activeWf.researchNodeId
-                    ? allNodes.find((n) => n.id === activeWf.researchNodeId)
-                    : undefined
-                  const linkedTasks = allNodes.filter(
-                    (n) =>
-                      n.type === 'task' &&
-                      (activeWf.linkedTaskIds?.includes(n.id) || n.meta?.workflowId === activeWf.id)
-                  )
-                  const history = activeWf.chiefHistory ?? []
-                  return (
-                    <div className="space-y-3">
-                      <div className="rounded-[8px] border p-2.5 space-y-2" style={{ backgroundColor: 'var(--surface-2)', borderColor: 'var(--border)' }}>
-                        <div className="font-semibold">Project Deliverables</div>
-                        {researchNode && (
-                          <div className="flex items-center justify-between gap-2 p-1.5 rounded border" style={{ backgroundColor: 'var(--surface-1)', borderColor: 'var(--border)' }}>
-                            <span className="truncate font-medium">📄 {researchNode.title}</span>
-                            {props.onOpenNode && (
-                              <button
-                                type="button"
-                                onClick={() => props.onOpenNode!(researchNode)}
-                                className="text-[11px] underline shrink-0 cursor-pointer"
-                                style={{ color: 'var(--accent)' }}
-                              >
-                                Open
-                              </button>
-                            )}
-                          </div>
-                        )}
-                        <div className="space-y-1">
-                          <div className="flex items-center justify-between text-[10px] uppercase font-semibold" style={{ color: 'var(--text-disabled)' }}>
-                            <span>Linked Tasks ({linkedTasks.length})</span>
-                            {props.onNavigate && (
-                              <button
-                                type="button"
-                                onClick={() => props.onNavigate!({ view: 'board' })}
-                                className="underline cursor-pointer normal-case"
-                                style={{ color: 'var(--accent)' }}
-                              >
-                                Open Task Board →
-                              </button>
-                            )}
-                          </div>
-                          {linkedTasks.length === 0 ? (
-                            <div className="text-[11px]" style={{ color: 'var(--text-disabled)' }}>
-                              No linked tasks yet.
-                            </div>
-                          ) : (
-                            linkedTasks.map((t) => {
-                              const assigneeId = typeof t.meta.assignee === 'string' ? t.meta.assignee : null
-                              const assignee = assigneeId ? members.find((m) => m.principalId === assigneeId) : null
-                              return (
-                                <div
-                                  key={t.id}
-                                  className="px-2 py-1.5 rounded border space-y-0.5"
-                                  style={{ backgroundColor: 'var(--surface-1)', borderColor: 'var(--border)' }}
+            <div className="flex-1 overflow-y-auto p-3.5 space-y-3 text-xs">
+              {rightTab === 'deliverables' ? (
+                activeWf ? (
+                  (() => {
+                    const allNodes = props.workspaceNodes ?? []
+                    const researchNode = activeWf.researchNodeId
+                      ? allNodes.find((n) => n.id === activeWf.researchNodeId)
+                      : undefined
+                    const linkedTasks = allNodes.filter(
+                      (n) =>
+                        n.type === 'task' &&
+                        (activeWf.linkedTaskIds?.includes(n.id) || n.meta?.workflowId === activeWf.id)
+                    )
+                    return (
+                      <div className="space-y-3">
+                        <div className="rounded-[8px] border p-3 space-y-2.5" style={{ backgroundColor: 'var(--surface-2)', borderColor: 'var(--border)' }}>
+                          <div className="font-semibold text-sm">Project Deliverables</div>
+                          {researchNode && (
+                            <div className="flex items-center justify-between gap-2 p-2 rounded border" style={{ backgroundColor: 'var(--surface-1)', borderColor: 'var(--border)' }}>
+                              <span className="truncate font-medium">📄 {researchNode.title}</span>
+                              {props.onOpenNode && (
+                                <button
+                                  type="button"
+                                  onClick={() => props.onOpenNode!(researchNode)}
+                                  className="text-xs underline shrink-0 cursor-pointer"
+                                  style={{ color: 'var(--accent)' }}
                                 >
-                                  <div className="font-medium truncate">{t.title}</div>
-                                  <div className="flex items-center justify-between text-[10px]" style={{ color: 'var(--text-disabled)' }}>
-                                    <span>{assignee ? `🤖 ${assignee.displayName}` : 'Unassigned'}</span>
-                                    <span>{t.status}</span>
-                                  </div>
-                                </div>
-                              )
-                            })
-                          )}
-                        </div>
-                      </div>
-
-                      {/* Chief Conversation */}
-                      <div className="space-y-2">
-                        <div className="text-[10px] uppercase font-semibold" style={{ color: 'var(--text-disabled)' }}>
-                          Edit This Mission with Chief
-                        </div>
-                        {history.map((msg) => (
-                          <div
-                            key={msg.id}
-                            className="rounded-[8px] border p-2 space-y-1"
-                            style={{
-                              backgroundColor: msg.role === 'user' ? 'rgba(99, 102, 241, 0.12)' : 'var(--surface-2)',
-                              borderColor: msg.role === 'user' ? 'var(--accent)' : 'var(--border)'
-                            }}
-                          >
-                            <div className="text-[10px] font-semibold uppercase" style={{ color: 'var(--text-disabled)' }}>
-                              {msg.role === 'user' ? 'You' : 'Chief'}
+                                  Open
+                                </button>
+                              )}
                             </div>
-                            <div className="whitespace-pre-wrap leading-relaxed">{msg.text}</div>
+                          )}
+                          <div className="space-y-1.5">
+                            <div className="flex items-center justify-between text-[11px] uppercase font-semibold" style={{ color: 'var(--text-disabled)' }}>
+                              <span>Linked Tasks ({linkedTasks.length})</span>
+                              {props.onNavigate && (
+                                <button
+                                  type="button"
+                                  onClick={() => props.onNavigate!({ view: 'board' })}
+                                  className="underline cursor-pointer normal-case"
+                                  style={{ color: 'var(--accent)' }}
+                                >
+                                  Open Task Board →
+                                </button>
+                              )}
+                            </div>
+                            {linkedTasks.length === 0 ? (
+                              <div className="text-xs" style={{ color: 'var(--text-disabled)' }}>
+                                No linked tasks yet.
+                              </div>
+                            ) : (
+                              linkedTasks.map((t) => {
+                                const assigneeId = typeof t.meta.assignee === 'string' ? t.meta.assignee : null
+                                const assignee = assigneeId ? members.find((m) => m.principalId === assigneeId) : null
+                                return (
+                                  <div
+                                    key={t.id}
+                                    className="px-2.5 py-2 rounded border space-y-0.5"
+                                    style={{ backgroundColor: 'var(--surface-1)', borderColor: 'var(--border)' }}
+                                  >
+                                    <div className="font-medium truncate">{t.title}</div>
+                                    <div className="flex items-center justify-between text-[11px]" style={{ color: 'var(--text-disabled)' }}>
+                                      <span>{assignee ? `🤖 ${assignee.displayName}` : 'Unassigned'}</span>
+                                      <span>{t.status}</span>
+                                    </div>
+                                  </div>
+                                )
+                              })
+                            )}
                           </div>
-                        ))}
+                        </div>
                       </div>
-
-                      <form
-                        onSubmit={(e) => {
-                          e.preventDefault()
-                          void handleChiefRefine()
-                        }}
-                        className="space-y-1.5 pt-2 border-t"
-                        style={{ borderColor: 'var(--border)' }}
-                      >
-                        <input
-                          type="text"
-                          value={chiefRefineInput}
-                          onChange={(e) => setChiefRefineInput(e.target.value)}
-                          placeholder="e.g. dodaj korak za X kampanju, izbaci korak…"
-                          className="w-full rounded-[6px] border px-2.5 py-1.5 text-xs"
-                          style={{ backgroundColor: 'var(--surface-2)', borderColor: 'var(--border)', color: 'var(--text-primary)' }}
-                        />
-                        <button
-                          type="submit"
-                          disabled={busy || !chiefRefineInput.trim()}
-                          className="w-full py-1.5 rounded-[6px] text-xs font-medium text-white cursor-pointer disabled:opacity-50"
-                          style={{ backgroundColor: 'var(--accent)' }}
-                        >
-                          {busy ? 'Updating…' : 'Update This Mission'}
-                        </button>
-                      </form>
-                    </div>
-                  )
-                })()
-              ) : (
-                <div style={{ color: 'var(--text-secondary)' }}>
-                  Create a new Chief Mission above to see deliverables and edit it live here.
-                </div>
-              )
-            ) : rightTab === 'trace' ? (
-              latestRun ? (
-                <div className="space-y-2.5">
-                  <div className="rounded-[8px] border p-2.5 space-y-1" style={{ backgroundColor: 'var(--surface-2)', borderColor: 'var(--border)' }}>
-                    <div className="flex items-center justify-between font-semibold">
-                      <span>Run {latestRun.id}</span>
-                      <span
-                        className="px-1.5 py-0.5 rounded text-[10px] uppercase"
-                        style={{ color: latestRun.status === 'completed' ? 'var(--success)' : 'var(--warning)' }}
-                      >
-                        {latestRun.status.replace('_', ' ')}
-                      </span>
-                    </div>
-                    <div className="text-[11px]" style={{ color: 'var(--text-secondary)' }}>
-                      Triggered by {latestRun.triggeredByName} ({latestRun.triggeredByKind})
-                    </div>
+                    )
+                  })()
+                ) : (
+                  <div style={{ color: 'var(--text-secondary)' }}>
+                    Select or create a workflow to view its linked Research &amp; Tasks.
                   </div>
-
-                  {latestRun.status === 'awaiting_approval' && (
-                    <div
-                      className="rounded-[8px] border p-2.5 space-y-2"
-                      style={{ backgroundColor: 'rgba(217, 119, 6, 0.12)', borderColor: 'var(--warning)' }}
-                    >
-                      <div className="font-semibold" style={{ color: 'var(--warning)' }}>
-                        Human Curator Approval Required
-                      </div>
-                      <p className="text-[11px]" style={{ color: 'var(--text-secondary)' }}>
-                        Paused before publishing to SWM / Verified Memory. Approve below to complete all remaining steps.
-                      </p>
-                      {props.principalKind === 'human' && (
-                        <button
-                          type="button"
-                          disabled={busy}
-                          onClick={() => void runCurrentWorkflow(true)}
-                          className="w-full py-1.5 rounded-[6px] text-xs font-medium text-white cursor-pointer"
-                          style={{ backgroundColor: 'var(--success)' }}
-                        >
-                          ✓ Approve Gate &amp; Continue to SWM
-                        </button>
-                      )}
-                    </div>
-                  )}
-
-                  {latestRun.steps.map((step, idx) => (
-                    <div
-                      key={`${step.nodeId}-${idx}`}
-                      className="rounded-[8px] border p-2 space-y-0.5"
-                      style={{ backgroundColor: 'var(--surface-2)', borderColor: 'var(--border)' }}
-                    >
-                      <div className="flex items-center justify-between font-medium">
-                        <span>{step.label}</span>
+                )
+              ) : rightTab === 'trace' ? (
+                latestRun ? (
+                  <div className="space-y-3">
+                    <div className="rounded-[8px] border p-3 space-y-1.5" style={{ backgroundColor: 'var(--surface-2)', borderColor: 'var(--border)' }}>
+                      <div className="flex items-center justify-between font-semibold text-sm">
+                        <span>Run {latestRun.id}</span>
                         <span
-                          className="text-[10px] uppercase font-semibold"
-                          style={{
-                            color:
-                              step.status === 'completed'
-                                ? 'var(--success)'
-                                : step.status === 'awaiting_approval'
-                                  ? 'var(--warning)'
-                                  : 'var(--text-disabled)'
-                          }}
+                          className="px-2 py-0.5 rounded text-[11px] uppercase"
+                          style={{ color: latestRun.status === 'completed' ? 'var(--success)' : 'var(--warning)' }}
                         >
-                          {step.status.replace('_', ' ')}
+                          {latestRun.status.replace('_', ' ')}
                         </span>
                       </div>
-                      <div className="text-[11px]" style={{ color: 'var(--text-secondary)' }}>
-                        {step.detail}
+                      <div className="text-xs" style={{ color: 'var(--text-secondary)' }}>
+                        {new Date(latestRun.finishedAt).toLocaleString()} · {latestRun.collectedItems?.length ?? 0} live result(s)
+                      </div>
+                      <div className="flex flex-wrap gap-2 pt-1">
+                        {latestRun.reportKey && props.onNavigate && (
+                          <button
+                            type="button"
+                            onClick={() => props.onNavigate!({ view: 'page', nodeKey: latestRun.reportKey! })}
+                            className="px-2.5 py-1 rounded-[6px] text-xs font-medium text-white cursor-pointer"
+                            style={{ backgroundColor: 'var(--accent)' }}
+                          >
+                            📄 Open Full Report in Wiki
+                          </button>
+                        )}
+                        <button
+                          type="button"
+                          onClick={async () => {
+                            const top = (latestRun.collectedItems ?? [])
+                              .slice(0, 3)
+                              .map((it) => `• ${it.title}`)
+                              .join('\n')
+                            const res = await props.api.pushToSidekick({
+                              workspaceId: props.workspaceId,
+                              mode: 'note',
+                              title: `Results: ${activeWf?.title ?? latestRun.id}`,
+                              body: top || latestRun.steps.map((s) => `${s.label}: ${s.detail}`).join('\n'),
+                              tags: ['workflow-results']
+                            })
+                            setNotice(res.ok ? 'Sent summary to DKG Sidekick!' : res.error ?? 'Sidekick offline.')
+                          }}
+                          className="px-2.5 py-1 rounded-[6px] border text-xs cursor-pointer"
+                          style={{ borderColor: 'var(--border)', color: 'var(--text-primary)' }}
+                        >
+                          ⚡ Send to Sidekick
+                        </button>
                       </div>
                     </div>
-                  ))}
-                </div>
-              ) : (
-                <div style={{ color: 'var(--text-secondary)' }}>
-                  Click <strong>▶ Run Pipeline</strong> above to execute every step and watch the cards light up live.
-                </div>
-              )
-            ) : (
-              <div className="space-y-3">
-                <div className="rounded-[8px] border p-2.5 space-y-1.5" style={{ backgroundColor: 'var(--surface-2)', borderColor: 'var(--border)' }}>
-                  <div className="font-semibold">OpenDKG n8n Community Node</div>
-                  <div className="font-mono text-[10px] p-2 rounded border" style={{ backgroundColor: 'var(--bg)', borderColor: 'var(--border)' }}>
-                    npm install n8n-nodes-origintrail-dkg
+
+                    {latestRun.status === 'awaiting_approval' && (
+                      <div
+                        className="rounded-[8px] border p-3 space-y-2"
+                        style={{ backgroundColor: 'rgba(217, 119, 6, 0.12)', borderColor: 'var(--warning)' }}
+                      >
+                        <div className="font-semibold" style={{ color: 'var(--warning)' }}>
+                          Human Curator Approval Required
+                        </div>
+                        <p className="text-xs" style={{ color: 'var(--text-secondary)' }}>
+                          Review the collected results below, then click Approve to finish publishing.
+                        </p>
+                        {props.principalKind === 'human' && (
+                          <button
+                            type="button"
+                            disabled={busy}
+                            onClick={() => void runCurrentWorkflow(true)}
+                            className="w-full py-1.5 rounded-[6px] text-xs font-semibold text-white cursor-pointer"
+                            style={{ backgroundColor: 'var(--success)' }}
+                          >
+                            ✓ Approve Gate &amp; Finish
+                          </button>
+                        )}
+                      </div>
+                    )}
+
+                    {(latestRun.collectedItems?.length ?? 0) > 0 && (
+                      <div className="space-y-2">
+                        <div className="text-[11px] uppercase font-bold" style={{ color: 'var(--accent)' }}>
+                          Live Collected Results ({latestRun.collectedItems!.length})
+                        </div>
+                        {latestRun.collectedItems!.map((item, idx) => (
+                          <a
+                            key={`${item.url}-${idx}`}
+                            href={item.url}
+                            target="_blank"
+                            rel="noreferrer"
+                            className="block rounded-[8px] border p-2.5 space-y-1 hover:opacity-90"
+                            style={{ backgroundColor: 'var(--surface-2)', borderColor: 'var(--border)' }}
+                          >
+                            <div className="font-medium leading-snug" style={{ color: 'var(--text-primary)' }}>
+                              {idx + 1}. {item.title}
+                            </div>
+                            <div className="text-[11px] flex items-center justify-between gap-2" style={{ color: 'var(--text-secondary)' }}>
+                              <span>{item.source}</span>
+                              <span className="truncate">{item.publishedAt}</span>
+                            </div>
+                          </a>
+                        ))}
+                      </div>
+                    )}
+
+                    <div className="space-y-1.5">
+                      <div className="text-[11px] uppercase font-bold" style={{ color: 'var(--text-disabled)' }}>
+                        Step Execution Trace
+                      </div>
+                      {latestRun.steps.map((step, idx) => (
+                        <div
+                          key={`${step.nodeId}-${idx}`}
+                          className="rounded-[8px] border p-2.5 space-y-1"
+                          style={{ backgroundColor: 'var(--surface-2)', borderColor: 'var(--border)' }}
+                        >
+                          <div className="flex items-center justify-between font-medium">
+                            <span>{step.label}</span>
+                            <span
+                              className="text-[10px] uppercase font-semibold"
+                              style={{
+                                color:
+                                  step.status === 'completed'
+                                    ? 'var(--success)'
+                                    : step.status === 'awaiting_approval'
+                                      ? 'var(--warning)'
+                                      : 'var(--text-disabled)'
+                              }}
+                            >
+                              {step.status.replace('_', ' ')}
+                            </span>
+                          </div>
+                          <div className="text-xs leading-snug" style={{ color: 'var(--text-secondary)' }}>
+                            {step.detail}
+                          </div>
+                        </div>
+                      ))}
+                    </div>
                   </div>
-                </div>
-                {n8nExportJson ? (
-                  <pre className="rounded-[8px] border p-2 text-[10px] font-mono overflow-auto max-h-72" style={{ backgroundColor: 'var(--bg)', borderColor: 'var(--border)' }}>
-                    {n8nExportJson}
-                  </pre>
                 ) : (
-                  <button
-                    type="button"
-                    disabled={busy || !activeWf}
-                    onClick={() => void handleExportN8n()}
-                    className="w-full py-1.5 rounded-[6px] text-xs font-medium text-white cursor-pointer"
-                    style={{ backgroundColor: 'var(--accent)' }}
-                  >
-                    Generate n8n JSON
-                  </button>
-                )}
-              </div>
-            )}
-          </div>
-        </aside>
+                  <div className="text-sm" style={{ color: 'var(--text-secondary)' }}>
+                    Click <strong>▶ Run Pipeline</strong> above to fetch live results, save a Wiki Research Report, and view everything here.
+                  </div>
+                )
+              ) : (
+                <div className="space-y-3">
+                  <div className="rounded-[8px] border p-3 space-y-1.5" style={{ backgroundColor: 'var(--surface-2)', borderColor: 'var(--border)' }}>
+                    <div className="font-semibold">OpenDKG n8n Community Node</div>
+                    <div className="font-mono text-[11px] p-2 rounded border" style={{ backgroundColor: 'var(--bg)', borderColor: 'var(--border)' }}>
+                      npm install n8n-nodes-origintrail-dkg
+                    </div>
+                  </div>
+                  {n8nExportJson ? (
+                    <pre className="rounded-[8px] border p-2.5 text-[11px] font-mono overflow-auto max-h-80" style={{ backgroundColor: 'var(--bg)', borderColor: 'var(--border)' }}>
+                      {n8nExportJson}
+                    </pre>
+                  ) : (
+                    <button
+                      type="button"
+                      disabled={busy || !activeWf}
+                      onClick={() => void handleExportN8n()}
+                      className="w-full py-1.5 rounded-[6px] text-xs font-medium text-white cursor-pointer"
+                      style={{ backgroundColor: 'var(--accent)' }}
+                    >
+                      Generate n8n JSON
+                    </button>
+                  )}
+                </div>
+              )}
+            </div>
+          </aside>
+        )}
       </div>
     </div>
   )

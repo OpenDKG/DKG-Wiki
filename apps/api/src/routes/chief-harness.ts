@@ -242,6 +242,7 @@ export async function invokeChiefHarness(input: {
   nodes: WorkflowGraphNode[]
   agentNames: string[]
   chatHistory?: ChiefMessageRecord[]
+  latestRunSummary?: string
   workspaceId: string
   moduleId: string | null
   principal: { id: string; kind: 'human' | 'agent' | 'system' }
@@ -287,6 +288,7 @@ export async function invokeChiefHarness(input: {
     `Current Workflow Title: ${input.workflowTitle}`,
     `Available AI Agents in Workspace: ${input.agentNames.length > 0 ? input.agentNames.join(', ') : 'none yet (use "AI Agent" or "Human Curator")'}`,
     `Current Steps on Canvas:\n${workflowSummary || '(empty)'}`,
+    input.latestRunSummary ? `Latest Workflow Run Results:\n${input.latestRunSummary.slice(0, 2200)}` : '',
     recentChat ? `Recent Chat:\n${recentChat}` : '',
     `Latest User Message: ${input.instruction}`
   ]
@@ -327,7 +329,7 @@ export async function invokeChiefHarness(input: {
           ? activeModel
           : 'opencode-go/deepseek-v4.1-flash'
       const combined = `${systemPrompt}\n\n---\n\n${userPrompt}\n\nRemember: output ONLY valid JSON.`
-      const res = await runOpenCodeCli(bin, modelToUse, combined, 55_000)
+      const res = await runOpenCodeCli(bin, modelToUse, combined, 75_000)
       if (res.ok) {
         const parsed = parseLlmReply(res.stdout, `opencode · ${modelToUse}`, 'opencode', modelToUse)
         if (parsed) return parsed

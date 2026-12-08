@@ -45,6 +45,13 @@ export interface WorkflowRunStep {
   timestamp: string
 }
 
+export interface CollectedFeedItem {
+  title: string
+  url: string
+  source: string
+  publishedAt: string
+}
+
 export interface WorkflowRunRecord {
   id: string
   triggeredBy: string
@@ -54,6 +61,76 @@ export interface WorkflowRunRecord {
   startedAt: string
   finishedAt: string
   steps: WorkflowRunStep[]
+  reportNodeId?: string | null
+  reportKey?: string | null
+  reportMarkdown?: string
+  collectedItems?: CollectedFeedItem[]
+}
+
+function decodeXmlEntities(text: string): string {
+  return text
+    .replace(/<!\[CDATA\[([\s\S]*?)\]\]>/g, '$1')
+    .replace(/&amp;/g, '&')
+    .replace(/&lt;/g, '<')
+    .replace(/&gt;/g, '>')
+    .replace(/&quot;/g, '"')
+    .replace(/&#39;/g, "'")
+    .trim()
+}
+
+async function fetchLiveNewsFeed(query: string, limit = 8): Promise<CollectedFeedItem[]> {
+  const cleanQuery = query.replace(/^@/, '').trim()
+  if (!cleanQuery) return []
+  const rssUrl = `https://news.google.com/rss/search?q=${encodeURIComponent(cleanQuery)}&hl=en-US&gl=US&ceid=US:en`
+  const ac = new AbortController()
+  const timer = setTimeout(() => ac.abort(), 7000)
+  try {
+    const res = await fetch(rssUrl, {
+      method: 'GET',
+      headers: { 'user-agent': 'OpenDKG-Workspace/1.0' },
+      signal: ac.signal
+    })
+    if (!res.ok) return []
+    const xml = await res.text()
+    const items: CollectedFeedItem[] = []
+    const itemMatches = xml.matchAll(/<item>([\s\S]*?)<\/item>/gi)
+    for (const match of itemMatches) {
+      const block = match[1] ?? ''
+      const title = decodeXmlEntities(block.match(/<title>([\s\S]*?)<\/title>/i)?.[1] ?? '')
+      const url = decodeXmlEntities(block.match(/<link>([\s\S]*?)<\/link>/i)?.[1] ?? '')
+      const pubDate = decodeXmlEntities(block.match(/<pubDate>([\s\S]*?)<\/pubDate>/i)?.[1] ?? '')
+      const source = decodeXmlEntities(block.match(/<source[^>]*>([\s\S]*?)<\/source>/i)?.[1] ?? 'Web News')
+      if (title && url) {
+        items.push({ title, url, source, publishedAt: pubDate })
+      }
+      if (items.length >= limit) break
+    }
+    return items
+  } catch {
+    return []
+  } finally {
+    clearTimeout(timer)
+  }
+}
+
+function extractSearchQueryFromStep(node: WorkflowGraphNode, fallbackTitle: string): string {
+  const cfg = (node.config ?? {}) as Record<string, unknown>
+  const acct = typeof cfg.targetAccount === 'string' ? cfg.targetAccount.trim() : ''
+  const desc = typeof cfg.description === 'string' ? cfg.description.trim() : ''
+  const combined = `${acct} ${node.label} ${desc}`.toLowerCase()
+  if (combined.includes('origintrail') || combined.includes('origin_trail') || combined.includes('ogirintrail')) {
+    return 'OriginTrail OR DKG OR @origin_trail'
+  }
+  if (combined.includes('opendkg')) {
+    return 'OpenDKG OR OriginTrail'
+  }
+  if (acct) {
+    return acct.replace(/^@/, '')
+  }
+  const meaningful = node.label
+    .replace(/\b(scrape|fetch|prikupi|novosti|news|na|za|on|from|test|x\.com|twitter)\b/gi, '')
+    .trim()
+  return meaningful.length >= 3 ? meaningful : fallbackTitle
 }
 
 export interface ChiefMessageRecord {
@@ -610,12 +687,20 @@ export async function handleWorkflowRoutes(ctx: WorkflowRouteContext): Promise<b
     const agents = members.filter((m) => m.kind === 'agent')
     const agentNames = agents.map((a) => a.displayName)
 
+    const latestRun = wf.runs[0]
+    const latestRunSummary = latestRun
+      ? latestRun.reportMarkdown ||
+        `Run ${latestRun.id} (${latestRun.status}) at ${latestRun.finishedAt}:\n` +
+          latestRun.steps.map((s) => `- ${s.label} [${s.status}]: ${s.detail}`).join('\n')
+      : undefined
+
     const harnessResult = await invokeChiefHarness({
       instruction,
       workflowTitle: wf.title,
       nodes: wf.nodes,
       agentNames,
       chatHistory: wf.chiefHistory,
+      latestRunSummary,
       workspaceId: wf.workspaceId,
       moduleId: wf.moduleId,
       principal: { id: principal.id, kind: principal.kind },
@@ -852,10 +937,19 @@ export async function handleWorkflowRoutes(ctx: WorkflowRouteContext): Promise<b
     const wf = nodeToWorkflow(wfNode)
     const startedAt = new Date().toISOString()
     const steps: WorkflowRunStep[] = []
+    const collectedItems: CollectedFeedItem[] = []
+    const seenTitles = new Set<string>()
     let overallStatus: 'completed' | 'awaiting_approval' = 'completed'
 
     for (const node of wf.nodes) {
       const ts = new Date().toISOString()
+      const cfg = (node.config ?? {}) as Record<string, unknown>
+      const channel = typeof cfg.channel === 'string' ? cfg.channel : ''
+      const targetAccount = typeof cfg.targetAccount === 'string' ? cfg.targetAccount : ''
+      const schedule = typeof cfg.schedule === 'string' ? cfg.schedule : ''
+      const desc = typeof cfg.description === 'string' ? cfg.description : ''
+      const targetTag = channel && channel !== 'internal' ? ` [${channel}${targetAccount ? `: ${targetAccount}` : ''}]` : ''
+
       if (overallStatus === 'awaiting_approval') {
         steps.push({
           nodeId: node.id,
@@ -870,6 +964,10 @@ export async function handleWorkflowRoutes(ctx: WorkflowRouteContext): Promise<b
 
       if (node.kind === 'human_gate' && !humanApproved) {
         overallStatus = 'awaiting_approval'
+        const previewLines = collectedItems
+          .slice(0, 5)
+          .map((item, i) => `${i + 1}. [${item.title}](${item.url}) — *${item.source}*`)
+          .join('\n')
         await store.create({
           type: 'handoff',
           workspaceId: wf.workspaceId,
@@ -877,14 +975,14 @@ export async function handleWorkflowRoutes(ctx: WorkflowRouteContext): Promise<b
           moduleId: wf.moduleId,
           key: `handoff/wf-${randomUUID().slice(0, 8)}`,
           title: `Curator Approval: ${wf.title}`,
-          body: `Workflow "${wf.title}" paused at "${node.label}" before SWM/Verified Memory promotion.\n\nInput: ${inputSummary}`,
+          body: `Workflow "${wf.title}" paused at "${node.label}" for human review.\n\nCollected items (${collectedItems.length}):\n${previewLines || '(none)'}`,
           status: 'sent',
           createdBy: principal.id,
           meta: {
             toPrincipalId: principal.id,
             workflowId: wf.id,
-            blockers: ['Requires explicit human Curator approval before Shared Working Memory promotion'],
-            nextSteps: ['Review staged Working Memory finding and approve in Inbox or re-run with Curator Approval']
+            blockers: ['Requires explicit human Curator approval before continuing'],
+            nextSteps: ['Review collected results in Workflows Results panel and click Approve Gate']
           }
         })
         steps.push({
@@ -892,7 +990,7 @@ export async function handleWorkflowRoutes(ctx: WorkflowRouteContext): Promise<b
           kind: node.kind,
           label: node.label,
           status: 'awaiting_approval',
-          detail: 'Paused & created Curator Approval handoff in Inbox (GHSA human-gated policy).',
+          detail: `Paused for your review (${collectedItems.length} item${collectedItems.length === 1 ? '' : 's'} ready). Inspect results & click Approve to continue.`,
           timestamp: ts
         })
         continue
@@ -911,6 +1009,56 @@ export async function handleWorkflowRoutes(ctx: WorkflowRouteContext): Promise<b
         continue
       }
 
+      // Live Web / X.com / News collection for scraping, news, or X.com webhook steps
+      const looksLikeLiveFetch =
+        node.kind === 'n8n_webhook' &&
+        (channel === 'x.com' ||
+          /\b(scrape|scrap|news|novosti|prikupi|fetch|search|monitor|x\.com|twitter|origintrail|post)\b/i.test(
+            `${node.label} ${desc} ${targetAccount}`
+          ))
+
+      if (looksLikeLiveFetch) {
+        const q = extractSearchQueryFromStep(node, wf.title)
+        const fetched = await fetchLiveNewsFeed(q, 6)
+        let added = 0
+        for (const item of fetched) {
+          const norm = item.title.toLowerCase().replace(/[^a-z0-9]+/g, ' ').trim()
+          if (!seenTitles.has(norm)) {
+            seenTitles.add(norm)
+            collectedItems.push(item)
+            added += 1
+          }
+        }
+        steps.push({
+          nodeId: node.id,
+          kind: node.kind,
+          label: node.label,
+          status: 'completed',
+          detail:
+            added > 0
+              ? `Fetched ${added} live item${added === 1 ? '' : 's'} for "${q}"${targetTag}. Top: "${fetched[0]!.title}"`
+              : `Queried live feed for "${q}"${targetTag} (0 new items; live network may be restricted or no recent matches).`,
+          timestamp: ts
+        })
+        continue
+      }
+
+      if (node.kind === 'agent_triage') {
+        const dedupedCount = collectedItems.length
+        steps.push({
+          nodeId: node.id,
+          kind: node.kind,
+          label: node.label,
+          status: 'completed',
+          detail:
+            dedupedCount > 0
+              ? `Filtered & deduplicated ${dedupedCount} unique item${dedupedCount === 1 ? '' : 's'} into the structured Research Report.`
+              : `Executed AI triage step on "${inputSummary.slice(0, 60)}"${targetTag}.`,
+          timestamp: ts
+        })
+        continue
+      }
+
       if (node.kind === 'stage_wm') {
         const staged = await store.create({
           type: 'note',
@@ -918,8 +1066,11 @@ export async function handleWorkflowRoutes(ctx: WorkflowRouteContext): Promise<b
           projectId: wf.projectId,
           moduleId: wf.moduleId,
           key: `wm/wf-${randomUUID().slice(0, 8)}`,
-          title: `[WM] ${inputSummary.slice(0, 80)}`,
-          body: `Staged to Working Memory by workflow "${wf.title}".`,
+          title: `[WM] ${wf.title.slice(0, 64)} (${collectedItems.length} items)`,
+          body:
+            collectedItems.length > 0
+              ? collectedItems.map((it, i) => `${i + 1}. [${it.title}](${it.url}) — ${it.source} (${it.publishedAt})`).join('\n')
+              : `Staged to Working Memory by workflow "${wf.title}".`,
           status: 'active',
           createdBy: principal.id,
           meta: { sourceType: 'workflow', workflowId: wf.id, memoryTier: 'wm' }
@@ -929,7 +1080,7 @@ export async function handleWorkflowRoutes(ctx: WorkflowRouteContext): Promise<b
           kind: node.kind,
           label: node.label,
           status: 'completed',
-          detail: `Staged Working Memory finding (${staged.key}).`,
+          detail: `Staged Working Memory finding (${staged.key}) with ${collectedItems.length} item(s).`,
           timestamp: ts
         })
         continue
@@ -959,12 +1110,6 @@ export async function handleWorkflowRoutes(ctx: WorkflowRouteContext): Promise<b
         continue
       }
 
-      const cfg = (node.config ?? {}) as Record<string, unknown>
-      const channel = typeof cfg.channel === 'string' ? cfg.channel : ''
-      const targetAccount = typeof cfg.targetAccount === 'string' ? cfg.targetAccount : ''
-      const schedule = typeof cfg.schedule === 'string' ? cfg.schedule : ''
-      const targetTag = channel && channel !== 'internal' ? ` [${channel}${targetAccount ? `: ${targetAccount}` : ''}]` : ''
-
       steps.push({
         nodeId: node.id,
         kind: node.kind,
@@ -982,15 +1127,59 @@ export async function handleWorkflowRoutes(ctx: WorkflowRouteContext): Promise<b
       })
     }
 
+    // Build and save a REAL Wiki Results / Research Report node so results are immediately visible & reusable!
+    const runId = `run_${randomUUID().slice(0, 8)}`
+    const finishedAt = new Date().toISOString()
+    const reportMarkdown = [
+      `# Workflow Results: ${wf.title}`,
+      `**Run ID:** \`${runId}\` · **Status:** ${overallStatus} · **Time:** ${new Date(finishedAt).toLocaleString()}`,
+      '',
+      collectedItems.length > 0
+        ? [
+            `## Collected Live Results (${collectedItems.length})`,
+            ...collectedItems.map(
+              (item, idx) =>
+                `${idx + 1}. **[${item.title}](${item.url})** — *${item.source}*${item.publishedAt ? ` (${item.publishedAt})` : ''}`
+            )
+          ].join('\n')
+        : '## Collected Live Results\n_No external web/RSS items were fetched in this run._',
+      '',
+      '## Step Execution Trace',
+      ...steps.map((s, idx) => `${idx + 1}. **${s.label}** (\`${s.status}\`): ${s.detail}`)
+    ].join('\n')
+
+    const reportSlug =
+      wf.title
+        .toLowerCase()
+        .replace(/[^a-z0-9]+/g, '-')
+        .replace(/^-|-$/g, '')
+        .slice(0, 28) || 'workflow'
+    const reportNode = await store.create({
+      type: 'page',
+      workspaceId: wf.workspaceId,
+      projectId: wf.projectId,
+      moduleId: wf.moduleId,
+      key: `research/run-${reportSlug}-${runId.slice(-4)}`,
+      title: `Results: ${wf.title.slice(0, 56)} (${collectedItems.length} items)`,
+      body: reportMarkdown,
+      status: 'draft',
+      createdBy: principal.id,
+      meta: { sourceType: 'workflow_run', workflowId: wf.id, runId, collectedCount: collectedItems.length }
+    })
+
     const run: WorkflowRunRecord = {
-      id: `run_${randomUUID().slice(0, 8)}`,
+      id: runId,
       triggeredBy: principal.id,
       triggeredByName: principal.displayName,
       triggeredByKind: principal.kind,
       status: overallStatus,
       startedAt,
-      finishedAt: new Date().toISOString(),
-      steps
+      finishedAt,
+      steps,
+      reportNodeId: reportNode.id,
+      reportKey: reportNode.key,
+      reportMarkdown,
+      collectedItems
     }
 
     const prevWf = (wfNode.meta.workflow ?? {}) as Record<string, unknown>

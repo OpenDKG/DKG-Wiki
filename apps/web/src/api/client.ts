@@ -1743,6 +1743,15 @@ export interface WorkflowRunDto {
   startedAt: string
   finishedAt: string
   steps: WorkflowRunStepDto[]
+  reportNodeId?: string | null
+  reportKey?: string | null
+  reportMarkdown?: string
+  collectedItems?: Array<{
+    title: string
+    url: string
+    source: string
+    publishedAt: string
+  }>
 }
 
 export interface ChiefMessageDto {

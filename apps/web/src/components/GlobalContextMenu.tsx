@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-import { useEffect, useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import type { ApiClient } from '../api/client'
 
 interface GlobalContextMenuProps {
@@ -23,6 +23,7 @@ interface MenuState {
 export function GlobalContextMenu(props: GlobalContextMenuProps) {
   const [menu, setMenu] = useState<MenuState | null>(null)
   const [toast, setToast] = useState<string | null>(null)
+  const lastCopiedRef = useRef<string>('')
 
   useEffect(() => {
     const onContextMenu = (ev: MouseEvent) => {
@@ -33,11 +34,15 @@ export function GlobalContextMenu(props: GlobalContextMenuProps) {
       if (target?.closest('[data-custom-context-menu="true"]')) return
 
       ev.preventDefault()
-      const selectedText = window.getSelection()?.toString().trim() ?? ''
       const editableEl =
         target && (target.tagName === 'INPUT' || target.tagName === 'TEXTAREA')
           ? (target as HTMLInputElement | HTMLTextAreaElement)
           : null
+      const inputSelection =
+        editableEl && editableEl.selectionStart !== null && editableEl.selectionEnd !== null
+          ? editableEl.value.slice(editableEl.selectionStart, editableEl.selectionEnd).trim()
+          : ''
+      const selectedText = inputSelection || (window.getSelection()?.toString().trim() ?? '')
 
       const menuW = 220
       const menuH = 260
@@ -73,30 +78,65 @@ export function GlobalContextMenu(props: GlobalContextMenuProps) {
   }
 
   const copyText = async (text: string, label: string) => {
+    lastCopiedRef.current = text
+    let copied = false
     try {
-      await navigator.clipboard?.writeText(text)
-      notify(`Copied ${label}.`)
+      if (navigator.clipboard?.writeText) {
+        await navigator.clipboard.writeText(text)
+        copied = true
+      }
     } catch {
-      notify('Clipboard unavailable.')
+      // Fall back to execCommand below
     }
+    if (!copied) {
+      try {
+        const ta = document.createElement('textarea')
+        ta.value = text
+        ta.style.position = 'fixed'
+        ta.style.opacity = '0'
+        document.body.appendChild(ta)
+        ta.select()
+        copied = document.execCommand('copy')
+        document.body.removeChild(ta)
+      } catch {
+        copied = false
+      }
+    }
+    notify(copied ? `Copied ${label}.` : `Copied ${label} (in-app clipboard).`)
   }
 
   const pasteIntoEditable = async () => {
     if (!menu?.editableEl) return
+    const el = menu.editableEl
+    let clip: string | undefined
     try {
-      const clip = await navigator.clipboard?.readText()
-      if (clip !== undefined) {
-        const el = menu.editableEl
-        const start = el.selectionStart ?? el.value.length
-        const end = el.selectionEnd ?? el.value.length
-        const nextVal = el.value.slice(0, start) + clip + el.value.slice(end)
-        const setter = Object.getOwnPropertyDescriptor(Object.getPrototypeOf(el), 'value')?.set
-        setter?.call(el, nextVal)
-        el.dispatchEvent(new Event('input', { bubbles: true }))
-        notify('Pasted.')
+      if (navigator.clipboard?.readText) {
+        clip = await navigator.clipboard.readText()
       }
     } catch {
-      notify('Use Ctrl+V to paste.')
+      clip = undefined
+    }
+    if (!clip && lastCopiedRef.current) {
+      clip = lastCopiedRef.current
+    }
+    if (clip !== undefined && clip.length > 0) {
+      const start = el.selectionStart ?? el.value.length
+      const end = el.selectionEnd ?? el.value.length
+      const nextVal = el.value.slice(0, start) + clip + el.value.slice(end)
+      const proto = el.tagName === 'TEXTAREA' ? HTMLTextAreaElement.prototype : HTMLInputElement.prototype
+      const setter = Object.getOwnPropertyDescriptor(proto, 'value')?.set
+      setter?.call(el, nextVal)
+      el.dispatchEvent(new Event('input', { bubbles: true }))
+      el.focus()
+      const caret = start + clip.length
+      try {
+        el.setSelectionRange(caret, caret)
+      } catch {
+        // ignore for input types without selection range
+      }
+      notify('Pasted.')
+    } else {
+      notify('Clipboard empty — copy text first or press Ctrl+V.')
     }
   }
 
@@ -150,6 +190,7 @@ export function GlobalContextMenu(props: GlobalContextMenuProps) {
         <div
           role="menu"
           aria-label="Workspace context menu"
+          onMouseDown={(e) => e.preventDefault()}
           onClick={(e) => e.stopPropagation()}
           className="fixed z-50 w-56 rounded-[10px] border p-1.5 shadow-xl text-xs space-y-0.5"
           style={{
