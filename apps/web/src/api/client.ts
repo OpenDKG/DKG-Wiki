@@ -1561,6 +1561,16 @@ export class ApiClient {
     })
   }
 
+  chiefRefineWorkflow(
+    workflowId: string,
+    instruction: string
+  ): Promise<{ ok: boolean; workflow: WorkflowRecordDto; actions: string[] }> {
+    return this.request(`/api/v1/workflows/${encodeURIComponent(workflowId)}/chief-refine`, {
+      method: 'POST',
+      body: JSON.stringify({ instruction })
+    })
+  }
+
   getGithubRepoPath(repo: string, path = '', ref = ''): Promise<GithubFilesResponseDto> {
     const q = new URLSearchParams({ repo })
     if (path) q.set('path', path)
@@ -1727,6 +1737,14 @@ export interface WorkflowRunDto {
   steps: WorkflowRunStepDto[]
 }
 
+export interface ChiefMessageDto {
+  id: string
+  role: 'user' | 'chief'
+  text: string
+  actions?: string[]
+  timestamp: string
+}
+
 export interface WorkflowRecordDto {
   id: string
   workspaceId: string
@@ -1738,6 +1756,9 @@ export interface WorkflowRecordDto {
   nodes: WorkflowGraphNodeDto[]
   edges: WorkflowGraphEdgeDto[]
   runs: WorkflowRunDto[]
+  chiefHistory?: ChiefMessageDto[]
+  researchNodeId?: string | null
+  linkedTaskIds?: string[]
   updatedAt: string
 }
 

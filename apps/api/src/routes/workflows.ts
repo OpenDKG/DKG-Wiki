@@ -52,6 +52,14 @@ export interface WorkflowRunRecord {
   steps: WorkflowRunStep[]
 }
 
+export interface ChiefMessageRecord {
+  id: string
+  role: 'user' | 'chief'
+  text: string
+  actions?: string[]
+  timestamp: string
+}
+
 export interface WorkflowRecord {
   id: string
   workspaceId: string
@@ -63,6 +71,9 @@ export interface WorkflowRecord {
   nodes: WorkflowGraphNode[]
   edges: WorkflowGraphEdge[]
   runs: WorkflowRunRecord[]
+  chiefHistory: ChiefMessageRecord[]
+  researchNodeId?: string | null
+  linkedTaskIds?: string[]
   updatedAt: string
 }
 
@@ -115,6 +126,9 @@ function nodeToWorkflow(node: {
     nodes: Array.isArray(wf.nodes) ? (wf.nodes as WorkflowGraphNode[]) : [],
     edges: Array.isArray(wf.edges) ? (wf.edges as WorkflowGraphEdge[]) : [],
     runs: Array.isArray(wf.runs) ? (wf.runs as WorkflowRunRecord[]) : [],
+    chiefHistory: Array.isArray(wf.chiefHistory) ? (wf.chiefHistory as ChiefMessageRecord[]) : [],
+    researchNodeId: typeof wf.researchNodeId === 'string' ? wf.researchNodeId : null,
+    linkedTaskIds: Array.isArray(wf.linkedTaskIds) ? (wf.linkedTaskIds as string[]) : [],
     updatedAt: node.updatedAt
   }
 }
@@ -368,7 +382,22 @@ export async function handleWorkflowRoutes(ctx: WorkflowRouteContext): Promise<b
       createdBy: principal.id,
       meta: {
         kind: 'opendkg_workflow',
-        workflow: { enabled: true, nodes: wfNodes, edges: wfEdges, runs: [] }
+        workflow: {
+          enabled: true,
+          nodes: wfNodes,
+          edges: wfEdges,
+          runs: [],
+          researchNodeId: researchNode.id,
+          linkedTaskIds: [],
+          chiefHistory: [
+            {
+              id: `ch_${randomUUID().slice(0, 8)}`,
+              role: 'user',
+              text: goal,
+              timestamp: new Date().toISOString()
+            }
+          ]
+        }
       }
     })
 
@@ -429,6 +458,43 @@ export async function handleWorkflowRoutes(ctx: WorkflowRouteContext): Promise<b
       }
     }
 
+    // Persist linked task IDs + Chief summary turn on the workflow so Mission Control displays everything immediately
+    const chiefSummary: ChiefMessageRecord = {
+      id: `ch_${randomUUID().slice(0, 8)}`,
+      role: 'chief',
+      text: `Initialized mission "${goal}". Created Research & ranked options (${researchNode.key}), built a 6-step visual workflow with Human Curator Gate, and opened ${createdTasks.length} Kanban tasks.${
+        agents.length > 0 ? ` Dispatched handoffs to ${agents.map((a) => a.displayName).join(', ')}.` : ''
+      } Tell me what to add, remove, or adjust on this project!`,
+      actions: [
+        `Research: ${researchNode.title}`,
+        ...createdTasks.map((t) => `Task: ${t.title}`)
+      ],
+      timestamp: new Date().toISOString()
+    }
+    const latestWfNode = await store.get(wfCreated.id)
+    const finalWfNode = latestWfNode
+      ? await store.update({
+          id: latestWfNode.id,
+          expectedVersion: latestWfNode.version,
+          authorPrincipalId: principal.id,
+          patch: {
+            meta: {
+              ...latestWfNode.meta,
+              kind: 'opendkg_workflow',
+              workflow: {
+                ...((latestWfNode.meta.workflow ?? {}) as Record<string, unknown>),
+                researchNodeId: researchNode.id,
+                linkedTaskIds: createdTasks.map((t) => t.id),
+                chiefHistory: [
+                  ...(((latestWfNode.meta.workflow as Record<string, unknown> | undefined)?.chiefHistory as ChiefMessageRecord[] | undefined) ?? []),
+                  chiefSummary
+                ]
+              }
+            }
+          }
+        })
+      : wfCreated
+
     await store.recordEvent({
       workspaceId,
       type: 'chief.dispatched',
@@ -447,7 +513,7 @@ export async function handleWorkflowRoutes(ctx: WorkflowRouteContext): Promise<b
       ok: true,
       goal,
       researchNode: { id: researchNode.id, key: researchNode.key, title: researchNode.title },
-      workflow: nodeToWorkflow(wfCreated),
+      workflow: nodeToWorkflow(finalWfNode),
       tasks: createdTasks
     })
     return true
@@ -457,6 +523,165 @@ export async function handleWorkflowRoutes(ctx: WorkflowRouteContext): Promise<b
   const wfNode = await store.get(segments[3]!)
   if (!wfNode || wfNode.deletedAt !== null || wfNode.meta?.kind !== 'opendkg_workflow') {
     sendProblem(response, 404, 'not_found', 'Workflow not found')
+    return true
+  }
+
+  // POST /api/v1/workflows/:id/chief-refine (Interactive Chief conversation: add/remove steps, add/remove tasks, update research live!)
+  if (segments.length === 5 && segments[4] === 'chief-refine' && request.method === 'POST') {
+    if (await ctx.denied('write', wfNode.workspaceId, wfNode.moduleId)) return true
+    const body = asObject(await ctx.readJsonBody(request))
+    const instruction = typeof body.instruction === 'string' ? body.instruction.trim() : ''
+    if (!instruction) {
+      sendProblem(response, 400, 'invalid_body', 'instruction is required')
+      return true
+    }
+
+    const wf = nodeToWorkflow(wfNode)
+    const lower = instruction.toLowerCase()
+    const actions: string[] = []
+    let nextNodes = [...wf.nodes]
+    let nextEdges = [...wf.edges]
+    let nextTaskIds = [...(wf.linkedTaskIds ?? [])]
+
+    const wantsRemove =
+      /\b(remove|delete|drop|izbaci|obrisi|obriši|skloni|ukloni)\b/i.test(lower)
+    const wantsStep =
+      /\b(step|korak|node|gate|stage|workflow|whiteboard|n8n|webhook)\b/i.test(lower)
+
+    if (wantsRemove && nextNodes.length > 1) {
+      // Remove matching workflow step by keyword (or last non-trigger step if none matched)
+      const words = lower.split(/\s+/).filter((w) => w.length > 3 && !['remove', 'delete', 'izbaci', 'obrisi', 'obriši', 'skloni', 'ukloni', 'korak', 'step', 'task', 'zadatak'].includes(w))
+      const targetIdx = nextNodes.findIndex((n, idx) => idx > 0 && words.some((w) => n.label.toLowerCase().includes(w)))
+      if (targetIdx >= 0) {
+        const removed = nextNodes[targetIdx]!
+        nextNodes = nextNodes.filter((n) => n.id !== removed.id)
+        const incoming = nextEdges.filter((e) => e.target === removed.id)
+        const outgoing = nextEdges.filter((e) => e.source === removed.id)
+        nextEdges = nextEdges.filter((e) => e.source !== removed.id && e.target !== removed.id)
+        if (incoming[0] && outgoing[0]) {
+          nextEdges.push({ id: `e_${randomUUID().slice(0, 6)}`, source: incoming[0].source, target: outgoing[0].target })
+        }
+        actions.push(`Removed workflow step "${removed.label}"`)
+      } else if (nextTaskIds.length > 0 && /\b(task|zadatak)\b/i.test(lower)) {
+        const removedTaskId = nextTaskIds.pop()!
+        const taskNode = await store.get(removedTaskId)
+        if (taskNode && taskNode.deletedAt === null) {
+          await store.update({
+            id: taskNode.id,
+            expectedVersion: taskNode.version,
+            authorPrincipalId: principal.id,
+            patch: { status: 'blocked', meta: { ...taskNode.meta, blockReason: `Removed by Chief: ${instruction}` } }
+          })
+          actions.push(`Cancelled task "${taskNode.title}"`)
+        }
+      }
+    }
+
+    if (!wantsRemove || actions.length === 0) {
+      // Add a new task + optional workflow step tailored to the user's follow-up instruction
+      const members = ctx.teams ? await ctx.teams.listMembers(wf.workspaceId).catch(() => []) : []
+      const agents = members.filter((m) => m.kind === 'agent')
+      const assignedAgent = agents[0] ?? null
+
+      const newTask = await store.create({
+        type: 'task',
+        workspaceId: wf.workspaceId,
+        projectId: wf.projectId,
+        moduleId: wf.moduleId,
+        key: `task/chief-add-${randomUUID().slice(0, 6)}`,
+        title: `[Chief] ${instruction.slice(0, 100)}`,
+        body: `Added to project "${wf.title}" via Chief conversation.\nInstruction: ${instruction}`,
+        status: assignedAgent ? 'assigned' : 'backlog',
+        createdBy: principal.id,
+        meta: {
+          chiefDispatched: true,
+          workflowId: wf.id,
+          assignee: assignedAgent?.principalId ?? null,
+          acceptanceCriteria: [`Complete: ${instruction.slice(0, 80)}`]
+        }
+      })
+      nextTaskIds.push(newTask.id)
+      actions.push(`Added Task "${newTask.title}"${assignedAgent ? ` → ${assignedAgent.displayName}` : ''}`)
+
+      if (wantsStep || nextNodes.length < 9) {
+        const stepId = `c_${randomUUID().slice(0, 6)}`
+        const kind: WorkflowNodeKind = lower.includes('whiteboard')
+          ? 'pin_whiteboard'
+          : lower.includes('n8n') || lower.includes('webhook')
+            ? 'n8n_webhook'
+            : lower.includes('gate') || lower.includes('odobrenje') || lower.includes('approval')
+              ? 'human_gate'
+              : 'agent_triage'
+        const lastNode = nextNodes[nextNodes.length - 1]
+        const newNode: WorkflowGraphNode = {
+          id: stepId,
+          kind,
+          label: instruction.slice(0, 34),
+          x: lastNode ? lastNode.x + 220 : 80,
+          y: lastNode ? lastNode.y : 120
+        }
+        nextNodes.push(newNode)
+        if (lastNode) {
+          nextEdges.push({ id: `e_${randomUUID().slice(0, 6)}`, source: lastNode.id, target: stepId })
+        }
+        actions.push(`Added workflow step "${newNode.label}"`)
+      }
+
+      // Append the update to the linked Research & Plan document if present
+      if (wf.researchNodeId) {
+        const rNode = await store.get(wf.researchNodeId)
+        if (rNode && rNode.deletedAt === null) {
+          await store.update({
+            id: rNode.id,
+            expectedVersion: rNode.version,
+            authorPrincipalId: principal.id,
+            patch: {
+              body: `${rNode.body}\n\n### Refinement (${new Date().toLocaleTimeString()})\n- ${instruction}`
+            }
+          })
+          actions.push(`Updated Research & Plan (${rNode.key})`)
+        }
+      }
+    }
+
+    const now = new Date().toISOString()
+    const nextHistory: ChiefMessageRecord[] = [
+      ...wf.chiefHistory,
+      { id: `ch_${randomUUID().slice(0, 8)}`, role: 'user' as const, text: instruction, timestamp: now },
+      {
+        id: `ch_${randomUUID().slice(0, 8)}`,
+        role: 'chief' as const,
+        text: actions.length > 0 ? `Updated project:\n• ${actions.join('\n• ')}` : 'No changes applied.',
+        actions,
+        timestamp: now
+      }
+    ].slice(-40)
+
+    const prevWf = (wfNode.meta.workflow ?? {}) as Record<string, unknown>
+    const updated = await store.update({
+      id: wfNode.id,
+      expectedVersion: wfNode.version,
+      authorPrincipalId: principal.id,
+      patch: {
+        meta: {
+          ...wfNode.meta,
+          kind: 'opendkg_workflow',
+          workflow: {
+            ...prevWf,
+            nodes: nextNodes,
+            edges: nextEdges,
+            linkedTaskIds: nextTaskIds,
+            chiefHistory: nextHistory
+          }
+        }
+      }
+    })
+
+    sendJson(response, 200, {
+      ok: true,
+      workflow: nodeToWorkflow(updated),
+      actions
+    })
     return true
   }
 

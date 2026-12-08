@@ -19,12 +19,18 @@ import {
   type WorkflowRunDto
 } from '../api/client'
 
+import type { NodeEnvelope } from '../api/types'
+import type { AppRoute } from '../lib/routes'
+
 interface WorkflowsViewProps {
   api: ApiClient
   workspaceId: string
   projectId: string
   moduleId: string | null
   principalKind: 'human' | 'agent' | 'system'
+  workspaceNodes?: NodeEnvelope[]
+  onOpenNode?: (node: NodeEnvelope) => void
+  onNavigate?: (route: AppRoute) => void
   onWorkspaceChanged: () => Promise<void>
 }
 
@@ -140,9 +146,11 @@ export function WorkflowsView(props: WorkflowsViewProps) {
   const [activeWf, setActiveWf] = useState<WorkflowRecordDto | null>(null)
   const [rfNodes, setRfNodes, onNodesChange] = useNodesState<Node>([])
   const [rfEdges, setRfEdges, onEdgesChange] = useEdgesState<Edge>([])
-  const [rightTab, setRightTab] = useState<'trace' | 'n8n'>('trace')
+  const [selectedNodeId, setSelectedNodeId] = useState<string | null>(null)
+  const [rightTab, setRightTab] = useState<'chief' | 'trace' | 'n8n'>('chief')
   const [runInput, setRunInput] = useState('')
   const [chiefGoal, setChiefGoal] = useState('')
+  const [chiefRefineInput, setChiefRefineInput] = useState('')
   const [humanApproved, setHumanApproved] = useState(false)
   const [latestRun, setLatestRun] = useState<WorkflowRunDto | null>(null)
   const [n8nExportJson, setN8nExportJson] = useState<string>('')
@@ -155,11 +163,54 @@ export function WorkflowsView(props: WorkflowsViewProps) {
       setActiveWf(wf)
       setRfNodes(toFlowNodes(wf.nodes))
       setRfEdges(toFlowEdges(wf.edges))
+      setSelectedNodeId(null)
       setLatestRun(wf.runs[0] ?? null)
       setN8nExportJson('')
     },
     [setRfNodes, setRfEdges]
   )
+
+  const deleteSelectedNode = useCallback(
+    (nodeId?: string) => {
+      const targetId = nodeId ?? selectedNodeId
+      if (!targetId) return
+      setRfNodes((nds) => nds.filter((n) => n.id !== targetId))
+      setRfEdges((eds) => eds.filter((e) => e.source !== targetId && e.target !== targetId))
+      setSelectedNodeId(null)
+    },
+    [selectedNodeId, setRfNodes, setRfEdges]
+  )
+
+  const renameSelectedNode = (nextLabel: string) => {
+    if (!selectedNodeId) return
+    setRfNodes((nds) =>
+      nds.map((n) => (n.id === selectedNodeId ? { ...n, data: { ...n.data, label: nextLabel } } : n))
+    )
+  }
+
+  const handleChiefRefine = async () => {
+    if (!activeWf || !chiefRefineInput.trim()) return
+    const text = chiefRefineInput.trim()
+    setBusy(true)
+    setError(null)
+    setNotice(null)
+    setChiefRefineInput('')
+    try {
+      const res = await props.api.chiefRefineWorkflow(activeWf.id, text)
+      setActiveWf(res.workflow)
+      setWorkflows((prev) => prev.map((w) => (w.id === res.workflow.id ? res.workflow : w)))
+      setRfNodes(toFlowNodes(res.workflow.nodes))
+      setRfEdges(toFlowEdges(res.workflow.edges))
+      setRightTab('chief')
+      setNotice(`Chief updated "${res.workflow.title}": ${res.actions.join(' · ')}`)
+      await props.onWorkspaceChanged()
+    } catch (err) {
+      setError(formatErrorSentence(err))
+      setChiefRefineInput(text)
+    } finally {
+      setBusy(false)
+    }
+  }
 
   const loadWorkflows = useCallback(async () => {
     if (!props.workspaceId) return
@@ -306,6 +357,7 @@ export function WorkflowsView(props: WorkflowsViewProps) {
       })
       setWorkflows((prev) => [res.workflow, ...prev])
       selectWorkflow(res.workflow)
+      setRightTab('chief')
       setChiefGoal('')
       const assigned = res.tasks.filter((t) => t.assigneeName).map((t) => t.assigneeName)
       setNotice(
@@ -554,52 +606,242 @@ export function WorkflowsView(props: WorkflowsViewProps) {
               </div>
             </div>
           ) : (
-            <ReactFlow
-              nodes={rfNodes}
-              edges={rfEdges}
-              onNodesChange={onNodesChange}
-              onEdgesChange={onEdgesChange}
-              onConnect={onConnect}
-              fitView
-            >
-              <Background gap={20} size={1} />
-              <Controls />
-            </ReactFlow>
+            <div className="h-full flex flex-col">
+              {selectedNodeId && (() => {
+                const sel = rfNodes.find((n) => n.id === selectedNodeId)
+                if (!sel) return null
+                return (
+                  <div
+                    className="px-3 py-1.5 border-b flex flex-wrap items-center justify-between gap-2 text-xs shrink-0"
+                    style={{ backgroundColor: 'var(--surface-2)', borderColor: 'var(--border)' }}
+                  >
+                    <div className="flex items-center gap-2 flex-1 min-w-[180px]">
+                      <span className="text-[10px] uppercase font-semibold" style={{ color: 'var(--text-disabled)' }}>
+                        Selected Step
+                      </span>
+                      <input
+                        type="text"
+                        aria-label="Selected step label"
+                        value={String(sel.data?.label ?? '')}
+                        onChange={(e) => renameSelectedNode(e.target.value)}
+                        className="flex-1 max-w-xs rounded-[5px] border px-2 py-0.5 text-xs"
+                        style={{ backgroundColor: 'var(--surface-1)', borderColor: 'var(--border)', color: 'var(--text-primary)' }}
+                      />
+                    </div>
+                    <div className="flex items-center gap-1.5">
+                      <button
+                        type="button"
+                        onClick={() => void saveCurrentWorkflow()}
+                        className="px-2 py-0.5 rounded-[5px] border text-xs cursor-pointer"
+                        style={{ borderColor: 'var(--border)', color: 'var(--text-primary)' }}
+                      >
+                        Save
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => deleteSelectedNode(sel.id)}
+                        className="px-2 py-0.5 rounded-[5px] border text-xs font-medium cursor-pointer"
+                        style={{ borderColor: 'var(--danger)', color: 'var(--danger)' }}
+                      >
+                        Delete Step
+                      </button>
+                    </div>
+                  </div>
+                )
+              })()}
+              <div className="flex-1 min-h-0">
+                <ReactFlow
+                  nodes={rfNodes}
+                  edges={rfEdges}
+                  onNodesChange={onNodesChange}
+                  onEdgesChange={onEdgesChange}
+                  onConnect={onConnect}
+                  onNodeClick={(_ev, node) => setSelectedNodeId(node.id)}
+                  onPaneClick={() => setSelectedNodeId(null)}
+                  deleteKeyCode={['Backspace', 'Delete']}
+                  fitView
+                >
+                  <Background gap={20} size={1} />
+                  <Controls />
+                </ReactFlow>
+              </div>
+            </div>
           )}
         </div>
 
-        {/* Right Panel: Run Trace & n8n Bridge */}
+        {/* Right Panel: Chief Mission Control, Run Trace & n8n Bridge */}
         <aside
-          className="w-80 border-l flex flex-col shrink-0 overflow-hidden"
+          className="w-88 border-l flex flex-col shrink-0 overflow-hidden"
           style={{ backgroundColor: 'var(--surface-1)', borderColor: 'var(--border)' }}
         >
           <div className="p-2 border-b flex gap-1" style={{ borderColor: 'var(--border)' }}>
-            <button
-              type="button"
-              onClick={() => setRightTab('trace')}
-              className="flex-1 py-1 rounded-[6px] text-xs font-medium cursor-pointer"
-              style={{
-                backgroundColor: rightTab === 'trace' ? 'var(--accent)' : 'var(--surface-2)',
-                color: rightTab === 'trace' ? '#fff' : 'var(--text-secondary)'
-              }}
-            >
-              Run Trace
-            </button>
-            <button
-              type="button"
-              onClick={() => setRightTab('n8n')}
-              className="flex-1 py-1 rounded-[6px] text-xs font-medium cursor-pointer"
-              style={{
-                backgroundColor: rightTab === 'n8n' ? 'var(--accent)' : 'var(--surface-2)',
-                color: rightTab === 'n8n' ? '#fff' : 'var(--text-secondary)'
-              }}
-            >
-              n8n Bridge
-            </button>
+            {(
+              [
+                ['chief', 'Chief Mission'],
+                ['trace', 'Run Trace'],
+                ['n8n', 'n8n Bridge']
+              ] as const
+            ).map(([id, label]) => (
+              <button
+                key={id}
+                type="button"
+                onClick={() => setRightTab(id)}
+                className="flex-1 py-1 rounded-[6px] text-xs font-medium cursor-pointer"
+                style={{
+                  backgroundColor: rightTab === id ? 'var(--accent)' : 'var(--surface-2)',
+                  color: rightTab === id ? '#fff' : 'var(--text-secondary)'
+                }}
+              >
+                {label}
+              </button>
+            ))}
           </div>
 
           <div className="flex-1 overflow-y-auto p-3 space-y-3 text-xs">
-            {rightTab === 'trace' ? (
+            {rightTab === 'chief' ? (
+              activeWf ? (
+                (() => {
+                  const allNodes = props.workspaceNodes ?? []
+                  const researchNode = activeWf.researchNodeId
+                    ? allNodes.find((n) => n.id === activeWf.researchNodeId)
+                    : undefined
+                  const linkedTasks = allNodes.filter(
+                    (n) =>
+                      n.type === 'task' &&
+                      (activeWf.linkedTaskIds?.includes(n.id) || n.meta?.workflowId === activeWf.id)
+                  )
+                  const history = activeWf.chiefHistory ?? []
+                  return (
+                    <div className="space-y-3">
+                      {/* Linked Deliverables */}
+                      <div className="rounded-[8px] border p-2.5 space-y-2" style={{ backgroundColor: 'var(--surface-2)', borderColor: 'var(--border)' }}>
+                        <div className="flex items-center justify-between gap-2">
+                          <span className="font-semibold">Project Deliverables</span>
+                          <button
+                            type="button"
+                            disabled={busy}
+                            onClick={() => void runCurrentWorkflow()}
+                            className="px-2 py-0.5 rounded-[5px] text-[11px] font-medium text-white cursor-pointer"
+                            style={{ backgroundColor: 'var(--accent)' }}
+                          >
+                            ▶ Run Now
+                          </button>
+                        </div>
+
+                        {researchNode && (
+                          <div className="flex items-center justify-between gap-2 p-1.5 rounded border" style={{ backgroundColor: 'var(--surface-1)', borderColor: 'var(--border)' }}>
+                            <span className="truncate font-medium">📄 {researchNode.title}</span>
+                            {props.onOpenNode && (
+                              <button
+                                type="button"
+                                onClick={() => props.onOpenNode!(researchNode)}
+                                className="text-[11px] underline shrink-0 cursor-pointer"
+                                style={{ color: 'var(--accent)' }}
+                              >
+                                Open
+                              </button>
+                            )}
+                          </div>
+                        )}
+
+                        <div className="space-y-1">
+                          <div className="flex items-center justify-between text-[10px] uppercase font-semibold" style={{ color: 'var(--text-disabled)' }}>
+                            <span>Linked Tasks ({linkedTasks.length})</span>
+                            {props.onNavigate && (
+                              <button
+                                type="button"
+                                onClick={() => props.onNavigate!({ view: 'board' })}
+                                className="underline cursor-pointer normal-case"
+                                style={{ color: 'var(--accent)' }}
+                              >
+                                Open Task Board →
+                              </button>
+                            )}
+                          </div>
+                          {linkedTasks.length === 0 ? (
+                            <div className="text-[11px]" style={{ color: 'var(--text-disabled)' }}>
+                              No linked tasks yet. Tell Chief below to add tasks or steps.
+                            </div>
+                          ) : (
+                            linkedTasks.map((t) => (
+                              <div
+                                key={t.id}
+                                className="flex items-center justify-between gap-2 px-2 py-1 rounded border"
+                                style={{ backgroundColor: 'var(--surface-1)', borderColor: 'var(--border)' }}
+                              >
+                                <span className="truncate">{t.title}</span>
+                                <span className="text-[10px] px-1.5 py-0.2 rounded border shrink-0" style={{ borderColor: 'var(--border)', color: 'var(--text-secondary)' }}>
+                                  {t.status}
+                                </span>
+                              </div>
+                            ))
+                          )}
+                        </div>
+                      </div>
+
+                      {/* Chief Conversation History */}
+                      <div className="space-y-2">
+                        <div className="text-[10px] uppercase font-semibold" style={{ color: 'var(--text-disabled)' }}>
+                          Chief Conversation
+                        </div>
+                        {history.length === 0 ? (
+                          <div className="text-[11px]" style={{ color: 'var(--text-secondary)' }}>
+                            Ask Chief to add steps, add/remove tasks, or adjust this workflow live.
+                          </div>
+                        ) : (
+                          history.map((msg) => (
+                            <div
+                              key={msg.id}
+                              className="rounded-[8px] border p-2 space-y-1"
+                              style={{
+                                backgroundColor: msg.role === 'user' ? 'rgba(99, 102, 241, 0.12)' : 'var(--surface-2)',
+                                borderColor: msg.role === 'user' ? 'var(--accent)' : 'var(--border)'
+                              }}
+                            >
+                              <div className="text-[10px] font-semibold uppercase" style={{ color: 'var(--text-disabled)' }}>
+                                {msg.role === 'user' ? 'You' : 'Chief'}
+                              </div>
+                              <div className="whitespace-pre-wrap leading-relaxed">{msg.text}</div>
+                            </div>
+                          ))
+                        )}
+                      </div>
+
+                      {/* Iterative Chief Refine Input */}
+                      <form
+                        onSubmit={(e) => {
+                          e.preventDefault()
+                          void handleChiefRefine()
+                        }}
+                        className="space-y-1.5 pt-2 border-t"
+                        style={{ borderColor: 'var(--border)' }}
+                      >
+                        <input
+                          type="text"
+                          value={chiefRefineInput}
+                          onChange={(e) => setChiefRefineInput(e.target.value)}
+                          placeholder="Tell Chief: add X, remove step Y, add task…"
+                          className="w-full rounded-[6px] border px-2.5 py-1.5 text-xs"
+                          style={{ backgroundColor: 'var(--surface-2)', borderColor: 'var(--border)', color: 'var(--text-primary)' }}
+                        />
+                        <button
+                          type="submit"
+                          disabled={busy || !chiefRefineInput.trim()}
+                          className="w-full py-1.5 rounded-[6px] text-xs font-medium text-white cursor-pointer disabled:opacity-50"
+                          style={{ backgroundColor: 'var(--accent)' }}
+                        >
+                          {busy ? 'Updating project…' : 'Send to Chief (Edit Project Live)'}
+                        </button>
+                      </form>
+                    </div>
+                  )
+                })()
+              ) : (
+                <div style={{ color: 'var(--text-secondary)' }}>
+                  Enter a goal in the Chief Auto-Dispatcher bar above or select a workflow to start collaborating with Chief.
+                </div>
+              )
+            ) : rightTab === 'trace' ? (
               latestRun ? (
                 <>
                   <div className="rounded-[8px] border p-2.5 space-y-1" style={{ backgroundColor: 'var(--surface-2)', borderColor: 'var(--border)' }}>

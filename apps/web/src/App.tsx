@@ -576,6 +576,9 @@ export function App() {
                 projectId={selectedProjectId}
                 moduleId={selectedModuleId}
                 principalKind={session.principal.kind}
+                workspaceNodes={nodes}
+                onOpenNode={openNode}
+                onNavigate={navigate}
                 onWorkspaceChanged={refreshWorkspace}
               />
             </Suspense>
