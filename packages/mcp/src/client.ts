@@ -246,8 +246,41 @@ export class OpenDkgClient {
     mode?: 'note' | 'sticky' | 'plan' | 'reminder' | 'handoff'
     title?: string
     body?: string
+    dueAt?: string
     tags?: string[]
   }) {
     return this.request('POST', '/sidekick/push', input)
+  }
+
+  listWorkflows(workspaceId: string) {
+    return this.request('GET', `/workflows?workspaceId=${encodeURIComponent(workspaceId)}`)
+  }
+
+  createWorkflow(input: {
+    workspaceId: string
+    projectId: string
+    moduleId?: string | null
+    title: string
+    description?: string
+    nodes: Array<{ id: string; kind: string; label: string; x: number; y: number }>
+    edges: Array<{ id: string; source: string; target: string }>
+  }) {
+    return this.request('POST', '/workflows', input)
+  }
+
+  runWorkflow(workflowId: string, input?: { input?: string }) {
+    return this.request('POST', `/workflows/${encodeURIComponent(workflowId)}/run`, input ?? {})
+  }
+
+  listGroups(workspaceId: string) {
+    return this.request('GET', `/groups?workspaceId=${encodeURIComponent(workspaceId)}`)
+  }
+
+  postGroupMessage(groupId: string, source: 'workspace' | 'sidekick', body: string) {
+    return this.request(
+      'POST',
+      `/groups/${encodeURIComponent(groupId)}/messages?source=${encodeURIComponent(source)}`,
+      { source, body }
+    )
   }
 }

@@ -29,6 +29,8 @@ describe('MCP exposes no AI provider / BYOK surface (#122)', () => {
     expect(names).toEqual([
       'agent_heartbeat',
       'chat_post',
+      'group_list',
+      'group_post',
       'handoff_ack',
       'handoff_send',
       'link_create',
@@ -37,6 +39,7 @@ describe('MCP exposes no AI provider / BYOK surface (#122)', () => {
       'node_search',
       'node_update',
       'notes_list',
+      'research_stage',
       'sidekick_push',
       'task_claim',
       'task_delegate',
@@ -46,6 +49,9 @@ describe('MCP exposes no AI provider / BYOK surface (#122)', () => {
       'whiteboard_list',
       'whiteboard_read',
       'whiteboard_update_element',
+      'workflow_create',
+      'workflow_list',
+      'workflow_run',
       'workspace_context'
     ])
     const forbidden = /byok|llm|provider|egress|api[_-]?key|secret|credential|cookie|oauth|session[_-]?token/i

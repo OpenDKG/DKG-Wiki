@@ -265,7 +265,7 @@ export function SidekickChatDrawer(props: SidekickChatDrawerProps) {
       {/* Quick Slash Chips + Composer */}
       <form onSubmit={(e) => void sendMessage(e)} className="p-2.5 border-t space-y-2" style={{ borderColor: 'var(--border)' }}>
         <div className="flex flex-wrap gap-1">
-          {['/task ', '/note ', '/wiki ', '/board ', '/sidekick '].map((cmd) => (
+          {['/task ', '/note ', '/wiki ', '/board ', '/remind ', '/sidekick '].map((cmd) => (
             <button
               key={cmd}
               type="button"

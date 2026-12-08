@@ -312,6 +312,7 @@ async function pushItemToSidekick(
     title: string
     body: string
     tags?: string[]
+    dueAt?: string
     wikiLink?: string
   }
 ): Promise<{
@@ -339,7 +340,8 @@ async function pushItemToSidekick(
           body: JSON.stringify({
             title: compact.title,
             body: compact.body,
-            tags: compact.tags
+            tags: compact.tags,
+            ...(input.dueAt ? { dueAt: input.dueAt } : {})
           })
         }
       )
@@ -361,14 +363,16 @@ async function pushItemToSidekick(
         mode: input.mode,
         title: compact.title,
         body: compact.body,
-        tags: compact.tags
+        tags: compact.tags,
+        ...(input.dueAt ? { dueAt: input.dueAt } : {})
       })
     })
     if (!res.ok) {
       const text = await res.text().catch(() => '')
       return { ok: false, error: `Sidekick returned HTTP ${res.status}${text ? `: ${text.slice(0, 120)}` : ''}` }
     }
-    const item = (await res.json().catch(() => ({}))) as Record<string, unknown>
+    const raw = (await res.json().catch(() => ({}))) as Record<string, unknown>
+    const item = (raw.item && typeof raw.item === 'object' ? raw.item : raw) as Record<string, unknown>
     return {
       ok: true,
       item,
@@ -495,12 +499,15 @@ export async function handleSidekickRoutes(ctx: SidekickRouteContext): Promise<b
           : `${wikiOrigin}/notes`
       : undefined
 
+    const dueAt = typeof body.dueAt === 'string' && body.dueAt.trim() ? body.dueAt.trim() : undefined
+
     const pushed = await pushItemToSidekick(bridgeState, fetchImpl, {
       existingItemId: existingSidekickId,
       mode,
       title,
       body: itemBody,
       tags,
+      dueAt,
       wikiLink
     })
     if (!pushed.ok) {
@@ -866,17 +873,24 @@ export async function handleSidekickRoutes(ctx: SidekickRouteContext): Promise<b
       }
     }
 
-    if (enabledTools.has('push_sidekick') && lower.startsWith('/sidekick ')) {
-      const msg = prompt.replace(/^\/sidekick\s*/i, '').trim()
+    if (enabledTools.has('push_sidekick') && (lower.startsWith('/sidekick ') || lower.startsWith('/remind '))) {
+      const isReminder = lower.startsWith('/remind ')
+      const msg = prompt.replace(/^\/(sidekick|remind)\s*/i, '').trim()
+      const dueAt = isReminder ? new Date(Date.now() + 3_600_000).toISOString() : undefined
       const pushed = await pushItemToSidekick(bridgeState, fetchImpl, {
-        mode: 'note',
-        title: msg.slice(0, 80),
+        mode: isReminder ? 'reminder' : 'note',
+        title: msg.slice(0, 72),
         body: msg,
-        tags: ['from-wiki-chat']
+        tags: isReminder ? ['reminder', 'from-wiki'] : ['from-wiki-chat'],
+        dueAt
       })
       executedActions.push({
         tool: 'push_sidekick',
-        label: pushed.ok ? `Sent to DKG Sidekick` : `Sidekick unreachable (${pushed.error ?? 'offline'})`,
+        label: pushed.ok
+          ? isReminder
+            ? 'Sent reminder to DKG Sidekick'
+            : 'Sent to DKG Sidekick'
+          : `Sidekick unreachable (${pushed.error ?? 'offline'})`,
         ok: pushed.ok,
         sidekickItemId: pushed.itemId
       })

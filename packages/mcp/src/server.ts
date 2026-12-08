@@ -328,17 +328,176 @@ export function createMcpServer(client: OpenDkgClient, version = '0.0.0'): McpSe
     'sidekick_push',
     {
       description:
-        'Send a note, sticky, plan, reminder, or handoff from OpenDKG Workspace directly to the user’s floating DKG Sidekick desktop companion.',
+        'Send a concise note, sticky, plan, scheduled reminder (with dueAt), or handoff from OpenDKG Workspace directly to the user’s floating DKG Sidekick desktop companion (auto-compacted for speed).',
       inputSchema: {
         workspaceId: z.string().optional(),
         nodeId: z.string().optional(),
         mode: z.enum(['note', 'sticky', 'plan', 'reminder', 'handoff']).optional(),
         title: z.string().optional(),
         body: z.string().optional(),
+        dueAt: z.string().optional(),
         tags: z.array(z.string()).optional()
       }
     },
     (args) => guard(() => client.pushToSidekick(args))
+  )
+
+  server.registerTool(
+    'workflow_list',
+    {
+      description: 'List visual agent workflows (WM -> Curator Gate -> SWM / Verified Memory) in a workspace.',
+      inputSchema: { workspaceId: z.string() }
+    },
+    (args) => guard(() => client.listWorkflows(args.workspaceId))
+  )
+
+  server.registerTool(
+    'workflow_create',
+    {
+      description:
+        'Create a visual project workflow (triggers, AI triage, WM staging, Human Curator Gate, SWM/VM, tasks) for humans and agents.',
+      inputSchema: {
+        workspaceId: z.string(),
+        projectId: z.string(),
+        moduleId: z.string().nullable().optional(),
+        title: z.string(),
+        description: z.string().optional(),
+        nodes: z.array(
+          z.object({
+            id: z.string(),
+            kind: z.enum([
+              'trigger_sidekick',
+              'trigger_webhook',
+              'trigger_manual',
+              'agent_triage',
+              'stage_wm',
+              'human_gate',
+              'promote_swm',
+              'anchor_vm',
+              'create_task',
+              'pin_whiteboard',
+              'n8n_webhook'
+            ]),
+            label: z.string(),
+            x: z.number(),
+            y: z.number()
+          })
+        ),
+        edges: z.array(z.object({ id: z.string(), source: z.string(), target: z.string() }))
+      }
+    },
+    (args) => guard(() => client.createWorkflow(args))
+  )
+
+  server.registerTool(
+    'workflow_run',
+    {
+      description:
+        'Execute a workspace workflow. Automatically pauses at Human Curator Gate before SWM/VM promotion and creates an Inbox approval item.',
+      inputSchema: {
+        workflowId: z.string(),
+        input: z.string().optional()
+      }
+    },
+    ({ workflowId, input }) => guard(() => client.runWorkflow(workflowId, { input }))
+  )
+
+  server.registerTool(
+    'group_list',
+    {
+      description: 'List Workspace channels and live bridged DKG Sidekick E2EE groups for team & agent collaboration.',
+      inputSchema: { workspaceId: z.string() }
+    },
+    (args) => guard(() => client.listGroups(args.workspaceId))
+  )
+
+  server.registerTool(
+    'group_post',
+    {
+      description: 'Post a message, research update, or plan summary into a Workspace or Sidekick Group.',
+      inputSchema: {
+        groupId: z.string(),
+        source: z.enum(['workspace', 'sidekick']).default('workspace'),
+        body: z.string()
+      }
+    },
+    (args) => guard(() => client.postGroupMessage(args.groupId, args.source, args.body))
+  )
+
+  server.registerTool(
+    'research_stage',
+    {
+      description:
+        'Stage structured research findings with scored candidate options (pros, cons, score, recommended) as a proposed decision/plan so humans and agents can pick the smartest option to include.',
+      inputSchema: {
+        workspaceId: z.string(),
+        projectId: z.string(),
+        moduleId: z.string().nullable().optional(),
+        topic: z.string(),
+        summary: z.string(),
+        sources: z.array(z.string()).optional(),
+        options: z
+          .array(
+            z.object({
+              title: z.string(),
+              score: z.number().min(0).max(10),
+              pros: z.array(z.string()).optional(),
+              cons: z.array(z.string()).optional(),
+              recommended: z.boolean().optional()
+            })
+          )
+          .min(1)
+      }
+    },
+    (args) =>
+      guard(() => {
+        const sorted = [...args.options].sort((a, b) => b.score - a.score)
+        const best = sorted.find((o) => o.recommended) ?? sorted[0]!
+        const slug =
+          args.topic
+            .toLowerCase()
+            .replace(/[^a-z0-9]+/g, '-')
+            .replace(/^-|-$/g, '')
+            .slice(0, 36) || 'research'
+        const md = [
+          `# Research: ${args.topic}`,
+          '',
+          args.summary,
+          '',
+          `## Recommended Option: **${best.title}** (Score: ${best.score}/10)`,
+          '',
+          '## Candidate Comparison',
+          ...sorted.map((opt, i) =>
+            [
+              `### ${i + 1}. ${opt.title} — ${opt.score}/10${opt.recommended ? ' ⭐ Recommended' : ''}`,
+              opt.pros?.length ? `- **Pros:** ${opt.pros.join('; ')}` : '',
+              opt.cons?.length ? `- **Cons:** ${opt.cons.join('; ')}` : ''
+            ]
+              .filter(Boolean)
+              .join('\n')
+          ),
+          args.sources?.length ? `\n## Sources\n${args.sources.map((s) => `- ${s}`).join('\n')}` : ''
+        ]
+          .filter(Boolean)
+          .join('\n')
+
+        return client.createNode({
+          workspaceId: args.workspaceId,
+          projectId: args.projectId,
+          moduleId: args.moduleId ?? null,
+          type: 'decision',
+          key: `research/${slug}-${Date.now().toString(36).slice(-4)}`,
+          title: `Research: ${args.topic}`,
+          body: md,
+          status: 'proposed',
+          meta: {
+            kind: 'research_ranking',
+            recommendedOption: best.title,
+            researchOptions: sorted,
+            sources: args.sources ?? []
+          }
+        })
+      })
   )
 
   return server
