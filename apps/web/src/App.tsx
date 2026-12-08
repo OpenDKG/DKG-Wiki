@@ -26,6 +26,7 @@ import { parseRoute, routeToPath, type AppRoute } from './lib/routes'
 import { shouldClearStoredToken } from './lib/auth-errors'
 import { DocumentsView } from './views/DocumentsView'
 import { DkgGraphView } from './views/DkgGraphView'
+import { FinanceView } from './views/FinanceView'
 import { GitHubView } from './views/GitHubView'
 import { InboxView } from './views/InboxView'
 import { LedgerView } from './views/LedgerView'
@@ -278,6 +279,9 @@ export function App() {
       }
       if (node.type === 'handoff') {
         navigate({ view: 'inbox' })
+        setDrawerNode(node)
+        setDrawerTab('chat')
+        setDrawerOpen(true)
         return
       }
       if (node.type === 'whiteboard') {
@@ -805,6 +809,15 @@ export function App() {
               members={members}
               modules={modules}
               onRolledBack={refreshWorkspace}
+            />
+          )}
+
+          {route.view === 'finance' && (
+            <FinanceView
+              api={api}
+              workspaceId={selectedWorkspaceId}
+              projectId={selectedProjectId}
+              onChanged={refreshWorkspace}
             />
           )}
 

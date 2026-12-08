@@ -172,7 +172,7 @@ export function StagingTray(props: StagingTrayProps) {
 
   return (
     <div
-      className="fixed bottom-4 right-4 z-40 flex flex-col items-end gap-2"
+      className="fixed top-14 right-4 z-40 flex flex-col items-end gap-2"
       onDragOver={(ev) => {
         if (hasOpenDkgDragData(ev)) {
           ev.preventDefault()
@@ -182,6 +182,28 @@ export function StagingTray(props: StagingTrayProps) {
       onDragLeave={() => setDragOver(false)}
       onDrop={handleDrop}
     >
+      <button
+        type="button"
+        onClick={() => setOpen((v) => !v)}
+        title="Universal Draft & Drop Tray — drag Notes, Group messages, or Handoffs here to route them anywhere"
+        className="px-3 py-1.5 rounded-full border shadow-md text-xs font-semibold flex items-center gap-1.5 cursor-pointer transition-transform hover:scale-[1.02]"
+        style={{
+          backgroundColor: dragOver ? 'var(--accent)' : 'var(--surface-1)',
+          borderColor: dragOver || stagedDrafts.length > 0 ? 'var(--accent)' : 'var(--border-strong)',
+          color: dragOver ? '#fff' : 'var(--text-primary)'
+        }}
+      >
+        <span>{dragOver ? '⬇ Drop into Draft Tray' : '📥 Draft Tray'}</span>
+        {stagedDrafts.length > 0 && (
+          <span
+            className="px-1.5 py-0.5 rounded-full text-[10px] font-bold"
+            style={{ backgroundColor: 'var(--accent)', color: '#fff' }}
+          >
+            {stagedDrafts.length}
+          </span>
+        )}
+      </button>
+
       {open && (
         <div
           className="w-[380px] max-w-[92vw] max-h-[70vh] rounded-[12px] border shadow-2xl flex flex-col overflow-hidden"
@@ -363,28 +385,6 @@ export function StagingTray(props: StagingTrayProps) {
           </div>
         </div>
       )}
-
-      <button
-        type="button"
-        onClick={() => setOpen((v) => !v)}
-        title="Universal Draft & Drop Tray — drag Notes, Group messages, or Handoffs here to route them anywhere"
-        className="px-3.5 py-2 rounded-full border shadow-lg text-xs font-semibold flex items-center gap-2 cursor-pointer transition-transform hover:scale-[1.02]"
-        style={{
-          backgroundColor: dragOver ? 'var(--accent)' : 'var(--surface-1)',
-          borderColor: dragOver || stagedDrafts.length > 0 ? 'var(--accent)' : 'var(--border-strong)',
-          color: dragOver ? '#fff' : 'var(--text-primary)'
-        }}
-      >
-        <span>{dragOver ? '⬇ Drop into Draft Tray' : '📥 Draft Tray'}</span>
-        {stagedDrafts.length > 0 && (
-          <span
-            className="px-1.5 py-0.5 rounded-full text-[10px] font-bold"
-            style={{ backgroundColor: 'var(--accent)', color: '#fff' }}
-          >
-            {stagedDrafts.length}
-          </span>
-        )}
-      </button>
     </div>
   )
 }

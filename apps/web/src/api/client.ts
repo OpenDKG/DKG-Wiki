@@ -1561,6 +1561,53 @@ export class ApiClient {
     })
   }
 
+  getFinanceSummary(workspaceId: string): Promise<FinanceSummaryResponseDto> {
+    return this.request(`/api/v1/finance/summary?workspaceId=${encodeURIComponent(workspaceId)}`)
+  }
+
+  createFinanceEntry(input: {
+    workspaceId: string
+    projectId: string
+    kind: FinanceEntryKindDto
+    title: string
+    description?: string
+    amount: number
+    currency?: string
+    category?: string
+    visibility?: 'admin_only' | 'public'
+    status?: string
+    recipient?: string
+    dueDate?: string | null
+  }): Promise<FinanceEntryDto> {
+    return this.request('/api/v1/finance/entries', {
+      method: 'POST',
+      body: JSON.stringify(input)
+    })
+  }
+
+  updateFinanceEntry(
+    id: string,
+    patch: Partial<{ title: string; description: string; amount: number; status: string; visibility: 'admin_only' | 'public'; recipient: string }>
+  ): Promise<FinanceEntryDto> {
+    return this.request(`/api/v1/finance/entries/${encodeURIComponent(id)}`, {
+      method: 'PATCH',
+      body: JSON.stringify(patch)
+    })
+  }
+
+  deleteFinanceEntry(id: string): Promise<{ ok: boolean; id: string }> {
+    return this.request(`/api/v1/finance/entries/${encodeURIComponent(id)}`, {
+      method: 'DELETE'
+    })
+  }
+
+  claimFinanceEntry(id: string): Promise<FinanceEntryDto> {
+    return this.request(`/api/v1/finance/entries/${encodeURIComponent(id)}/claim`, {
+      method: 'POST',
+      body: JSON.stringify({})
+    })
+  }
+
   getChiefStatus(): Promise<{
     activeHarnessId: string | null
     selectedModel: string | null
@@ -1848,4 +1895,43 @@ export interface RelayRulesetSyncResponse {
   rulesCount: number
   snapshot: RelayStatusResponse['blackboxRuleset']
   error?: string
+}
+
+export type FinanceEntryKindDto = 'income' | 'expense' | 'budget' | 'grant' | 'bounty'
+
+export interface FinanceEntryDto {
+  id: string
+  workspaceId: string
+  projectId: string
+  kind: FinanceEntryKindDto
+  title: string
+  description: string
+  amount: number
+  currency: string
+  category: string
+  visibility: 'admin_only' | 'public'
+  status: 'open' | 'planned' | 'in_review' | 'approved' | 'paid' | 'closed'
+  recipient: string
+  claimedBy: string | null
+  claimedByName: string | null
+  dueDate: string | null
+  createdBy: string
+  createdAt: string
+  updatedAt: string
+}
+
+export interface FinanceSummaryResponseDto {
+  role: string
+  isAdminOrOwner: boolean
+  publicItems: FinanceEntryDto[]
+  privateItems: FinanceEntryDto[]
+  totals: {
+    totalIncome: number
+    totalExpense: number
+    netBalance: number
+    totalBudget: number
+    grantsCommitted: number
+    bountiesOpen: number
+    categories: Array<{ name: string; income: number; expense: number; budget: number }>
+  } | null
 }

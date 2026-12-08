@@ -51,6 +51,7 @@ import { handleGithubFileRoutes, type GithubAgentPolicyState } from './routes/gi
 import { handleGroupRoutes } from './routes/groups.js'
 import { DEFAULT_SIDEKICK_URL, handleSidekickRoutes, type SidekickBridgeState } from './routes/sidekick.js'
 import { handleWorkflowRoutes } from './routes/workflows.js'
+import { handleFinanceRoutes } from './routes/finance.js'
 import { handleFederationRoutes } from './routes/federation.js'
 import { attachSyncTelemetry, handleWorkspaceGraphRoutes } from './routes/graph.js'
 import { handleGithubExtra } from './routes/github-extra.js'
@@ -521,6 +522,24 @@ export function createApiServer(options: ApiOptions): Server {
           aiRuntime,
           harnessController,
           sidekickBridgeState,
+          denied,
+          sendJson: (res, status, body) => sendJson(res, status, body),
+          sendProblem: (res, status, code, title, detail) => sendProblem(res, status, code, title, detail),
+          readJsonBody
+        })
+      ) {
+        return
+      }
+
+      if (
+        await handleFinanceRoutes({
+          request,
+          response,
+          url,
+          segments,
+          principal,
+          store,
+          teams,
           denied,
           sendJson: (res, status, body) => sendJson(res, status, body),
           sendProblem: (res, status, code, title, detail) => sendProblem(res, status, code, title, detail),

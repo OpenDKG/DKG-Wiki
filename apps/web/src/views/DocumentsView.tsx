@@ -34,6 +34,7 @@ function formatBytes(bytes: number): string {
 export function DocumentsView(props: DocumentsViewProps) {
   const [documents, setDocuments] = useState<DocumentRow[]>([])
   const [workspaceDocs, setWorkspaceDocs] = useState<NodeEnvelope[]>([])
+  const [previewWorkspaceDoc, setPreviewWorkspaceDoc] = useState<NodeEnvelope | null>(null)
   const [docCategoryTab, setDocCategoryTab] = useState<'all' | 'plans' | 'handoffs' | 'research' | 'files'>('all')
   const [docSort, setDocSort] = useState<'newest' | 'title' | 'category'>('newest')
   const [folders, setFolders] = useState<string[]>([])
@@ -658,14 +659,26 @@ export function DocumentsView(props: DocumentsViewProps) {
                       )}
                     </div>
                     <div className="flex items-center justify-between gap-2 pt-1.5 border-t" style={{ borderColor: 'var(--border)' }}>
-                      <button
-                        type="button"
-                        onClick={() => props.onOpenNode(item)}
-                        className="text-xs font-medium underline cursor-pointer"
-                        style={{ color: 'var(--accent)' }}
-                      >
-                        Open
-                      </button>
+                      <div className="flex items-center gap-2.5">
+                        <button
+                          type="button"
+                          onClick={() => setPreviewWorkspaceDoc(item)}
+                          className="text-xs font-medium underline cursor-pointer"
+                          style={{ color: 'var(--accent)' }}
+                        >
+                          Read / Open
+                        </button>
+                        {item.type === 'page' && (
+                          <button
+                            type="button"
+                            onClick={() => props.onOpenNode(item)}
+                            className="text-[11px] underline cursor-pointer"
+                            style={{ color: 'var(--text-secondary)' }}
+                          >
+                            Edit in Wiki
+                          </button>
+                        )}
+                      </div>
                       <button
                         type="button"
                         onClick={async () => {
@@ -688,6 +701,54 @@ export function DocumentsView(props: DocumentsViewProps) {
                 )
               })}
             </div>
+            {previewWorkspaceDoc && (
+              <div
+                className="rounded-[10px] border p-4 space-y-2.5 mt-3"
+                style={{ backgroundColor: 'var(--surface-2)', borderColor: 'var(--accent)' }}
+              >
+                <div className="flex flex-wrap items-center justify-between gap-2 border-b pb-2" style={{ borderColor: 'var(--border)' }}>
+                  <div>
+                    <div className="text-sm font-semibold">{previewWorkspaceDoc.title || previewWorkspaceDoc.key}</div>
+                    <div className="text-[11px] font-mono" style={{ color: 'var(--text-disabled)' }}>
+                      {previewWorkspaceDoc.type} · {previewWorkspaceDoc.status} · Updated {new Date(previewWorkspaceDoc.updatedAt).toLocaleString()}
+                    </div>
+                  </div>
+                  <div className="flex items-center gap-2">
+                    <button
+                      type="button"
+                      onClick={() => props.onOpenNode(previewWorkspaceDoc)}
+                      className="px-2.5 py-1 rounded-[6px] text-xs font-medium text-white cursor-pointer"
+                      style={{ backgroundColor: 'var(--accent)' }}
+                    >
+                      {previewWorkspaceDoc.type === 'handoff' ? 'Open in Inbox & Thread' : 'Open in Wiki Editor'}
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setPreviewWorkspaceDoc(null)}
+                      className="px-2 py-1 rounded-[6px] border text-xs cursor-pointer"
+                      style={{ borderColor: 'var(--border)', color: 'var(--text-secondary)' }}
+                    >
+                      Close
+                    </button>
+                  </div>
+                </div>
+                <div className="text-xs whitespace-pre-wrap leading-relaxed max-h-72 overflow-y-auto">
+                  {previewWorkspaceDoc.body || '(No body text recorded for this item.)'}
+                </div>
+                {Array.isArray(previewWorkspaceDoc.meta?.blockers) && (previewWorkspaceDoc.meta.blockers as string[]).length > 0 && (
+                  <div className="text-xs pt-1">
+                    <strong style={{ color: 'var(--warning)' }}>Blockers:</strong>{' '}
+                    {(previewWorkspaceDoc.meta.blockers as string[]).join(' · ')}
+                  </div>
+                )}
+                {Array.isArray(previewWorkspaceDoc.meta?.nextSteps) && (previewWorkspaceDoc.meta.nextSteps as string[]).length > 0 && (
+                  <div className="text-xs">
+                    <strong style={{ color: 'var(--success)' }}>Next steps:</strong>{' '}
+                    {(previewWorkspaceDoc.meta.nextSteps as string[]).join(' · ')}
+                  </div>
+                )}
+              </div>
+            )}
           </div>
         )
       })()}

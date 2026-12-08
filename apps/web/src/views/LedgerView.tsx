@@ -44,6 +44,7 @@ export function LedgerView(props: LedgerViewProps) {
   const [filterKind, setFilterKind] = useState<'all' | 'human' | 'agent'>('all')
   const [timelineGroup, setTimelineGroup] = useState<'by_user' | 'by_day' | 'flat'>('by_user')
   const [sortDir, setSortDir] = useState<'newest' | 'oldest'>('newest')
+  const [visibleLimit, setVisibleLimit] = useState<number>(15)
   const [filterModule, setFilterModule] = useState('')
   const [filterType, setFilterType] = useState('')
   const [heatmap, setHeatmap] = useState<HeatmapCell[]>([])
@@ -562,6 +563,91 @@ export function LedgerView(props: LedgerViewProps) {
         </div>
       )}
 
+      {/* Contributor & Action Comparison Charts */}
+      {events.length > 0 && (() => {
+        const byUser = new Map<string, { label: string; kind: string; count: number }>()
+        const byAction = new Map<string, number>()
+        for (const ev of events) {
+          const m = memberById.get(ev.principalId)
+          const key = ev.principalId || 'unknown'
+          const prev = byUser.get(key)
+          if (prev) prev.count += 1
+          else
+            byUser.set(key, {
+              label: m ? `${m.kind === 'agent' ? '🤖 ' : '👤 '}${m.displayName}` : ev.principalId.slice(0, 10),
+              kind: m?.kind ?? 'human',
+              count: 1
+            })
+          byAction.set(ev.type, (byAction.get(ev.type) ?? 0) + 1)
+        }
+        const userRows = Array.from(byUser.values()).sort((a, b) => b.count - a.count).slice(0, 6)
+        const maxUser = Math.max(userRows[0]?.count ?? 1, 1)
+        const actionRows = Array.from(byAction.entries()).sort((a, b) => b[1] - a[1]).slice(0, 6)
+        const maxAction = Math.max(actionRows[0]?.[1] ?? 1, 1)
+        return (
+          <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
+            <div className="rounded-[10px] border p-4 space-y-2.5" style={{ backgroundColor: 'var(--surface-1)', borderColor: 'var(--border)' }}>
+              <div className="text-xs font-semibold uppercase tracking-wider" style={{ color: 'var(--text-secondary)' }}>
+                Contributor Comparison (Humans vs AI Agents)
+              </div>
+              <div className="space-y-2">
+                {userRows.map((u) => (
+                  <div key={u.label} className="space-y-1 text-xs">
+                    <div className="flex items-center justify-between">
+                      <span className="font-medium truncate">{u.label}</span>
+                      <span className="font-mono text-[11px]" style={{ color: 'var(--text-secondary)' }}>
+                        {u.count} ({Math.round((u.count / events.length) * 100)}%)
+                      </span>
+                    </div>
+                    <div className="h-2 rounded overflow-hidden" style={{ backgroundColor: 'var(--surface-2)' }}>
+                      <div
+                        className="h-full rounded"
+                        style={{
+                          width: `${(u.count / maxUser) * 100}%`,
+                          backgroundColor: u.kind === 'agent' ? '#8b5cf6' : 'var(--accent)'
+                        }}
+                      />
+                    </div>
+                  </div>
+                ))}
+              </div>
+            </div>
+
+            <div className="rounded-[10px] border p-4 space-y-2.5" style={{ backgroundColor: 'var(--surface-1)', borderColor: 'var(--border)' }}>
+              <div className="text-xs font-semibold uppercase tracking-wider" style={{ color: 'var(--text-secondary)' }}>
+                Activity Breakdown by Action Type
+              </div>
+              <div className="space-y-2">
+                {actionRows.map(([type, count]) => (
+                  <div key={type} className="space-y-1 text-xs">
+                    <div className="flex items-center justify-between">
+                      <span className="font-mono">{type}</span>
+                      <span className="font-mono text-[11px]" style={{ color: 'var(--text-secondary)' }}>
+                        {count}
+                      </span>
+                    </div>
+                    <div className="h-2 rounded overflow-hidden" style={{ backgroundColor: 'var(--surface-2)' }}>
+                      <div
+                        className="h-full rounded"
+                        style={{
+                          width: `${(count / maxAction) * 100}%`,
+                          backgroundColor:
+                            type.includes('deleted') || type.includes('rollback')
+                              ? 'var(--warning)'
+                              : type.includes('created')
+                                ? 'var(--success)'
+                                : 'var(--accent)'
+                        }}
+                      />
+                    </div>
+                  </div>
+                ))}
+              </div>
+            </div>
+          </div>
+        )
+      })()}
+
       {/* Timeline */}
       {(() => {
         const humanAction = (type: string): string => {
@@ -668,10 +754,12 @@ export function LedgerView(props: LedgerViewProps) {
           )
         }
 
+        const pagedEvents = visibleEvents.slice(0, visibleLimit)
+
         const grouped = (() => {
           if (timelineGroup === 'flat') return null
           const map = new Map<string, { label: string; subtitle: string; items: LedgerEventRow[] }>()
-          for (const evt of visibleEvents) {
+          for (const evt of pagedEvents) {
             if (timelineGroup === 'by_user') {
               const m = memberById.get(evt.principalId)
               const key = evt.principalId || 'unknown'
@@ -756,8 +844,29 @@ export function LedgerView(props: LedgerViewProps) {
               </div>
             ) : (
               <ul className="divide-y" style={{ borderColor: 'var(--border)' }}>
-                {visibleEvents.map(renderEventRow)}
+                {pagedEvents.map(renderEventRow)}
               </ul>
+            )}
+
+            {visibleEvents.length > visibleLimit && (
+              <div className="flex items-center justify-center gap-2 pt-2">
+                <button
+                  type="button"
+                  onClick={() => setVisibleLimit((n) => n + 15)}
+                  className="px-3 py-1 rounded-[6px] border text-xs font-medium cursor-pointer"
+                  style={{ borderColor: 'var(--accent)', color: 'var(--accent)' }}
+                >
+                  Show 15 more ({visibleEvents.length - visibleLimit} remaining)
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setVisibleLimit(visibleEvents.length)}
+                  className="px-3 py-1 rounded-[6px] border text-xs cursor-pointer"
+                  style={{ borderColor: 'var(--border)', color: 'var(--text-secondary)' }}
+                >
+                  Show all ({visibleEvents.length})
+                </button>
+              </div>
             )}
           </div>
         )
