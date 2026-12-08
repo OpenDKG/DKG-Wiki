@@ -25,6 +25,45 @@ export function AuthGate({ onAuthenticate }: AuthGateProps) {
   const [adminName, setAdminName] = useState('Admin')
   const [created, setCreated] = useState<BootstrapCreated | null>(null)
   const [copied, setCopied] = useState(false)
+  const [handleCheck, setHandleCheck] = useState<{
+    checking: boolean
+    available: boolean | null
+    globalChecked: boolean
+    reason?: string
+  }>({ checking: false, available: null, globalChecked: false })
+
+  useEffect(() => {
+    if (mode !== 'register' && mode !== 'setup') return
+    const clean = username.trim().replace(/^@+/, '').toLowerCase()
+    if (clean.length < 3) {
+      setHandleCheck({ checking: false, available: null, globalChecked: false })
+      return
+    }
+    let active = true
+    setHandleCheck((prev) => ({ ...prev, checking: true }))
+    const timer = setTimeout(() => {
+      void fetch(`/api/v1/auth/check-handle?username=${encodeURIComponent(clean)}`, {
+        headers: { accept: 'application/json' }
+      })
+        .then((res) => (res.ok ? res.json() : null))
+        .then((data: { available?: boolean; globalChecked?: boolean; reason?: string } | null) => {
+          if (!active || !data) return
+          setHandleCheck({
+            checking: false,
+            available: Boolean(data.available),
+            globalChecked: Boolean(data.globalChecked),
+            reason: data.reason
+          })
+        })
+        .catch(() => {
+          if (active) setHandleCheck({ checking: false, available: null, globalChecked: false })
+        })
+    }, 350)
+    return () => {
+      active = false
+      clearTimeout(timer)
+    }
+  }, [username, mode])
 
   useEffect(() => {
     let active = true
@@ -434,6 +473,30 @@ export function AuthGate({ onAuthenticate }: AuthGateProps) {
                     className="w-full rounded-[6px] border px-3 py-2 text-sm outline-none"
                     style={{ backgroundColor: 'var(--surface-2)', borderColor: 'var(--border)', color: 'var(--text-primary)' }}
                   />
+                  {username.trim().length >= 3 && (
+                    <div
+                      className="text-[11px] mt-1"
+                      style={{
+                        color: handleCheck.checking
+                          ? 'var(--text-disabled)'
+                          : handleCheck.available === true
+                            ? 'var(--success)'
+                            : handleCheck.available === false
+                              ? 'var(--danger)'
+                              : 'var(--text-disabled)'
+                      }}
+                    >
+                      {handleCheck.checking
+                        ? 'Checking global OpenDKG handle availability…'
+                        : handleCheck.available === true
+                          ? handleCheck.globalChecked
+                            ? '✓ Available globally on OpenDKG (Wiki + Sidekick)'
+                            : '✓ Available locally'
+                          : handleCheck.available === false
+                            ? `✗ ${handleCheck.reason ?? 'Username already taken'}`
+                            : null}
+                    </div>
+                  )}
                 </div>
                 <div>
                   <label htmlFor="reg-display" className="block text-xs font-medium mb-1">

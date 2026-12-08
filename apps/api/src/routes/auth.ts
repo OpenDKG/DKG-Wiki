@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-import { createHash, randomBytes, scryptSync, timingSafeEqual } from 'node:crypto'
+import { createHash, generateKeyPairSync, randomBytes, scryptSync, sign, timingSafeEqual } from 'node:crypto'
 import type { IncomingMessage, ServerResponse } from 'node:http'
 import {
   DuplicateUsernameError,
@@ -8,6 +8,8 @@ import {
   type PrincipalRow
 } from '@opendkg/db'
 import { generateToken, hashToken } from '@opendkg/identity'
+
+const DEFAULT_AUTH_REGISTRY_URL = (process.env.OPENDKG_AUTH_URL?.trim() || 'https://auth.opendkg.org').replace(/\/+$/, '')
 
 export interface AuthRouteContext {
   readonly request: IncomingMessage
@@ -56,7 +58,7 @@ export function verifyPassword(password: string, storedHash: string): boolean {
   }
 }
 
-function buildDkgIdentityAnchor(username: string, principalId: string): string {
+function buildLocalDkgAnchor(username: string, principalId: string): string {
   const digest = createHash('sha256').update(`opendkg:user:${username}:${principalId}`).digest('hex').slice(0, 24)
   return `did:opendkg:user:${digest}`
 }
@@ -66,13 +68,169 @@ function asRecord(value: unknown): Record<string, unknown> {
   return value as Record<string, unknown>
 }
 
+async function fetchWithTimeout(url: string, init: RequestInit, timeoutMs = 4500): Promise<Response> {
+  const ac = new AbortController()
+  const timer = setTimeout(() => ac.abort(), timeoutMs)
+  try {
+    return await fetch(url, { ...init, signal: ac.signal })
+  } finally {
+    clearTimeout(timer)
+  }
+}
+
+export interface GlobalHandleCheckResult {
+  reachable: boolean
+  available: boolean
+  reason?: string
+}
+
+async function checkGlobalHandleAvailability(username: string): Promise<GlobalHandleCheckResult> {
+  try {
+    const res = await fetchWithTimeout(
+      `${DEFAULT_AUTH_REGISTRY_URL}/v1/handles/check?handle=${encodeURIComponent(username)}`,
+      { method: 'GET', headers: { accept: 'application/json' } }
+    )
+    const data = (await res.json().catch(() => null)) as {
+      available?: boolean
+      valid?: boolean
+      reason?: string
+      error?: string
+    } | null
+    if (!res.ok || !data) {
+      return { reachable: false, available: true }
+    }
+    if (data.valid === false || data.available === false) {
+      return {
+        reachable: true,
+        available: false,
+        reason: data.reason ?? data.error ?? `Handle "@${username}" is already registered globally on OpenDKG.`
+      }
+    }
+    return { reachable: true, available: true }
+  } catch {
+    return { reachable: false, available: true }
+  }
+}
+
+interface GlobalRegisterOutcome {
+  status: 'registered_globally' | 'already_taken' | 'offline_local_only'
+  globalActorId?: string
+  publicKeyHex?: string
+  error?: string
+}
+
+/**
+ * Permanently claims @username in the shared OpenDKG global handle registry (auth.opendkg.org),
+ * using the exact same Ed25519 v2 challenge-response protocol as DKG Sidekick so handles
+ * stay globally unique and permanent across both DKG-Wiki and DKG-Sidekick.
+ */
+async function registerGlobalHandle(username: string, displayName: string): Promise<GlobalRegisterOutcome> {
+  try {
+    const { publicKey, privateKey } = generateKeyPairSync('ed25519')
+    const spkiDer = publicKey.export({ type: 'spki', format: 'der' })
+    const rawPubBytes = spkiDer.subarray(spkiDer.length - 32)
+    const publicKeyHex = rawPubBytes.toString('hex')
+
+    const chRes = await fetchWithTimeout(`${DEFAULT_AUTH_REGISTRY_URL}/v1/key/challenge`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json', accept: 'application/json' },
+      body: JSON.stringify({ purpose: 'register', publicKey: publicKeyHex })
+    })
+    if (!chRes.ok) {
+      return { status: 'offline_local_only', error: `Challenge HTTP ${chRes.status}` }
+    }
+    const chData = (await chRes.json()) as { challengeId?: string; nonce?: string }
+    if (!chData.challengeId || !chData.nonce) {
+      return { status: 'offline_local_only', error: 'Invalid challenge payload' }
+    }
+
+    const message = `opendkg-auth:v2:register:${JSON.stringify({
+      challengeId: chData.challengeId,
+      nonce: chData.nonce,
+      publicKey: publicKeyHex,
+      handle: username,
+      displayName,
+      email: null
+    })}`
+    const sigHex = sign(null, Buffer.from(message, 'utf8'), privateKey).toString('hex')
+
+    const regRes = await fetchWithTimeout(`${DEFAULT_AUTH_REGISTRY_URL}/v1/key/register`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json', accept: 'application/json' },
+      body: JSON.stringify({
+        challengeId: chData.challengeId,
+        publicKey: publicKeyHex,
+        signature: sigHex,
+        signatureVersion: 2,
+        handle: username,
+        displayName
+      })
+    })
+    const regData = (await regRes.json().catch(() => null)) as {
+      code?: string
+      error?: string
+      account?: { actorId?: string; handle?: string; publicKey?: string }
+    } | null
+
+    if (regRes.status === 409 || regData?.code === 'HANDLE_TAKEN' || regData?.code === 'HANDLE_RESERVED') {
+      return {
+        status: 'already_taken',
+        error: regData?.error ?? `Handle "@${username}" is already registered globally on OpenDKG.`
+      }
+    }
+    if (!regRes.ok || !regData?.account?.actorId) {
+      return { status: 'offline_local_only', error: regData?.error ?? `Registry HTTP ${regRes.status}` }
+    }
+    return {
+      status: 'registered_globally',
+      globalActorId: regData.account.actorId,
+      publicKeyHex
+    }
+  } catch (err) {
+    return { status: 'offline_local_only', error: err instanceof Error ? err.message : 'Registry unreachable' }
+  }
+}
+
 export async function handleAuthRoutes(ctx: AuthRouteContext): Promise<boolean> {
   const { request, response, segments, principal, identity, store, sendJson, sendProblem, readJsonBody } = ctx
   if (segments[0] !== 'api' || segments[1] !== 'v1' || segments[2] !== 'auth') {
     return false
   }
 
-  // POST /api/v1/auth/register — Standalone user registration (persisted & DKG-anchored, no Sidekick required)
+  // GET /api/v1/auth/check-handle?username=... — Live local + global (auth.opendkg.org) availability check
+  if (segments.length === 4 && segments[3] === 'check-handle' && request.method === 'GET') {
+    const reqUrl = new URL(request.url ?? '/', 'http://127.0.0.1')
+    const username = normalizeUsername(reqUrl.searchParams.get('username'))
+    if (!isValidUsername(username)) {
+      sendJson(response, 200, {
+        valid: false,
+        available: false,
+        globalChecked: false,
+        reason: 'Username must be 3–32 characters (letters, numbers, ., _, -).'
+      })
+      return true
+    }
+    const localExisting = await identity.findCredentialByUsername(username)
+    if (localExisting) {
+      sendJson(response, 200, {
+        valid: true,
+        available: false,
+        globalChecked: false,
+        reason: `Username "@${username}" is already registered on this workspace.`
+      })
+      return true
+    }
+    const globalCheck = await checkGlobalHandleAvailability(username)
+    sendJson(response, 200, {
+      valid: true,
+      available: globalCheck.available,
+      globalChecked: globalCheck.reachable,
+      reason: globalCheck.available ? undefined : globalCheck.reason
+    })
+    return true
+  }
+
+  // POST /api/v1/auth/register — Standalone user registration (permanently claimed globally on auth.opendkg.org + local DKG provenance)
   if (segments.length === 4 && segments[3] === 'register' && request.method === 'POST') {
     const body = asRecord(await readJsonBody(request))
     const username = normalizeUsername(body.username)
@@ -97,6 +255,20 @@ export async function handleAuthRoutes(ctx: AuthRouteContext): Promise<boolean> 
     const existing = await identity.findCredentialByUsername(username)
     if (existing) {
       sendProblem(response, 409, 'username_taken', `Username "@${username}" is already registered.`)
+      return true
+    }
+
+    const displayName = displayNameRaw || `@${username}`
+
+    // Permanently claim @username in the shared OpenDKG global registry (Wiki + Sidekick)
+    const globalReg = await registerGlobalHandle(username, displayName)
+    if (globalReg.status === 'already_taken') {
+      sendProblem(
+        response,
+        409,
+        'username_taken_globally',
+        globalReg.error ?? `Username "@${username}" is already permanently registered on OpenDKG (Wiki / Sidekick).`
+      )
       return true
     }
 
@@ -125,7 +297,6 @@ export async function handleAuthRoutes(ctx: AuthRouteContext): Promise<boolean> 
       role = 'admin'
     }
 
-    const displayName = displayNameRaw || `@${username}`
     const createdPrincipal = await identity.createPrincipal({
       kind: 'human',
       displayName
@@ -136,7 +307,11 @@ export async function handleAuthRoutes(ctx: AuthRouteContext): Promise<boolean> 
       role
     })
 
-    const dkgIdentityAnchor = buildDkgIdentityAnchor(username, createdPrincipal.id)
+    const dkgIdentityAnchor =
+      globalReg.status === 'registered_globally' && globalReg.globalActorId
+        ? `did:opendkg:global:${globalReg.globalActorId}`
+        : buildLocalDkgAnchor(username, createdPrincipal.id)
+
     try {
       await identity.setCredential({
         principalId: createdPrincipal.id,
@@ -152,7 +327,6 @@ export async function handleAuthRoutes(ctx: AuthRouteContext): Promise<boolean> 
       throw err
     }
 
-    // Record permanent, auditable registration event (zero secrets) for DKG identity provenance
     await store
       .recordEvent({
         workspaceId: targetWorkspace.id,
@@ -162,7 +336,9 @@ export async function handleAuthRoutes(ctx: AuthRouteContext): Promise<boolean> 
           username,
           displayName,
           role,
-          dkgIdentityAnchor
+          dkgIdentityAnchor,
+          globalRegistryStatus: globalReg.status,
+          globalActorId: globalReg.globalActorId ?? null
         }
       })
       .catch(() => undefined)
@@ -178,6 +354,7 @@ export async function handleAuthRoutes(ctx: AuthRouteContext): Promise<boolean> 
       token,
       username,
       dkgIdentityAnchor,
+      globalRegistryStatus: globalReg.status,
       principal: createdPrincipal,
       workspace: targetWorkspace,
       role
@@ -246,7 +423,20 @@ export async function handleAuthRoutes(ctx: AuthRouteContext): Promise<boolean> 
       sendProblem(response, 409, 'username_taken', `Username "@${username}" is already taken.`)
       return true
     }
-    const dkgIdentityAnchor = buildDkgIdentityAnchor(username, principal.id)
+    const globalReg = await registerGlobalHandle(username, principal.displayName)
+    if (globalReg.status === 'already_taken') {
+      sendProblem(
+        response,
+        409,
+        'username_taken_globally',
+        globalReg.error ?? `Username "@${username}" is already permanently registered globally on OpenDKG.`
+      )
+      return true
+    }
+    const dkgIdentityAnchor =
+      globalReg.status === 'registered_globally' && globalReg.globalActorId
+        ? `did:opendkg:global:${globalReg.globalActorId}`
+        : buildLocalDkgAnchor(username, principal.id)
     const saved = await identity.setCredential({
       principalId: principal.id,
       username,
@@ -256,7 +446,8 @@ export async function handleAuthRoutes(ctx: AuthRouteContext): Promise<boolean> 
     sendJson(response, 200, {
       ok: true,
       username: saved.username,
-      dkgIdentityAnchor: saved.dkgIdentityAnchor
+      dkgIdentityAnchor: saved.dkgIdentityAnchor,
+      globalRegistryStatus: globalReg.status
     })
     return true
   }
