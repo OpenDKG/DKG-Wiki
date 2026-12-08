@@ -9,6 +9,7 @@ export type AppRoute =
   | { view: 'notes' }
   | { view: 'board' }
   | { view: 'inbox' }
+  | { view: 'groups' }
   | { view: 'github' }
   | { view: 'workflows' }
   | { view: 'graph'; rootNodeId?: string; depth?: 1 | 2 | 3 }
@@ -50,6 +51,7 @@ export function parseRoute(pathname: string): AppRoute {
   if (parts[0] === 'notes') return { view: 'notes' }
   if (parts[0] === 'board') return { view: 'board' }
   if (parts[0] === 'inbox') return { view: 'inbox' }
+  if (parts[0] === 'groups') return { view: 'groups' }
   if (parts[0] === 'github') return { view: 'github' }
   if (parts[0] === 'workflows') return { view: 'workflows' }
   if (parts[0] === 'graph') {
@@ -85,6 +87,8 @@ export function routeToPath(route: AppRoute): string {
       return '/board'
     case 'inbox':
       return '/inbox'
+    case 'groups':
+      return '/groups'
     case 'github':
       return '/github'
     case 'workflows':

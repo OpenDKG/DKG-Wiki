@@ -39,6 +39,9 @@ const WhiteboardView = lazy(() =>
 const WorkflowsView = lazy(() =>
   import('./views/WorkflowsView').then((mod) => ({ default: mod.WorkflowsView }))
 )
+const GroupsView = lazy(() =>
+  import('./views/GroupsView').then((mod) => ({ default: mod.GroupsView }))
+)
 
 const TOKEN_STORAGE_KEY = 'opendkg_token'
 const THEME_STORAGE_KEY = 'opendkg_theme'
@@ -573,6 +576,25 @@ export function App() {
                 projectId={selectedProjectId}
                 moduleId={selectedModuleId}
                 principalKind={session.principal.kind}
+                onWorkspaceChanged={refreshWorkspace}
+              />
+            </Suspense>
+          )}
+
+          {route.view === 'groups' && (
+            <Suspense
+              fallback={
+                <div className="p-6 text-sm" style={{ color: 'var(--text-secondary)' }}>
+                  Loading groups…
+                </div>
+              }
+            >
+              <GroupsView
+                api={api}
+                workspaceId={selectedWorkspaceId}
+                projectId={selectedProjectId}
+                moduleId={selectedModuleId}
+                members={members}
                 onWorkspaceChanged={refreshWorkspace}
               />
             </Suspense>

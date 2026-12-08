@@ -47,6 +47,7 @@ import { handleAgentsExtra } from './routes/agents-extra.js'
 import { handleAnalyticsRoutes } from './routes/analytics.js'
 import { handleAnnotationRoutes } from './routes/annotations.js'
 import { handleDocumentRoutes } from './routes/documents.js'
+import { handleGroupRoutes } from './routes/groups.js'
 import { DEFAULT_SIDEKICK_URL, handleSidekickRoutes, type SidekickBridgeState } from './routes/sidekick.js'
 import { handleWorkflowRoutes } from './routes/workflows.js'
 import { handleFederationRoutes } from './routes/federation.js'
@@ -530,6 +531,24 @@ export function createApiServer(options: ApiOptions): Server {
           principal,
           store,
           whiteboards: options.whiteboards,
+          bridgeState: sidekickBridgeState,
+          denied,
+          sendJson: (res, status, body) => sendJson(res, status, body),
+          sendProblem: (res, status, code, title, detail) => sendProblem(res, status, code, title, detail),
+          readJsonBody
+        })
+      ) {
+        return
+      }
+
+      if (
+        await handleGroupRoutes({
+          request,
+          response,
+          url,
+          segments,
+          principal,
+          store,
           bridgeState: sidekickBridgeState,
           denied,
           sendJson: (res, status, body) => sendJson(res, status, body),

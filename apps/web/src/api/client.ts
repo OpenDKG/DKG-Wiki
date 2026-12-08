@@ -1452,6 +1452,113 @@ export class ApiClient {
       body: JSON.stringify(input)
     })
   }
+
+  listGroups(workspaceId: string): Promise<{ sidekickReachable: boolean; items: GroupSummaryDto[] }> {
+    return this.request(`/api/v1/groups?workspaceId=${encodeURIComponent(workspaceId)}`)
+  }
+
+  createGroup(input: {
+    workspaceId: string
+    projectId: string
+    moduleId?: string | null
+    source: 'workspace' | 'sidekick'
+    name: string
+    description?: string
+    topic?: string
+  }): Promise<GroupSummaryDto> {
+    return this.request('/api/v1/groups', {
+      method: 'POST',
+      body: JSON.stringify(input)
+    })
+  }
+
+  getGroupMessages(
+    groupId: string,
+    source: 'workspace' | 'sidekick'
+  ): Promise<{
+    groupId: string
+    source: 'workspace' | 'sidekick'
+    inviteCode?: string
+    members: GroupMemberDto[]
+    messages: GroupMessageDto[]
+  }> {
+    return this.request(
+      `/api/v1/groups/${encodeURIComponent(groupId)}/messages?source=${encodeURIComponent(source)}`
+    )
+  }
+
+  postGroupMessage(
+    groupId: string,
+    source: 'workspace' | 'sidekick',
+    body: string
+  ): Promise<{ message: GroupMessageDto }> {
+    return this.request(
+      `/api/v1/groups/${encodeURIComponent(groupId)}/messages?source=${encodeURIComponent(source)}`,
+      {
+        method: 'POST',
+        body: JSON.stringify({ source, body })
+      }
+    )
+  }
+
+  reactGroupMessage(
+    groupId: string,
+    msgId: string,
+    source: 'workspace' | 'sidekick',
+    emoji: string
+  ): Promise<{ ok: boolean }> {
+    return this.request(
+      `/api/v1/groups/${encodeURIComponent(groupId)}/messages/${encodeURIComponent(msgId)}/react?source=${encodeURIComponent(source)}`,
+      {
+        method: 'POST',
+        body: JSON.stringify({ source, emoji })
+      }
+    )
+  }
+
+  pinGroupMessage(
+    groupId: string,
+    msgId: string,
+    source: 'workspace' | 'sidekick'
+  ): Promise<{ ok: boolean }> {
+    return this.request(
+      `/api/v1/groups/${encodeURIComponent(groupId)}/messages/${encodeURIComponent(msgId)}/pin?source=${encodeURIComponent(source)}`,
+      {
+        method: 'POST',
+        body: JSON.stringify({ source })
+      }
+    )
+  }
+}
+
+export interface GroupSummaryDto {
+  id: string
+  source: 'workspace' | 'sidekick'
+  name: string
+  description: string
+  topic?: string
+  inviteCode?: string
+  memberCount: number
+  messageCount: number
+  updatedAt: string
+}
+
+export interface GroupMemberDto {
+  id: string
+  displayName: string
+  kind: 'human' | 'agent' | 'system'
+  role?: string
+}
+
+export interface GroupMessageDto {
+  id: string
+  authorId: string
+  authorName: string
+  authorKind: 'human' | 'agent' | 'system'
+  body: string
+  createdAt: string
+  pinned?: boolean
+  reactions?: Record<string, string[]>
 }
 
 export interface SidekickStatusDto {

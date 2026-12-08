@@ -115,6 +115,14 @@ export function Sidebar(props: SidebarProps) {
       onClick: () => props.onNavigate({ view: 'inbox' })
     },
     {
+      id: 'groups',
+      label: 'Groups',
+      description: 'Full-screen team & AI agent group rooms synced with DKG Sidekick E2EE Groups, with 1-click Task/Wiki promotion.',
+      active: props.route.view === 'groups',
+      icon: <NotesIcon size={15} />,
+      onClick: () => props.onNavigate({ view: 'groups' })
+    },
+    {
       id: 'github',
       label: 'GitHub',
       description: 'Sync repositories, issues, and PRs, assign AI agents, and record architecture decisions.',
