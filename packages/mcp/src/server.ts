@@ -500,5 +500,31 @@ export function createMcpServer(client: OpenDkgClient, version = '0.0.0'): McpSe
       })
   )
 
+  server.registerTool(
+    'github_list_files',
+    {
+      description: 'List files and directories in a GitHub repository path so the agent can discover documents to read or analyze.',
+      inputSchema: {
+        repo: z.string(),
+        path: z.string().optional(),
+        ref: z.string().optional()
+      }
+    },
+    (args) => guard(() => client.getGithubRepoPath(args.repo, args.path ?? '', args.ref ?? ''))
+  )
+
+  server.registerTool(
+    'github_read_file',
+    {
+      description: 'Read a document or source file directly from a GitHub repository for analysis, summarization, or drafting Wiki edits.',
+      inputSchema: {
+        repo: z.string(),
+        path: z.string(),
+        ref: z.string().optional()
+      }
+    },
+    (args) => guard(() => client.getGithubRepoPath(args.repo, args.path, args.ref ?? ''))
+  )
+
   return server
 }

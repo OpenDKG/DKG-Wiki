@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 import { useEffect, useMemo, useState } from 'react'
 import { formatErrorSentence, type ApiClient } from '../api/client'
+import { GithubRepoBrowserCard } from '../components/GithubRepoBrowserCard'
 import type {
   AgentRow,
   GithubObjectDetailsEnvelope,
@@ -307,6 +308,15 @@ export function GitHubView(props: GitHubViewProps) {
           {notice}
         </div>
       )}
+
+      {/* Repository Document Browser -> Open in Wiki / Push Commit */}
+      <GithubRepoBrowserCard
+        api={props.api}
+        workspaceId={props.workspaceId}
+        projectId={effectiveProjectId}
+        defaultRepo={repos[0]?.fullName}
+        onImported={props.onLinked}
+      />
 
       <div className="rounded-[10px] border p-4 space-y-2" style={{ backgroundColor: 'var(--surface-1)', borderColor: 'var(--border)' }}>
         <h2 className="text-xs uppercase tracking-wider font-semibold" style={{ color: 'var(--text-secondary)' }}>

@@ -283,4 +283,11 @@ export class OpenDkgClient {
       { source, body }
     )
   }
+
+  getGithubRepoPath(repo: string, path = '', ref = '') {
+    const q = new URLSearchParams({ repo })
+    if (path) q.set('path', path)
+    if (ref) q.set('ref', ref)
+    return this.request('GET', `/github/files?${q.toString()}`)
+  }
 }

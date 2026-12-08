@@ -47,6 +47,7 @@ import { handleAgentsExtra } from './routes/agents-extra.js'
 import { handleAnalyticsRoutes } from './routes/analytics.js'
 import { handleAnnotationRoutes } from './routes/annotations.js'
 import { handleDocumentRoutes } from './routes/documents.js'
+import { handleGithubFileRoutes } from './routes/github-files.js'
 import { handleGroupRoutes } from './routes/groups.js'
 import { DEFAULT_SIDEKICK_URL, handleSidekickRoutes, type SidekickBridgeState } from './routes/sidekick.js'
 import { handleWorkflowRoutes } from './routes/workflows.js'
@@ -550,6 +551,23 @@ export function createApiServer(options: ApiOptions): Server {
           principal,
           store,
           bridgeState: sidekickBridgeState,
+          denied,
+          sendJson: (res, status, body) => sendJson(res, status, body),
+          sendProblem: (res, status, code, title, detail) => sendProblem(res, status, code, title, detail),
+          readJsonBody
+        })
+      ) {
+        return
+      }
+
+      if (
+        await handleGithubFileRoutes({
+          request,
+          response,
+          url,
+          segments,
+          principal,
+          store,
           denied,
           sendJson: (res, status, body) => sendJson(res, status, body),
           sendProblem: (res, status, code, title, detail) => sendProblem(res, status, code, title, detail),

@@ -1529,7 +1529,75 @@ export class ApiClient {
       }
     )
   }
+
+  getGithubConnection(): Promise<GithubConnectionDto> {
+    return this.request('/api/v1/github/connection')
+  }
+
+  getGithubRepoPath(repo: string, path = '', ref = ''): Promise<GithubFilesResponseDto> {
+    const q = new URLSearchParams({ repo })
+    if (path) q.set('path', path)
+    if (ref) q.set('ref', ref)
+    return this.request(`/api/v1/github/files?${q.toString()}`)
+  }
+
+  importGithubFileToWiki(input: {
+    workspaceId: string
+    projectId: string
+    moduleId?: string | null
+    repo: string
+    path: string
+    branch?: string
+    sha?: string
+    content: string
+  }): Promise<{ node: NodeEnvelope; updated: boolean }> {
+    return this.request('/api/v1/github/files/import', {
+      method: 'POST',
+      body: JSON.stringify(input)
+    })
+  }
+
+  pushGithubFile(input: {
+    workspaceId?: string
+    repo: string
+    path: string
+    branch?: string
+    sha?: string
+    message: string
+    content: string
+  }): Promise<{ ok: boolean; newFileSha: string | null; commitSha: string | null; commitUrl: string | null }> {
+    return this.request('/api/v1/github/files/push', {
+      method: 'POST',
+      body: JSON.stringify(input)
+    })
+  }
 }
+
+export interface GithubConnectionDto {
+  authenticated: boolean
+  mode: 'env-token' | 'gh-cli' | 'public-only'
+  canPush: boolean
+  login: string | null
+}
+
+export type GithubFilesResponseDto =
+  | {
+      kind: 'dir'
+      repo: string
+      path: string
+      ref: string | null
+      entries: Array<{ name: string; path: string; type: 'dir' | 'file'; size: number; sha: string; htmlUrl?: string }>
+    }
+  | {
+      kind: 'file'
+      repo: string
+      name: string
+      path: string
+      sha: string
+      size: number
+      htmlUrl?: string
+      content: string
+    }
 
 export interface GroupSummaryDto {
   id: string

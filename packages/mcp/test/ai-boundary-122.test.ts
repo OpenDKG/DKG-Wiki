@@ -29,6 +29,8 @@ describe('MCP exposes no AI provider / BYOK surface (#122)', () => {
     expect(names).toEqual([
       'agent_heartbeat',
       'chat_post',
+      'github_list_files',
+      'github_read_file',
       'group_list',
       'group_post',
       'handoff_ack',
