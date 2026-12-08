@@ -9,6 +9,73 @@ import type { NodeStore, PrincipalRow, WhiteboardStore } from '@opendkg/db'
 import type { Action } from '@opendkg/identity'
 
 export const DEFAULT_SIDEKICK_URL = 'http://127.0.0.1:43110'
+const MAX_SIDEKICK_TITLE_CHARS = 72
+const MAX_SIDEKICK_STICKY_CHARS = 180
+const MAX_SIDEKICK_BODY_CHARS = 320
+const MAX_SIDEKICK_TAGS = 4
+const MAX_SYNC_PUSHBACK_BATCH = 5
+
+/**
+ * Condenses Wiki content before sending it to DKG Sidekick so the lightweight
+ * floating companion never receives bulky documents, code blocks, or long dumps.
+ */
+export function compactForSidekick(input: {
+  mode: 'note' | 'sticky' | 'plan' | 'reminder' | 'handoff'
+  title: string
+  body: string
+  tags?: string[]
+  wikiLink?: string
+}): { title: string; body: string; tags: string[]; compacted: boolean; originalLength: number } {
+  const originalLength = input.body.length
+  const cleanTitle = input.title
+    .replace(/^#+\s*/, '')
+    .replace(/\s+/g, ' ')
+    .trim()
+  const title =
+    cleanTitle.length > MAX_SIDEKICK_TITLE_CHARS
+      ? `${cleanTitle.slice(0, MAX_SIDEKICK_TITLE_CHARS - 1).trimEnd()}…`
+      : cleanTitle || 'Wiki Item'
+
+  // Strip fenced code blocks, markdown images, and heavy formatting for quick glance
+  const stripped = input.body
+    .replace(/```[\s\S]*?```/g, '[code snippet]')
+    .replace(/!\[[^\]]*\]\([^)]+\)/g, '[image]')
+    .replace(/\[([^\]]+)\]\([^)]+\)/g, '$1')
+    .replace(/^#{1,6}\s+/gm, '')
+    .replace(/\*\*([^*]+)\*\*/g, '$1')
+    .replace(/`([^`]+)`/g, '$1')
+    .replace(/\r\n/g, '\n')
+    .replace(/\n{3,}/g, '\n\n')
+    .trim()
+
+  const maxChars = input.mode === 'sticky' ? MAX_SIDEKICK_STICKY_CHARS : MAX_SIDEKICK_BODY_CHARS
+  let compacted = cleanTitle.length > MAX_SIDEKICK_TITLE_CHARS || stripped.length > maxChars || stripped.length !== originalLength
+  let body = stripped
+  if (body.length > maxChars) {
+    body = `${body.slice(0, maxChars - 1).trimEnd()}…`
+    compacted = true
+  }
+  if (input.mode === 'sticky') {
+    const lines = body.split('\n').filter((l) => l.trim().length > 0)
+    if (lines.length > 3) {
+      body = `${lines.slice(0, 3).join('\n')}…`
+      compacted = true
+    }
+  }
+  if (compacted && input.wikiLink) {
+    body = `${body}\n↗ Full in Wiki: ${input.wikiLink}`
+  }
+
+  const tags = Array.from(
+    new Set(
+      (input.tags ?? ['from-wiki'])
+        .map((t) => t.trim().slice(0, 24))
+        .filter(Boolean)
+    )
+  ).slice(0, MAX_SIDEKICK_TAGS)
+
+  return { title, body, tags, compacted, originalLength }
+}
 
 export interface SidekickBridgeState {
   url: string
@@ -245,8 +312,22 @@ async function pushItemToSidekick(
     title: string
     body: string
     tags?: string[]
+    wikiLink?: string
   }
-): Promise<{ ok: boolean; item?: Record<string, unknown>; itemId?: string; error?: string }> {
+): Promise<{
+  ok: boolean
+  item?: Record<string, unknown>
+  itemId?: string
+  compacted?: boolean
+  error?: string
+}> {
+  const compact = compactForSidekick({
+    mode: input.mode,
+    title: input.title,
+    body: input.body,
+    tags: input.tags,
+    wikiLink: input.wikiLink
+  })
   try {
     if (input.existingItemId) {
       const res = await fetchWithTimeout(
@@ -256,15 +337,20 @@ async function pushItemToSidekick(
           method: 'PATCH',
           headers: sidekickHeaders(state.token),
           body: JSON.stringify({
-            title: input.title,
-            body: input.body,
-            ...(input.tags ? { tags: input.tags } : {})
+            title: compact.title,
+            body: compact.body,
+            tags: compact.tags
           })
         }
       )
       if (res.ok) {
         const item = (await res.json().catch(() => ({}))) as Record<string, unknown>
-        return { ok: true, item, itemId: typeof item.id === 'string' ? item.id : input.existingItemId }
+        return {
+          ok: true,
+          item,
+          itemId: typeof item.id === 'string' ? item.id : input.existingItemId,
+          compacted: compact.compacted
+        }
       }
     }
 
@@ -273,9 +359,9 @@ async function pushItemToSidekick(
       headers: sidekickHeaders(state.token),
       body: JSON.stringify({
         mode: input.mode,
-        title: input.title,
-        body: input.body,
-        tags: input.tags ?? ['from-wiki']
+        title: compact.title,
+        body: compact.body,
+        tags: compact.tags
       })
     })
     if (!res.ok) {
@@ -283,7 +369,12 @@ async function pushItemToSidekick(
       return { ok: false, error: `Sidekick returned HTTP ${res.status}${text ? `: ${text.slice(0, 120)}` : ''}` }
     }
     const item = (await res.json().catch(() => ({}))) as Record<string, unknown>
-    return { ok: true, item, itemId: typeof item.id === 'string' ? item.id : undefined }
+    return {
+      ok: true,
+      item,
+      itemId: typeof item.id === 'string' ? item.id : undefined,
+      compacted: compact.compacted
+    }
   } catch (err) {
     return { ok: false, error: err instanceof Error ? err.message : 'Failed to reach Sidekick daemon' }
   }
@@ -395,12 +486,22 @@ export async function handleSidekickRoutes(ctx: SidekickRouteContext): Promise<b
       ? body.tags.filter((t): t is string => typeof t === 'string')
       : ['from-wiki']
 
+    const wikiOrigin = `http://${request.headers.host || '127.0.0.1:3929'}`
+    const wikiLink = linkedNode
+      ? linkedNode.type === 'page'
+        ? `${wikiOrigin}/p/${encodeURIComponent(linkedNode.key)}`
+        : linkedNode.type === 'task'
+          ? `${wikiOrigin}/board`
+          : `${wikiOrigin}/notes`
+      : undefined
+
     const pushed = await pushItemToSidekick(bridgeState, fetchImpl, {
       existingItemId: existingSidekickId,
       mode,
       title,
       body: itemBody,
-      tags
+      tags,
+      wikiLink
     })
     if (!pushed.ok) {
       sendJson(response, 502, { ok: false, sidekickUrl: bridgeState.url, error: pushed.error })
@@ -445,6 +546,7 @@ export async function handleSidekickRoutes(ctx: SidekickRouteContext): Promise<b
       ok: true,
       sidekickUrl: bridgeState.url,
       sidekickItemId: pushed.itemId,
+      compacted: Boolean(pushed.compacted),
       item: pushed.item
     })
     return true
@@ -520,7 +622,7 @@ export async function handleSidekickRoutes(ctx: SidekickRouteContext): Promise<b
         const existing = bySidekickId.get(sid)
         if (existing) {
           const itemUpdatedAt = typeof rec.updatedAt === 'string' ? rec.updatedAt : ''
-          if (isTwoWay && existing.updatedAt > itemUpdatedAt && itemUpdatedAt) {
+          if (isTwoWay && pushedBack < MAX_SYNC_PUSHBACK_BATCH && existing.updatedAt > itemUpdatedAt && itemUpdatedAt) {
             const pushed = await pushItemToSidekick(bridgeState, fetchImpl, {
               existingItemId: sid,
               mode: mapWikiTypeToSidekickMode(existing.type),

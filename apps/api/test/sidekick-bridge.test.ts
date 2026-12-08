@@ -142,22 +142,26 @@ describe('Sidekick Two-Way Bridge & Tool-Bound Chat API', () => {
     expect(pullJson.ok).toBe(true)
     expect(pullJson.pulled).toBe(1)
 
-    // Push from Wiki -> Sidekick
+    // Push from Wiki -> Sidekick (also verifies bulky content is auto-compacted for Sidekick)
+    const longBody = `${'Detailed architecture paragraph with many details. '.repeat(25)}\n\`\`\`ts\nconst hugeCodeBlock = true\n\`\`\``
     const pushRes = await fetch(`${base}/api/v1/sidekick/push`, {
       method: 'POST',
       headers,
       body: JSON.stringify({
         workspaceId: ws.id,
         mode: 'sticky',
-        title: 'From Wiki Whiteboard',
-        body: 'Remember to ship v1.1'
+        title: 'From Wiki Whiteboard with an excessively long title that must be condensed cleanly for Sidekick',
+        body: longBody
       })
     })
     expect(pushRes.status).toBe(200)
-    const pushJson = (await pushRes.json()) as { ok: boolean; sidekickItemId: string }
+    const pushJson = (await pushRes.json()) as { ok: boolean; sidekickItemId: string; compacted: boolean }
     expect(pushJson.ok).toBe(true)
+    expect(pushJson.compacted).toBe(true)
     expect(pushJson.sidekickItemId).toBe('sk-2')
     expect(sidekickItems.length).toBe(2)
+    expect(sidekickItems[1]!.title.length).toBeLessThanOrEqual(72)
+    expect(sidekickItems[1]!.body.length).toBeLessThanOrEqual(190)
 
     // Sidekick Chat inside Wiki executing /task tool + Sidekick AI
     const chatRes = await fetch(`${base}/api/v1/sidekick/chat`, {
