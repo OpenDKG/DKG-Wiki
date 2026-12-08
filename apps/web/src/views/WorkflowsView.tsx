@@ -1,15 +1,18 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-import { useCallback, useEffect, useState } from 'react'
+import { useCallback, useEffect, useMemo, useState } from 'react'
 import {
   ReactFlow,
   Background,
   Controls,
+  Handle,
+  Position,
   addEdge,
   useEdgesState,
   useNodesState,
   type Connection,
   type Edge,
-  type Node
+  type Node,
+  type NodeProps
 } from '@xyflow/react'
 import {
   formatErrorSentence,
@@ -18,8 +21,7 @@ import {
   type WorkflowRecordDto,
   type WorkflowRunDto
 } from '../api/client'
-
-import type { NodeEnvelope } from '../api/types'
+import type { MemberRow, NodeEnvelope } from '../api/types'
 import type { AppRoute } from '../lib/routes'
 
 interface WorkflowsViewProps {
@@ -29,28 +31,113 @@ interface WorkflowsViewProps {
   moduleId: string | null
   principalKind: 'human' | 'agent' | 'system'
   workspaceNodes?: NodeEnvelope[]
+  members?: MemberRow[]
   onOpenNode?: (node: NodeEnvelope) => void
   onNavigate?: (route: AppRoute) => void
   onWorkspaceChanged: () => Promise<void>
 }
 
-const STEP_PALETTE: ReadonlyArray<{
+interface StepMeta {
   kind: WorkflowGraphNodeDto['kind']
   label: string
-  category: 'Trigger' | 'Agent & WM' | 'Governance' | 'Output & n8n'
+  category: string
+  defaultDesc: string
+  defaultActor: string
   color: string
-}> = [
-  { kind: 'trigger_sidekick', label: 'Sidekick Capture', category: 'Trigger', color: '#0284c7' },
-  { kind: 'trigger_webhook', label: 'n8n Inbound Webhook', category: 'Trigger', color: '#0284c7' },
-  { kind: 'agent_triage', label: 'AI Agent Triage', category: 'Agent & WM', color: '#8b5cf6' },
-  { kind: 'stage_wm', label: 'Stage Finding (WM)', category: 'Agent & WM', color: '#8b5cf6' },
-  { kind: 'human_gate', label: 'Human Curator Gate', category: 'Governance', color: '#d97706' },
-  { kind: 'promote_swm', label: 'Share to Team (SWM)', category: 'Output & n8n', color: '#16a34a' },
-  { kind: 'anchor_vm', label: 'Anchor Verified Memory', category: 'Output & n8n', color: '#16a34a' },
-  { kind: 'create_task', label: 'Create Task', category: 'Output & n8n', color: '#4f46e5' },
-  { kind: 'pin_whiteboard', label: 'Pin to Whiteboard', category: 'Output & n8n', color: '#4f46e5' },
-  { kind: 'n8n_webhook', label: 'Notify n8n Webhook', category: 'Output & n8n', color: '#ea580c' }
+}
+
+const STEP_PALETTE: ReadonlyArray<StepMeta> = [
+  {
+    kind: 'trigger_sidekick',
+    label: 'Sidekick Capture',
+    category: 'TRIGGER',
+    defaultDesc: 'Starts when a note or capture arrives from DKG Sidekick.',
+    defaultActor: 'Auto Trigger',
+    color: '#0284c7'
+  },
+  {
+    kind: 'trigger_webhook',
+    label: 'n8n Inbound Webhook',
+    category: 'TRIGGER',
+    defaultDesc: 'Starts from an external n8n flow (Slack, Telegram, Email).',
+    defaultActor: 'n8n Webhook',
+    color: '#0284c7'
+  },
+  {
+    kind: 'trigger_manual',
+    label: 'Goal / Manual Start',
+    category: 'TRIGGER',
+    defaultDesc: 'Started manually by a human or Chief Auto-Dispatcher.',
+    defaultActor: 'Human / Chief',
+    color: '#0284c7'
+  },
+  {
+    kind: 'agent_triage',
+    label: 'AI Agent Work',
+    category: 'AI AGENT',
+    defaultDesc: 'AI agent researches, analyzes, drafts content, or triages items.',
+    defaultActor: 'AI Agent',
+    color: '#8b5cf6'
+  },
+  {
+    kind: 'stage_wm',
+    label: 'Stage Finding (WM)',
+    category: 'WORKING MEMORY',
+    defaultDesc: 'Saves draft findings into private Working Memory (safe sandbox).',
+    defaultActor: 'AI Agent',
+    color: '#7c3aed'
+  },
+  {
+    kind: 'create_task',
+    label: 'Create Kanban Task',
+    category: 'TASK BOARD',
+    defaultDesc: 'Creates an actionable task on Task Board & assigns an agent.',
+    defaultActor: 'Chief / Agent',
+    color: '#4f46e5'
+  },
+  {
+    kind: 'pin_whiteboard',
+    label: 'Pin to Whiteboard',
+    category: 'WHITEBOARD',
+    defaultDesc: 'Places a visual card or sticky note onto the workspace board.',
+    defaultActor: 'AI Agent',
+    color: '#4f46e5'
+  },
+  {
+    kind: 'human_gate',
+    label: 'Human Curator Gate',
+    category: 'APPROVAL GATE',
+    defaultDesc: 'Pauses pipeline & asks a Human Curator to approve before publishing.',
+    defaultActor: 'Human Curator',
+    color: '#d97706'
+  },
+  {
+    kind: 'promote_swm',
+    label: 'Share to Team (SWM)',
+    category: 'SHARED MEMORY',
+    defaultDesc: 'Promotes approved knowledge to Shared Working Memory.',
+    defaultActor: 'Curator Approved',
+    color: '#16a34a'
+  },
+  {
+    kind: 'anchor_vm',
+    label: 'Anchor Verified Memory',
+    category: 'DKG V10',
+    defaultDesc: 'Anchors verified provenance to OriginTrail DKG V10.',
+    defaultActor: 'Curator Approved',
+    color: '#16a34a'
+  },
+  {
+    kind: 'n8n_webhook',
+    label: 'Notify n8n Webhook',
+    category: 'EXTERNAL N8N',
+    defaultDesc: 'Sends pipeline output to a self-hosted n8n workflow.',
+    defaultActor: 'Webhook',
+    color: '#ea580c'
+  }
 ]
+
+const STEP_META_BY_KIND = new Map(STEP_PALETTE.map((s) => [s.kind, s]))
 
 const STARTER_TEMPLATES: ReadonlyArray<{
   id: string
@@ -62,13 +149,13 @@ const STARTER_TEMPLATES: ReadonlyArray<{
   {
     id: 'sidekick-swm',
     title: 'Sidekick → AI Triage → Curator Gate → SWM',
-    description: 'Triages incoming DKG Sidekick captures into Working Memory, pauses at a Human Curator Gate in Inbox, then promotes to Shared Working Memory.',
+    description: 'Triages Sidekick captures into Working Memory, pauses for Human approval, then shares to SWM.',
     nodes: [
-      { id: 'n1', kind: 'trigger_sidekick', label: 'Sidekick Capture', x: 40, y: 120 },
-      { id: 'n2', kind: 'agent_triage', label: 'AI Agent Triage', x: 260, y: 120 },
-      { id: 'n3', kind: 'stage_wm', label: 'Stage Finding (WM)', x: 480, y: 120 },
-      { id: 'n4', kind: 'human_gate', label: 'Human Curator Gate', x: 700, y: 120 },
-      { id: 'n5', kind: 'promote_swm', label: 'Share to Team (SWM)', x: 920, y: 120 }
+      { id: 'n1', kind: 'trigger_sidekick', label: 'Sidekick Capture', x: 30, y: 110 },
+      { id: 'n2', kind: 'agent_triage', label: 'AI Agent Triage', x: 290, y: 110 },
+      { id: 'n3', kind: 'stage_wm', label: 'Stage Finding (WM)', x: 550, y: 110 },
+      { id: 'n4', kind: 'human_gate', label: 'Human Curator Gate', x: 810, y: 110 },
+      { id: 'n5', kind: 'promote_swm', label: 'Share to Team (SWM)', x: 1070, y: 110 }
     ],
     edges: [
       { id: 'e1', source: 'n1', target: 'n2' },
@@ -80,55 +167,130 @@ const STARTER_TEMPLATES: ReadonlyArray<{
   {
     id: 'n8n-task-board',
     title: 'n8n Webhook → Stage WM → Create Task',
-    description: 'Receives findings from self-hosted n8n (Slack, Telegram, Email) via n8n-nodes-origintrail-dkg, stages Working Memory, and opens a Task.',
+    description: 'Receives events from n8n-nodes-origintrail-dkg, stages WM, and opens a Task.',
     nodes: [
-      { id: 'n1', kind: 'trigger_webhook', label: 'n8n Inbound Webhook', x: 60, y: 120 },
-      { id: 'n2', kind: 'stage_wm', label: 'Stage Finding (WM)', x: 320, y: 120 },
-      { id: 'n3', kind: 'create_task', label: 'Create Task', x: 580, y: 120 }
+      { id: 'n1', kind: 'trigger_webhook', label: 'n8n Inbound Webhook', x: 40, y: 110 },
+      { id: 'n2', kind: 'stage_wm', label: 'Stage Finding (WM)', x: 320, y: 110 },
+      { id: 'n3', kind: 'create_task', label: 'Create Kanban Task', x: 600, y: 110 }
     ],
     edges: [
       { id: 'e1', source: 'n1', target: 'n2' },
       { id: 'e2', source: 'n2', target: 'n3' }
     ]
-  },
-  {
-    id: 'verified-memory',
-    title: 'Research → Curator Gate → Verified Memory',
-    description: 'Human-gated publication pipeline from Working Memory to Verified Memory (DKG V10) with full provenance trail.',
-    nodes: [
-      { id: 'n1', kind: 'trigger_manual', label: 'Manual Research Run', x: 60, y: 120 },
-      { id: 'n2', kind: 'stage_wm', label: 'Stage Finding (WM)', x: 290, y: 120 },
-      { id: 'n3', kind: 'human_gate', label: 'Human Curator Gate', x: 520, y: 120 },
-      { id: 'n4', kind: 'anchor_vm', label: 'Anchor Verified Memory', x: 750, y: 120 }
-    ],
-    edges: [
-      { id: 'e1', source: 'n1', target: 'n2' },
-      { id: 'e2', source: 'n2', target: 'n3' },
-      { id: 'e3', source: 'n3', target: 'n4' }
-    ]
   }
 ]
 
-function colorForKind(kind: WorkflowGraphNodeDto['kind']): string {
-  return STEP_PALETTE.find((s) => s.kind === kind)?.color ?? '#6366f1'
+interface RichStepNodeData extends Record<string, unknown> {
+  stepNumber: number
+  kind: WorkflowGraphNodeDto['kind']
+  label: string
+  description: string
+  assigneeName: string
+  runStatus?: 'completed' | 'awaiting_approval' | 'skipped'
 }
 
-function toFlowNodes(nodes: WorkflowGraphNodeDto[]): Node[] {
-  return nodes.map((n) => ({
-    id: n.id,
-    position: { x: n.x, y: n.y },
-    data: { label: `${n.label}`, kind: n.kind },
-    style: {
-      borderRadius: 10,
-      border: `2px solid ${colorForKind(n.kind)}`,
-      background: 'var(--surface-1)',
-      color: 'var(--text-primary)',
-      fontSize: 12,
-      fontWeight: 600,
-      padding: '8px 12px',
-      minWidth: 165
+function WorkflowStepCard({ data, selected }: NodeProps) {
+  const d = data as RichStepNodeData
+  const meta = STEP_META_BY_KIND.get(d.kind) ?? STEP_PALETTE[3]!
+  const statusColor =
+    d.runStatus === 'completed'
+      ? '#16a34a'
+      : d.runStatus === 'awaiting_approval'
+        ? '#d97706'
+        : d.runStatus === 'skipped'
+          ? '#64748b'
+          : null
+
+  return (
+    <div
+      className="rounded-[10px] border-2 shadow-sm w-[232px] text-left transition-all"
+      style={{
+        backgroundColor: 'var(--surface-1)',
+        borderColor: selected ? '#ffffff' : statusColor ?? meta.color,
+        boxShadow: selected ? `0 0 0 2px ${meta.color}` : undefined
+      }}
+    >
+      <Handle type="target" position={Position.Left} style={{ background: meta.color, width: 8, height: 8 }} />
+
+      {/* Top Category + Status Header */}
+      <div
+        className="px-2.5 py-1 rounded-t-[8px] flex items-center justify-between gap-1 text-[9px] font-bold uppercase tracking-wider"
+        style={{ backgroundColor: `${meta.color}22`, color: meta.color }}
+      >
+        <span>
+          {d.stepNumber}. {meta.category}
+        </span>
+        {d.runStatus && (
+          <span
+            className="px-1.5 py-0.2 rounded-full text-[9px] text-white"
+            style={{ backgroundColor: statusColor ?? meta.color }}
+          >
+            {d.runStatus === 'completed'
+              ? '✓ Done'
+              : d.runStatus === 'awaiting_approval'
+                ? '⏳ Approve'
+                : 'Skipped'}
+          </span>
+        )}
+      </div>
+
+      {/* Main Content */}
+      <div className="p-2.5 space-y-1.5">
+        <div className="text-xs font-semibold leading-snug" style={{ color: 'var(--text-primary)' }}>
+          {d.label}
+        </div>
+        <div className="text-[10px] leading-snug line-clamp-2" style={{ color: 'var(--text-secondary)' }}>
+          {d.description}
+        </div>
+        <div
+          className="pt-1 border-t flex items-center justify-between text-[10px]"
+          style={{ borderColor: 'var(--border)', color: 'var(--text-disabled)' }}
+        >
+          <span className="truncate">Owner: <strong style={{ color: 'var(--text-secondary)' }}>{d.assigneeName}</strong></span>
+        </div>
+      </div>
+
+      <Handle type="source" position={Position.Right} style={{ background: meta.color, width: 8, height: 8 }} />
+    </div>
+  )
+}
+
+const NODE_TYPES = { stepCard: WorkflowStepCard }
+
+function toFlowNodes(
+  nodes: WorkflowGraphNodeDto[],
+  latestRun: WorkflowRunDto | null,
+  defaultAgentName: string
+): Node[] {
+  const statusByNode = new Map((latestRun?.steps ?? []).map((s) => [s.nodeId, s.status]))
+  return nodes.map((n, idx) => {
+    const meta = STEP_META_BY_KIND.get(n.kind) ?? STEP_PALETTE[3]!
+    const cfg = (n.config ?? {}) as Record<string, unknown>
+    const description =
+      typeof cfg.description === 'string' && cfg.description.trim()
+        ? cfg.description
+        : meta.defaultDesc
+    const assigneeName =
+      typeof cfg.assigneeName === 'string' && cfg.assigneeName.trim()
+        ? cfg.assigneeName
+        : n.kind === 'agent_triage' || n.kind === 'stage_wm' || n.kind === 'pin_whiteboard'
+          ? defaultAgentName
+          : meta.defaultActor
+
+    return {
+      id: n.id,
+      type: 'stepCard',
+      position: { x: n.x ?? 40 + idx * 270, y: n.y ?? 110 },
+      data: {
+        stepNumber: idx + 1,
+        kind: n.kind,
+        label: n.label,
+        description,
+        assigneeName,
+        runStatus: statusByNode.get(n.id)
+      } satisfies RichStepNodeData
     }
-  }))
+  })
 }
 
 function toFlowEdges(edges: { id: string; source: string; target: string }[]): Edge[] {
@@ -148,69 +310,30 @@ export function WorkflowsView(props: WorkflowsViewProps) {
   const [rfEdges, setRfEdges, onEdgesChange] = useEdgesState<Edge>([])
   const [selectedNodeId, setSelectedNodeId] = useState<string | null>(null)
   const [rightTab, setRightTab] = useState<'chief' | 'trace' | 'n8n'>('chief')
-  const [runInput, setRunInput] = useState('')
   const [chiefGoal, setChiefGoal] = useState('')
   const [chiefRefineInput, setChiefRefineInput] = useState('')
-  const [humanApproved, setHumanApproved] = useState(false)
   const [latestRun, setLatestRun] = useState<WorkflowRunDto | null>(null)
   const [n8nExportJson, setN8nExportJson] = useState<string>('')
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState<string | null>(null)
   const [notice, setNotice] = useState<string | null>(null)
 
+  const members = props.members ?? []
+  const agents = useMemo(() => members.filter((m) => m.kind === 'agent'), [members])
+  const defaultAgentName = agents[0]?.displayName ?? 'AI Agent (unassigned)'
+
   const selectWorkflow = useCallback(
     (wf: WorkflowRecordDto) => {
+      const run = wf.runs[0] ?? null
       setActiveWf(wf)
-      setRfNodes(toFlowNodes(wf.nodes))
+      setLatestRun(run)
+      setRfNodes(toFlowNodes(wf.nodes, run, defaultAgentName))
       setRfEdges(toFlowEdges(wf.edges))
       setSelectedNodeId(null)
-      setLatestRun(wf.runs[0] ?? null)
       setN8nExportJson('')
     },
-    [setRfNodes, setRfEdges]
+    [setRfNodes, setRfEdges, defaultAgentName]
   )
-
-  const deleteSelectedNode = useCallback(
-    (nodeId?: string) => {
-      const targetId = nodeId ?? selectedNodeId
-      if (!targetId) return
-      setRfNodes((nds) => nds.filter((n) => n.id !== targetId))
-      setRfEdges((eds) => eds.filter((e) => e.source !== targetId && e.target !== targetId))
-      setSelectedNodeId(null)
-    },
-    [selectedNodeId, setRfNodes, setRfEdges]
-  )
-
-  const renameSelectedNode = (nextLabel: string) => {
-    if (!selectedNodeId) return
-    setRfNodes((nds) =>
-      nds.map((n) => (n.id === selectedNodeId ? { ...n, data: { ...n.data, label: nextLabel } } : n))
-    )
-  }
-
-  const handleChiefRefine = async () => {
-    if (!activeWf || !chiefRefineInput.trim()) return
-    const text = chiefRefineInput.trim()
-    setBusy(true)
-    setError(null)
-    setNotice(null)
-    setChiefRefineInput('')
-    try {
-      const res = await props.api.chiefRefineWorkflow(activeWf.id, text)
-      setActiveWf(res.workflow)
-      setWorkflows((prev) => prev.map((w) => (w.id === res.workflow.id ? res.workflow : w)))
-      setRfNodes(toFlowNodes(res.workflow.nodes))
-      setRfEdges(toFlowEdges(res.workflow.edges))
-      setRightTab('chief')
-      setNotice(`Chief updated "${res.workflow.title}": ${res.actions.join(' · ')}`)
-      await props.onWorkspaceChanged()
-    } catch (err) {
-      setError(formatErrorSentence(err))
-      setChiefRefineInput(text)
-    } finally {
-      setBusy(false)
-    }
-  }
 
   const loadWorkflows = useCallback(async () => {
     if (!props.workspaceId) return
@@ -255,23 +378,21 @@ export function WorkflowsView(props: WorkflowsViewProps) {
   }
 
   const addStepNode = (kind: WorkflowGraphNodeDto['kind'], label: string) => {
+    const meta = STEP_META_BY_KIND.get(kind) ?? STEP_PALETTE[3]!
     const id = `n_${Date.now().toString(36).slice(-5)}`
-    const x = 80 + rfNodes.length * 190
-    const y = 120 + (rfNodes.length % 2) * 70
+    const x = 40 + rfNodes.length * 270
+    const y = 110
     const newNode: Node = {
       id,
+      type: 'stepCard',
       position: { x, y },
-      data: { label, kind },
-      style: {
-        borderRadius: 10,
-        border: `2px solid ${colorForKind(kind)}`,
-        background: 'var(--surface-1)',
-        color: 'var(--text-primary)',
-        fontSize: 12,
-        fontWeight: 600,
-        padding: '8px 12px',
-        minWidth: 165
-      }
+      data: {
+        stepNumber: rfNodes.length + 1,
+        kind,
+        label,
+        description: meta.defaultDesc,
+        assigneeName: kind === 'agent_triage' || kind === 'stage_wm' ? defaultAgentName : meta.defaultActor
+      } satisfies RichStepNodeData
     }
     const prevLast = rfNodes[rfNodes.length - 1]
     setRfNodes((nds) => [...nds, newNode])
@@ -280,6 +401,29 @@ export function WorkflowsView(props: WorkflowsViewProps) {
         addEdge({ id: `e_${prevLast.id}_${id}`, source: prevLast.id, target: id, animated: true }, eds)
       )
     }
+    setSelectedNodeId(id)
+  }
+
+  const deleteSelectedNode = useCallback(
+    (nodeId?: string) => {
+      const targetId = nodeId ?? selectedNodeId
+      if (!targetId) return
+      setRfNodes((nds) =>
+        nds
+          .filter((n) => n.id !== targetId)
+          .map((n, idx) => ({ ...n, data: { ...n.data, stepNumber: idx + 1 } }))
+      )
+      setRfEdges((eds) => eds.filter((e) => e.source !== targetId && e.target !== targetId))
+      setSelectedNodeId(null)
+    },
+    [selectedNodeId, setRfNodes, setRfEdges]
+  )
+
+  const updateSelectedNodeData = (patch: Partial<RichStepNodeData>) => {
+    if (!selectedNodeId) return
+    setRfNodes((nds) =>
+      nds.map((n) => (n.id === selectedNodeId ? { ...n, data: { ...n.data, ...patch } } : n))
+    )
   }
 
   const onConnect = useCallback(
@@ -289,18 +433,25 @@ export function WorkflowsView(props: WorkflowsViewProps) {
     [setRfEdges]
   )
 
-  const saveCurrentWorkflow = async () => {
-    if (!activeWf) return
+  const saveCurrentWorkflow = async (): Promise<WorkflowRecordDto | null> => {
+    if (!activeWf) return null
     setBusy(true)
     setError(null)
     try {
-      const nodesDto: WorkflowGraphNodeDto[] = rfNodes.map((n) => ({
-        id: n.id,
-        kind: (n.data?.kind as WorkflowGraphNodeDto['kind']) ?? 'agent_triage',
-        label: String(n.data?.label ?? n.id),
-        x: Math.round(n.position.x),
-        y: Math.round(n.position.y)
-      }))
+      const nodesDto: WorkflowGraphNodeDto[] = rfNodes.map((n) => {
+        const d = n.data as RichStepNodeData
+        return {
+          id: n.id,
+          kind: d.kind ?? 'agent_triage',
+          label: String(d.label ?? n.id),
+          x: Math.round(n.position.x),
+          y: Math.round(n.position.y),
+          config: {
+            description: d.description,
+            assigneeName: d.assigneeName
+          }
+        }
+      })
       const edgesDto = rfEdges.map((e) => ({ id: e.id, source: e.source, target: e.target }))
       const updated = await props.api.updateWorkflow(activeWf.id, {
         nodes: nodesDto,
@@ -308,9 +459,10 @@ export function WorkflowsView(props: WorkflowsViewProps) {
       })
       setActiveWf(updated)
       setWorkflows((prev) => prev.map((w) => (w.id === updated.id ? updated : w)))
-      setNotice('Workflow graph saved.')
+      return updated
     } catch (err) {
       setError(formatErrorSentence(err))
+      return null
     } finally {
       setBusy(false)
     }
@@ -322,18 +474,20 @@ export function WorkflowsView(props: WorkflowsViewProps) {
     setError(null)
     setNotice(null)
     try {
-      await saveCurrentWorkflow()
-      const approved = props.principalKind === 'human' && (forceApproved === true || humanApproved)
-      const res = await props.api.runWorkflow(activeWf.id, {
-        input: runInput.trim() || undefined,
+      const saved = await saveCurrentWorkflow()
+      const wfToUse = saved ?? activeWf
+      const approved = props.principalKind === 'human' && forceApproved === true
+      const res = await props.api.runWorkflow(wfToUse.id, {
+        input: wfToUse.title,
         humanApproved: approved
       })
       setLatestRun(res.run)
+      setRfNodes(toFlowNodes(wfToUse.nodes, res.run, defaultAgentName))
       setRightTab('trace')
       setNotice(
         res.run.status === 'awaiting_approval'
-          ? 'Workflow paused at Human Curator Gate. Click "Approve Gate & Continue" in Run Trace or approve from Inbox.'
-          : `Workflow run ${res.run.id} completed (${res.run.steps.length} steps).`
+          ? 'Pipeline paused at Human Curator Gate. Click "✓ Approve Gate & Continue to SWM" on the right to finish.'
+          : `Pipeline completed (${res.run.steps.length} steps).`
       )
       await props.onWorkspaceChanged()
     } catch (err) {
@@ -359,15 +513,36 @@ export function WorkflowsView(props: WorkflowsViewProps) {
       selectWorkflow(res.workflow)
       setRightTab('chief')
       setChiefGoal('')
-      const assigned = res.tasks.filter((t) => t.assigneeName).map((t) => t.assigneeName)
       setNotice(
-        `Chief dispatched "${res.goal}": created Research (${res.researchNode.key}), visual Workflow, and ${res.tasks.length} Tasks${
-          assigned.length > 0 ? ` (assigned to ${[...new Set(assigned)].join(', ')})` : ''
-        }.`
+        `Chief created "${res.workflow.title}" with 6 visual steps, Research & Plan, and ${res.tasks.length} Tasks! Click any card to edit/assign an agent, or tell Chief on the right to adjust it.`
       )
       await props.onWorkspaceChanged()
     } catch (err) {
       setError(formatErrorSentence(err))
+    } finally {
+      setBusy(false)
+    }
+  }
+
+  const handleChiefRefine = async () => {
+    if (!activeWf || !chiefRefineInput.trim()) return
+    const text = chiefRefineInput.trim()
+    setBusy(true)
+    setError(null)
+    setNotice(null)
+    setChiefRefineInput('')
+    try {
+      const res = await props.api.chiefRefineWorkflow(activeWf.id, text)
+      setActiveWf(res.workflow)
+      setWorkflows((prev) => prev.map((w) => (w.id === res.workflow.id ? res.workflow : w)))
+      setRfNodes(toFlowNodes(res.workflow.nodes, latestRun, defaultAgentName))
+      setRfEdges(toFlowEdges(res.workflow.edges))
+      setRightTab('chief')
+      setNotice(`Chief updated project: ${res.actions.join(' · ')}`)
+      await props.onWorkspaceChanged()
+    } catch (err) {
+      setError(formatErrorSentence(err))
+      setChiefRefineInput(text)
     } finally {
       setBusy(false)
     }
@@ -379,10 +554,8 @@ export function WorkflowsView(props: WorkflowsViewProps) {
     setError(null)
     try {
       const exported = await props.api.exportWorkflowN8n(activeWf.id)
-      const text = JSON.stringify(exported, null, 2)
-      setN8nExportJson(text)
+      setN8nExportJson(JSON.stringify(exported, null, 2))
       setRightTab('n8n')
-      setNotice('Generated n8n workflow JSON compatible with n8n-nodes-origintrail-dkg.')
     } catch (err) {
       setError(formatErrorSentence(err))
     } finally {
@@ -390,45 +563,30 @@ export function WorkflowsView(props: WorkflowsViewProps) {
     }
   }
 
+  const selectedNode = selectedNodeId ? rfNodes.find((n) => n.id === selectedNodeId) : null
+  const selectedData = selectedNode ? (selectedNode.data as RichStepNodeData) : null
+
   return (
     <div className="h-full flex flex-col min-h-0 overflow-hidden" data-testid="workflows-view">
-      {/* Header */}
+      {/* Clean Single Header Bar */}
       <div
-        className="px-4 py-2.5 border-b flex flex-wrap items-center justify-between gap-2 shrink-0"
+        className="px-4 py-2.5 border-b flex flex-wrap items-center justify-between gap-3 shrink-0"
         style={{ backgroundColor: 'var(--surface-1)', borderColor: 'var(--border)' }}
       >
         <div>
-          <h1 className="text-base font-semibold">Agent Workflows &amp; n8n Bridge</h1>
+          <h1 className="text-base font-semibold">Chief &amp; Agent Workflows</h1>
           <p className="text-[11px]" style={{ color: 'var(--text-secondary)' }}>
-            Visual Working Memory → Curator Gate → Shared Working Memory &amp; Verified Memory pipelines, plus 1-click export to <code>n8n-nodes-origintrail-dkg</code>.
+            1. Give Chief a goal → 2. Click any step card to edit, assign an AI agent, or delete → 3. Click <strong>Run Pipeline</strong>.
           </p>
         </div>
 
         <div className="flex flex-wrap items-center gap-2">
           {activeWf && (
             <>
-              <input
-                type="text"
-                value={runInput}
-                onChange={(e) => setRunInput(e.target.value)}
-                placeholder="Optional run input / finding summary…"
-                className="rounded-[6px] border px-2.5 py-1 text-xs w-56"
-                style={{ backgroundColor: 'var(--surface-2)', borderColor: 'var(--border)', color: 'var(--text-primary)' }}
-              />
-              {props.principalKind === 'human' && (
-                <label className="flex items-center gap-1.5 text-xs cursor-pointer" style={{ color: 'var(--text-secondary)' }}>
-                  <input
-                    type="checkbox"
-                    checked={humanApproved}
-                    onChange={(e) => setHumanApproved(e.target.checked)}
-                  />
-                  Curator Approved
-                </label>
-              )}
               <button
                 type="button"
                 disabled={busy}
-                onClick={() => void saveCurrentWorkflow()}
+                onClick={() => void saveCurrentWorkflow().then((s) => s && setNotice('Workflow saved.'))}
                 className="px-2.5 py-1 rounded-[6px] border text-xs cursor-pointer"
                 style={{ borderColor: 'var(--border)', color: 'var(--text-primary)' }}
               >
@@ -437,37 +595,33 @@ export function WorkflowsView(props: WorkflowsViewProps) {
               <button
                 type="button"
                 disabled={busy}
-                onClick={() => void runCurrentWorkflow()}
-                className="px-3 py-1 rounded-[6px] text-xs font-medium text-white cursor-pointer"
+                onClick={() => void runCurrentWorkflow(false)}
+                className="px-3.5 py-1 rounded-[6px] text-xs font-semibold text-white cursor-pointer"
                 style={{ backgroundColor: 'var(--accent)' }}
               >
-                Run Workflow
+                ▶ Run Pipeline
               </button>
               <button
                 type="button"
                 disabled={busy}
                 onClick={() => void handleExportN8n()}
                 className="px-2.5 py-1 rounded-[6px] border text-xs cursor-pointer"
-                style={{ borderColor: 'var(--accent)', color: 'var(--accent)' }}
+                style={{ borderColor: 'var(--border)', color: 'var(--text-secondary)' }}
               >
-                Export n8n JSON
+                Export n8n
               </button>
             </>
           )}
         </div>
       </div>
 
-      {/* Chief Auto-Dispatcher (Open-Source Local-First Supervisor) */}
+      {/* New Project Goal Bar (Creates a brand-new Chief Mission) */}
       <div
         className="px-4 py-2 border-b flex flex-wrap items-center gap-2 shrink-0"
         style={{ backgroundColor: 'var(--surface-2)', borderColor: 'var(--border)' }}
       >
-        <span
-          className="px-2 py-0.5 rounded border text-[10px] font-semibold uppercase tracking-wider shrink-0"
-          style={{ borderColor: 'var(--accent)', color: 'var(--accent)', backgroundColor: 'var(--surface-1)' }}
-          title="Give Chief one goal: it automatically creates Research with ranked options, builds a visual WM -> Curator Gate -> SWM workflow, creates Kanban tasks, and dispatches handoffs to available AI agents."
-        >
-          Chief Auto-Dispatcher
+        <span className="text-[11px] font-semibold shrink-0" style={{ color: 'var(--accent)' }}>
+          New Chief Mission:
         </span>
         <input
           type="text"
@@ -476,7 +630,7 @@ export function WorkflowsView(props: WorkflowsViewProps) {
           onKeyDown={(e) => {
             if (e.key === 'Enter') void handleChiefDispatch()
           }}
-          placeholder="Describe a project goal — Chief will create Research, Plan, Workflow, Tasks & assign AI agents…"
+          placeholder="e.g. Create a marketing campaign for opendkg.org apps…"
           className="flex-1 min-w-[240px] rounded-[6px] border px-2.5 py-1 text-xs"
           style={{ backgroundColor: 'var(--surface-1)', borderColor: 'var(--border)', color: 'var(--text-primary)' }}
         />
@@ -487,90 +641,69 @@ export function WorkflowsView(props: WorkflowsViewProps) {
           className="px-3 py-1 rounded-[6px] text-xs font-medium text-white cursor-pointer disabled:opacity-50"
           style={{ backgroundColor: 'var(--accent)' }}
         >
-          Dispatch to Chief
+          + Create Mission &amp; Plan
         </button>
       </div>
 
       {error && (
-        <div
-          role="alert"
-          className="px-4 py-1.5 text-xs border-b"
-          style={{ borderColor: 'var(--danger)', color: 'var(--danger)', backgroundColor: 'var(--surface-2)' }}
-        >
+        <div role="alert" className="px-4 py-1.5 text-xs border-b" style={{ borderColor: 'var(--danger)', color: 'var(--danger)', backgroundColor: 'var(--surface-2)' }}>
           {error}
         </div>
       )}
       {notice && (
-        <div
-          className="px-4 py-1.5 text-xs border-b"
-          style={{ borderColor: 'var(--border)', color: 'var(--text-primary)', backgroundColor: 'var(--surface-2)' }}
-        >
-          {notice}
+        <div className="px-4 py-1.5 text-xs border-b flex items-center justify-between gap-2" style={{ borderColor: 'var(--border)', color: 'var(--success)', backgroundColor: 'var(--surface-2)' }}>
+          <span>{notice}</span>
+          <button type="button" onClick={() => setNotice(null)} className="underline text-[11px] cursor-pointer">
+            Dismiss
+          </button>
         </div>
       )}
 
       <div className="flex-1 flex min-h-0 overflow-hidden">
-        {/* Left Sidebar: Saved Workflows + Step Palette */}
+        {/* Left Sidebar: Saved Missions/Workflows + Add Steps */}
         <aside
-          className="w-68 border-r p-3 overflow-y-auto shrink-0 space-y-4"
+          className="w-64 border-r p-3 overflow-y-auto shrink-0 space-y-4"
           style={{ backgroundColor: 'var(--surface-1)', borderColor: 'var(--border)' }}
         >
           <div className="space-y-1.5">
-            <h2 className="text-[11px] uppercase tracking-wider font-semibold" style={{ color: 'var(--text-secondary)' }}>
-              Workspace Workflows ({workflows.length})
+            <h2 className="text-[10px] uppercase tracking-wider font-semibold" style={{ color: 'var(--text-disabled)' }}>
+              Your Workflows ({workflows.length})
             </h2>
-            {workflows.map((wf) => (
-              <button
-                key={wf.id}
-                type="button"
-                onClick={() => selectWorkflow(wf)}
-                className="w-full text-left rounded-[8px] border p-2 text-xs space-y-0.5 cursor-pointer"
-                style={{
-                  backgroundColor: activeWf?.id === wf.id ? 'var(--surface-2)' : 'transparent',
-                  borderColor: activeWf?.id === wf.id ? 'var(--accent)' : 'var(--border)'
-                }}
-              >
-                <div className="font-medium truncate">{wf.title}</div>
-                <div className="text-[10px]" style={{ color: 'var(--text-disabled)' }}>
-                  {wf.nodes.length} steps · {wf.runs.length} runs
-                </div>
-              </button>
-            ))}
-          </div>
-
-          <div className="space-y-1.5">
-            <h2 className="text-[11px] uppercase tracking-wider font-semibold" style={{ color: 'var(--text-secondary)' }}>
-              New from Template
-            </h2>
-            {STARTER_TEMPLATES.map((tpl) => (
-              <button
-                key={tpl.id}
-                type="button"
-                disabled={busy}
-                onClick={() => void createFromTemplate(tpl)}
-                className="w-full text-left rounded-[8px] border p-2 text-xs space-y-0.5 cursor-pointer hover:opacity-90"
-                style={{ backgroundColor: 'var(--surface-2)', borderColor: 'var(--border)' }}
-              >
-                <div className="font-semibold leading-snug">+ {tpl.title}</div>
-                <div className="text-[10px] leading-snug" style={{ color: 'var(--text-secondary)' }}>
-                  {tpl.description}
-                </div>
-              </button>
-            ))}
+            {workflows.map((wf) => {
+              const active = activeWf?.id === wf.id
+              return (
+                <button
+                  key={wf.id}
+                  type="button"
+                  onClick={() => selectWorkflow(wf)}
+                  className="w-full text-left rounded-[8px] border p-2 text-xs space-y-0.5 cursor-pointer"
+                  style={{
+                    backgroundColor: active ? 'var(--surface-2)' : 'transparent',
+                    borderColor: active ? 'var(--accent)' : 'var(--border)'
+                  }}
+                >
+                  <div className="font-semibold truncate">{wf.title}</div>
+                  <div className="text-[10px]" style={{ color: 'var(--text-disabled)' }}>
+                    {wf.nodes.length} steps · {wf.runs.length} run{wf.runs.length === 1 ? '' : 's'}
+                  </div>
+                </button>
+              )
+            })}
           </div>
 
           {activeWf && (
             <div className="space-y-1.5">
-              <h2 className="text-[11px] uppercase tracking-wider font-semibold" style={{ color: 'var(--text-secondary)' }}>
-                Add Step to Canvas
+              <h2 className="text-[10px] uppercase tracking-wider font-semibold" style={{ color: 'var(--text-disabled)' }}>
+                + Add Step to Canvas
               </h2>
-              <div className="grid grid-cols-1 gap-1">
+              <div className="space-y-1">
                 {STEP_PALETTE.map((step) => (
                   <button
                     key={step.kind}
                     type="button"
+                    title={step.defaultDesc}
                     onClick={() => addStepNode(step.kind, step.label)}
-                    className="flex items-center justify-between gap-2 px-2 py-1 rounded-[6px] border text-[11px] cursor-pointer text-left"
+                    className="w-full flex items-center justify-between gap-2 px-2 py-1 rounded-[6px] border text-[11px] cursor-pointer text-left hover:opacity-90"
                     style={{ borderColor: 'var(--border)', backgroundColor: 'var(--surface-2)' }}
                   >
                     <span className="truncate">+ {step.label}</span>
@@ -580,79 +713,104 @@ export function WorkflowsView(props: WorkflowsViewProps) {
               </div>
             </div>
           )}
+
+          <div className="space-y-1.5">
+            <h2 className="text-[10px] uppercase tracking-wider font-semibold" style={{ color: 'var(--text-disabled)' }}>
+              Starter Templates
+            </h2>
+            {STARTER_TEMPLATES.map((tpl) => (
+              <button
+                key={tpl.id}
+                type="button"
+                disabled={busy}
+                onClick={() => void createFromTemplate(tpl)}
+                className="w-full text-left rounded-[8px] border p-2 text-[11px] space-y-0.5 cursor-pointer"
+                style={{ backgroundColor: 'var(--surface-2)', borderColor: 'var(--border)' }}
+              >
+                <div className="font-semibold">{tpl.title}</div>
+                <div className="text-[10px]" style={{ color: 'var(--text-secondary)' }}>
+                  {tpl.description}
+                </div>
+              </button>
+            ))}
+          </div>
         </aside>
 
-        {/* Center Visual DAG Canvas */}
-        <div className="flex-1 min-w-0 relative" style={{ backgroundColor: 'var(--bg)' }}>
+        {/* Center Visual Canvas + Selected Step Inspector */}
+        <div className="flex-1 flex flex-col min-w-0 relative" style={{ backgroundColor: 'var(--bg)' }}>
           {!activeWf ? (
             <div className="h-full flex items-center justify-center p-6">
               <div
-                className="max-w-md rounded-[12px] border p-5 space-y-3 text-center"
+                className="max-w-md rounded-[12px] border p-6 space-y-3 text-center"
                 style={{ backgroundColor: 'var(--surface-1)', borderColor: 'var(--border)' }}
               >
-                <h2 className="text-sm font-semibold">Build your first OpenDKG Agent Workflow</h2>
-                <p className="text-xs" style={{ color: 'var(--text-secondary)' }}>
-                  Pick a starter template on the left to connect DKG Sidekick captures, AI agent Working Memory staging, Human Curator Approval gates, and Shared Working Memory or self-hosted n8n.
+                <h2 className="text-sm font-semibold">Start your first Chief Mission or Workflow</h2>
+                <p className="text-xs leading-relaxed" style={{ color: 'var(--text-secondary)' }}>
+                  Type a project goal in <strong>New Chief Mission</strong> above — Chief will automatically generate a visual step-by-step workflow, a Research &amp; Plan document, and Kanban tasks assigned to your AI agents.
                 </p>
-                <button
-                  type="button"
-                  disabled={busy}
-                  onClick={() => void createFromTemplate(STARTER_TEMPLATES[0]!)}
-                  className="px-3.5 py-1.5 rounded-[6px] text-xs font-medium text-white cursor-pointer"
-                  style={{ backgroundColor: 'var(--accent)' }}
-                >
-                  Create Sidekick → SWM Pipeline
-                </button>
               </div>
             </div>
           ) : (
-            <div className="h-full flex flex-col">
-              {selectedNodeId && (() => {
-                const sel = rfNodes.find((n) => n.id === selectedNodeId)
-                if (!sel) return null
-                return (
-                  <div
-                    className="px-3 py-1.5 border-b flex flex-wrap items-center justify-between gap-2 text-xs shrink-0"
-                    style={{ backgroundColor: 'var(--surface-2)', borderColor: 'var(--border)' }}
+            <>
+              {/* Selected Step Inspector Bar (Rename, Description, Assign Agent, Delete) */}
+              {selectedData && selectedNode && (
+                <div
+                  className="px-3 py-2 border-b flex flex-wrap items-center gap-2 text-xs shrink-0"
+                  style={{ backgroundColor: 'var(--surface-2)', borderColor: 'var(--border)' }}
+                >
+                  <span className="text-[10px] uppercase font-bold" style={{ color: 'var(--accent)' }}>
+                    Step {selectedData.stepNumber}
+                  </span>
+                  <input
+                    type="text"
+                    aria-label="Step title"
+                    value={selectedData.label}
+                    onChange={(e) => updateSelectedNodeData({ label: e.target.value })}
+                    placeholder="Step title…"
+                    className="w-44 rounded-[5px] border px-2 py-1 text-xs"
+                    style={{ backgroundColor: 'var(--surface-1)', borderColor: 'var(--border)', color: 'var(--text-primary)' }}
+                  />
+                  <input
+                    type="text"
+                    aria-label="Step description"
+                    value={selectedData.description}
+                    onChange={(e) => updateSelectedNodeData({ description: e.target.value })}
+                    placeholder="What this step does…"
+                    className="flex-1 min-w-[180px] rounded-[5px] border px-2 py-1 text-xs"
+                    style={{ backgroundColor: 'var(--surface-1)', borderColor: 'var(--border)', color: 'var(--text-primary)' }}
+                  />
+                  <select
+                    aria-label="Assign step owner"
+                    value={selectedData.assigneeName}
+                    onChange={(e) => updateSelectedNodeData({ assigneeName: e.target.value })}
+                    className="rounded-[5px] border px-2 py-1 text-xs"
+                    style={{ backgroundColor: 'var(--surface-1)', borderColor: 'var(--border)', color: 'var(--text-primary)' }}
                   >
-                    <div className="flex items-center gap-2 flex-1 min-w-[180px]">
-                      <span className="text-[10px] uppercase font-semibold" style={{ color: 'var(--text-disabled)' }}>
-                        Selected Step
-                      </span>
-                      <input
-                        type="text"
-                        aria-label="Selected step label"
-                        value={String(sel.data?.label ?? '')}
-                        onChange={(e) => renameSelectedNode(e.target.value)}
-                        className="flex-1 max-w-xs rounded-[5px] border px-2 py-0.5 text-xs"
-                        style={{ backgroundColor: 'var(--surface-1)', borderColor: 'var(--border)', color: 'var(--text-primary)' }}
-                      />
-                    </div>
-                    <div className="flex items-center gap-1.5">
-                      <button
-                        type="button"
-                        onClick={() => void saveCurrentWorkflow()}
-                        className="px-2 py-0.5 rounded-[5px] border text-xs cursor-pointer"
-                        style={{ borderColor: 'var(--border)', color: 'var(--text-primary)' }}
-                      >
-                        Save
-                      </button>
-                      <button
-                        type="button"
-                        onClick={() => deleteSelectedNode(sel.id)}
-                        className="px-2 py-0.5 rounded-[5px] border text-xs font-medium cursor-pointer"
-                        style={{ borderColor: 'var(--danger)', color: 'var(--danger)' }}
-                      >
-                        Delete Step
-                      </button>
-                    </div>
-                  </div>
-                )
-              })()}
+                    <option value="Human Curator">👤 Human Curator</option>
+                    <option value="AI Agent (unassigned)">🤖 Any AI Agent</option>
+                    {members.map((m) => (
+                      <option key={m.membershipId} value={m.displayName}>
+                        {m.kind === 'agent' ? '🤖 ' : '👤 '}
+                        {m.displayName}
+                      </option>
+                    ))}
+                  </select>
+                  <button
+                    type="button"
+                    onClick={() => deleteSelectedNode(selectedNode.id)}
+                    className="px-2.5 py-1 rounded-[5px] border text-xs font-medium cursor-pointer"
+                    style={{ borderColor: 'var(--danger)', color: 'var(--danger)' }}
+                  >
+                    Delete Step
+                  </button>
+                </div>
+              )}
+
               <div className="flex-1 min-h-0">
                 <ReactFlow
                   nodes={rfNodes}
                   edges={rfEdges}
+                  nodeTypes={NODE_TYPES}
                   onNodesChange={onNodesChange}
                   onEdgesChange={onEdgesChange}
                   onConnect={onConnect}
@@ -665,7 +823,7 @@ export function WorkflowsView(props: WorkflowsViewProps) {
                   <Controls />
                 </ReactFlow>
               </div>
-            </div>
+            </>
           )}
         </div>
 
@@ -713,21 +871,8 @@ export function WorkflowsView(props: WorkflowsViewProps) {
                   const history = activeWf.chiefHistory ?? []
                   return (
                     <div className="space-y-3">
-                      {/* Linked Deliverables */}
                       <div className="rounded-[8px] border p-2.5 space-y-2" style={{ backgroundColor: 'var(--surface-2)', borderColor: 'var(--border)' }}>
-                        <div className="flex items-center justify-between gap-2">
-                          <span className="font-semibold">Project Deliverables</span>
-                          <button
-                            type="button"
-                            disabled={busy}
-                            onClick={() => void runCurrentWorkflow()}
-                            className="px-2 py-0.5 rounded-[5px] text-[11px] font-medium text-white cursor-pointer"
-                            style={{ backgroundColor: 'var(--accent)' }}
-                          >
-                            ▶ Run Now
-                          </button>
-                        </div>
-
+                        <div className="font-semibold">Project Deliverables</div>
                         {researchNode && (
                           <div className="flex items-center justify-between gap-2 p-1.5 rounded border" style={{ backgroundColor: 'var(--surface-1)', borderColor: 'var(--border)' }}>
                             <span className="truncate font-medium">📄 {researchNode.title}</span>
@@ -743,7 +888,6 @@ export function WorkflowsView(props: WorkflowsViewProps) {
                             )}
                           </div>
                         )}
-
                         <div className="space-y-1">
                           <div className="flex items-center justify-between text-[10px] uppercase font-semibold" style={{ color: 'var(--text-disabled)' }}>
                             <span>Linked Tasks ({linkedTasks.length})</span>
@@ -760,54 +904,52 @@ export function WorkflowsView(props: WorkflowsViewProps) {
                           </div>
                           {linkedTasks.length === 0 ? (
                             <div className="text-[11px]" style={{ color: 'var(--text-disabled)' }}>
-                              No linked tasks yet. Tell Chief below to add tasks or steps.
+                              No linked tasks yet.
                             </div>
                           ) : (
-                            linkedTasks.map((t) => (
-                              <div
-                                key={t.id}
-                                className="flex items-center justify-between gap-2 px-2 py-1 rounded border"
-                                style={{ backgroundColor: 'var(--surface-1)', borderColor: 'var(--border)' }}
-                              >
-                                <span className="truncate">{t.title}</span>
-                                <span className="text-[10px] px-1.5 py-0.2 rounded border shrink-0" style={{ borderColor: 'var(--border)', color: 'var(--text-secondary)' }}>
-                                  {t.status}
-                                </span>
-                              </div>
-                            ))
+                            linkedTasks.map((t) => {
+                              const assigneeId = typeof t.meta.assignee === 'string' ? t.meta.assignee : null
+                              const assignee = assigneeId ? members.find((m) => m.principalId === assigneeId) : null
+                              return (
+                                <div
+                                  key={t.id}
+                                  className="px-2 py-1.5 rounded border space-y-0.5"
+                                  style={{ backgroundColor: 'var(--surface-1)', borderColor: 'var(--border)' }}
+                                >
+                                  <div className="font-medium truncate">{t.title}</div>
+                                  <div className="flex items-center justify-between text-[10px]" style={{ color: 'var(--text-disabled)' }}>
+                                    <span>{assignee ? `🤖 ${assignee.displayName}` : 'Unassigned'}</span>
+                                    <span>{t.status}</span>
+                                  </div>
+                                </div>
+                              )
+                            })
                           )}
                         </div>
                       </div>
 
-                      {/* Chief Conversation History */}
+                      {/* Chief Conversation */}
                       <div className="space-y-2">
                         <div className="text-[10px] uppercase font-semibold" style={{ color: 'var(--text-disabled)' }}>
-                          Chief Conversation
+                          Edit This Mission with Chief
                         </div>
-                        {history.length === 0 ? (
-                          <div className="text-[11px]" style={{ color: 'var(--text-secondary)' }}>
-                            Ask Chief to add steps, add/remove tasks, or adjust this workflow live.
-                          </div>
-                        ) : (
-                          history.map((msg) => (
-                            <div
-                              key={msg.id}
-                              className="rounded-[8px] border p-2 space-y-1"
-                              style={{
-                                backgroundColor: msg.role === 'user' ? 'rgba(99, 102, 241, 0.12)' : 'var(--surface-2)',
-                                borderColor: msg.role === 'user' ? 'var(--accent)' : 'var(--border)'
-                              }}
-                            >
-                              <div className="text-[10px] font-semibold uppercase" style={{ color: 'var(--text-disabled)' }}>
-                                {msg.role === 'user' ? 'You' : 'Chief'}
-                              </div>
-                              <div className="whitespace-pre-wrap leading-relaxed">{msg.text}</div>
+                        {history.map((msg) => (
+                          <div
+                            key={msg.id}
+                            className="rounded-[8px] border p-2 space-y-1"
+                            style={{
+                              backgroundColor: msg.role === 'user' ? 'rgba(99, 102, 241, 0.12)' : 'var(--surface-2)',
+                              borderColor: msg.role === 'user' ? 'var(--accent)' : 'var(--border)'
+                            }}
+                          >
+                            <div className="text-[10px] font-semibold uppercase" style={{ color: 'var(--text-disabled)' }}>
+                              {msg.role === 'user' ? 'You' : 'Chief'}
                             </div>
-                          ))
-                        )}
+                            <div className="whitespace-pre-wrap leading-relaxed">{msg.text}</div>
+                          </div>
+                        ))}
                       </div>
 
-                      {/* Iterative Chief Refine Input */}
                       <form
                         onSubmit={(e) => {
                           e.preventDefault()
@@ -820,7 +962,7 @@ export function WorkflowsView(props: WorkflowsViewProps) {
                           type="text"
                           value={chiefRefineInput}
                           onChange={(e) => setChiefRefineInput(e.target.value)}
-                          placeholder="Tell Chief: add X, remove step Y, add task…"
+                          placeholder="e.g. dodaj korak za X kampanju, izbaci korak…"
                           className="w-full rounded-[6px] border px-2.5 py-1.5 text-xs"
                           style={{ backgroundColor: 'var(--surface-2)', borderColor: 'var(--border)', color: 'var(--text-primary)' }}
                         />
@@ -830,7 +972,7 @@ export function WorkflowsView(props: WorkflowsViewProps) {
                           className="w-full py-1.5 rounded-[6px] text-xs font-medium text-white cursor-pointer disabled:opacity-50"
                           style={{ backgroundColor: 'var(--accent)' }}
                         >
-                          {busy ? 'Updating project…' : 'Send to Chief (Edit Project Live)'}
+                          {busy ? 'Updating…' : 'Update This Mission'}
                         </button>
                       </form>
                     </div>
@@ -838,20 +980,18 @@ export function WorkflowsView(props: WorkflowsViewProps) {
                 })()
               ) : (
                 <div style={{ color: 'var(--text-secondary)' }}>
-                  Enter a goal in the Chief Auto-Dispatcher bar above or select a workflow to start collaborating with Chief.
+                  Create a new Chief Mission above to see deliverables and edit it live here.
                 </div>
               )
             ) : rightTab === 'trace' ? (
               latestRun ? (
-                <>
+                <div className="space-y-2.5">
                   <div className="rounded-[8px] border p-2.5 space-y-1" style={{ backgroundColor: 'var(--surface-2)', borderColor: 'var(--border)' }}>
                     <div className="flex items-center justify-between font-semibold">
                       <span>Run {latestRun.id}</span>
                       <span
                         className="px-1.5 py-0.5 rounded text-[10px] uppercase"
-                        style={{
-                          color: latestRun.status === 'completed' ? 'var(--success)' : 'var(--warning)'
-                        }}
+                        style={{ color: latestRun.status === 'completed' ? 'var(--success)' : 'var(--warning)' }}
                       >
                         {latestRun.status.replace('_', ' ')}
                       </span>
@@ -864,120 +1004,82 @@ export function WorkflowsView(props: WorkflowsViewProps) {
                   {latestRun.status === 'awaiting_approval' && (
                     <div
                       className="rounded-[8px] border p-2.5 space-y-2"
-                      style={{
-                        backgroundColor: 'rgba(217, 119, 6, 0.12)',
-                        borderColor: 'var(--warning)'
-                      }}
+                      style={{ backgroundColor: 'rgba(217, 119, 6, 0.12)', borderColor: 'var(--warning)' }}
                     >
                       <div className="font-semibold" style={{ color: 'var(--warning)' }}>
                         Human Curator Approval Required
                       </div>
                       <p className="text-[11px]" style={{ color: 'var(--text-secondary)' }}>
-                        This pipeline paused before publishing to Shared Working Memory / Verified Memory. Review the staged Working Memory finding and approve below (or from Inbox).
+                        Paused before publishing to SWM / Verified Memory. Approve below to complete all remaining steps.
                       </p>
-                      {props.principalKind === 'human' ? (
+                      {props.principalKind === 'human' && (
                         <button
                           type="button"
                           disabled={busy}
-                          title="Approve the Human Curator Gate and resume publishing to SWM / Verified Memory"
                           onClick={() => void runCurrentWorkflow(true)}
-                          className="w-full py-1.5 rounded-[6px] text-xs font-medium text-white cursor-pointer disabled:opacity-50"
+                          className="w-full py-1.5 rounded-[6px] text-xs font-medium text-white cursor-pointer"
                           style={{ backgroundColor: 'var(--success)' }}
                         >
-                          {busy ? 'Approving…' : '✓ Approve Gate & Continue to SWM'}
+                          ✓ Approve Gate &amp; Continue to SWM
                         </button>
-                      ) : (
-                        <div className="text-[11px] font-medium" style={{ color: 'var(--warning)' }}>
-                          Only a Human Curator can approve this gate.
-                        </div>
                       )}
                     </div>
                   )}
 
-                  <div className="space-y-2">
-                    {latestRun.steps.map((step, idx) => (
-                      <div
-                        key={`${step.nodeId}-${idx}`}
-                        className="rounded-[8px] border p-2.5 space-y-1"
-                        style={{ backgroundColor: 'var(--surface-2)', borderColor: 'var(--border)' }}
-                      >
-                        <div className="flex items-center justify-between gap-1 font-medium">
-                          <span>{step.label}</span>
-                          <span
-                            className="text-[10px] uppercase font-semibold"
-                            style={{
-                              color:
-                                step.status === 'completed'
-                                  ? 'var(--success)'
-                                  : step.status === 'awaiting_approval'
-                                    ? 'var(--warning)'
-                                    : 'var(--text-disabled)'
-                            }}
-                          >
-                            {step.status.replace('_', ' ')}
-                          </span>
-                        </div>
-                        <div className="text-[11px]" style={{ color: 'var(--text-secondary)' }}>
-                          {step.detail}
-                        </div>
+                  {latestRun.steps.map((step, idx) => (
+                    <div
+                      key={`${step.nodeId}-${idx}`}
+                      className="rounded-[8px] border p-2 space-y-0.5"
+                      style={{ backgroundColor: 'var(--surface-2)', borderColor: 'var(--border)' }}
+                    >
+                      <div className="flex items-center justify-between font-medium">
+                        <span>{step.label}</span>
+                        <span
+                          className="text-[10px] uppercase font-semibold"
+                          style={{
+                            color:
+                              step.status === 'completed'
+                                ? 'var(--success)'
+                                : step.status === 'awaiting_approval'
+                                  ? 'var(--warning)'
+                                  : 'var(--text-disabled)'
+                          }}
+                        >
+                          {step.status.replace('_', ' ')}
+                        </span>
                       </div>
-                    ))}
-                  </div>
-                </>
+                      <div className="text-[11px]" style={{ color: 'var(--text-secondary)' }}>
+                        {step.detail}
+                      </div>
+                    </div>
+                  ))}
+                </div>
               ) : (
                 <div style={{ color: 'var(--text-secondary)' }}>
-                  Click <strong>Run Workflow</strong> to execute this pipeline and inspect each step&apos;s provenance trace.
+                  Click <strong>▶ Run Pipeline</strong> above to execute every step and watch the cards light up live.
                 </div>
               )
             ) : (
               <div className="space-y-3">
                 <div className="rounded-[8px] border p-2.5 space-y-1.5" style={{ backgroundColor: 'var(--surface-2)', borderColor: 'var(--border)' }}>
                   <div className="font-semibold">OpenDKG n8n Community Node</div>
-                  <p className="text-[11px]" style={{ color: 'var(--text-secondary)' }}>
-                    Connect self-hosted n8n (Slack, Telegram, Discord, Email, 400+ apps) directly to Working Memory &amp; Shared Working Memory using <code>n8n-nodes-origintrail-dkg</code>.
-                  </p>
                   <div className="font-mono text-[10px] p-2 rounded border" style={{ backgroundColor: 'var(--bg)', borderColor: 'var(--border)' }}>
                     npm install n8n-nodes-origintrail-dkg
                   </div>
-                  <div className="text-[11px]" style={{ color: 'var(--text-secondary)' }}>
-                    Webhook trigger URL:
-                  </div>
-                  <div className="font-mono text-[10px] p-1.5 rounded border break-all" style={{ backgroundColor: 'var(--bg)', borderColor: 'var(--border)' }}>
-                    {activeWf
-                      ? `${window.location.origin}/api/v1/workflows/${activeWf.id}/run`
-                      : `${window.location.origin}/api/v1/workflows/<id>/run`}
-                  </div>
                 </div>
-
                 {n8nExportJson ? (
-                  <div className="space-y-1.5">
-                    <div className="flex items-center justify-between">
-                      <span className="font-semibold">Exported n8n JSON</span>
-                      <a
-                        href={`data:application/json;charset=utf-8,${encodeURIComponent(n8nExportJson)}`}
-                        download={`${activeWf?.title.toLowerCase().replace(/[^a-z0-9]+/g, '-') || 'opendkg-workflow'}.n8n.json`}
-                        className="underline font-medium"
-                        style={{ color: 'var(--accent)' }}
-                      >
-                        Download .json
-                      </a>
-                    </div>
-                    <pre
-                      className="rounded-[8px] border p-2 text-[10px] font-mono overflow-auto max-h-72"
-                      style={{ backgroundColor: 'var(--bg)', borderColor: 'var(--border)' }}
-                    >
-                      {n8nExportJson}
-                    </pre>
-                  </div>
+                  <pre className="rounded-[8px] border p-2 text-[10px] font-mono overflow-auto max-h-72" style={{ backgroundColor: 'var(--bg)', borderColor: 'var(--border)' }}>
+                    {n8nExportJson}
+                  </pre>
                 ) : (
                   <button
                     type="button"
                     disabled={busy || !activeWf}
                     onClick={() => void handleExportN8n()}
-                    className="w-full py-1.5 rounded-[6px] text-xs font-medium text-white cursor-pointer disabled:opacity-50"
+                    className="w-full py-1.5 rounded-[6px] text-xs font-medium text-white cursor-pointer"
                     style={{ backgroundColor: 'var(--accent)' }}
                   >
-                    Generate n8n Import JSON
+                    Generate n8n JSON
                   </button>
                 )}
               </div>
