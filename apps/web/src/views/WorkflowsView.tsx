@@ -23,6 +23,14 @@ import {
 } from '../api/client'
 import type { MemberRow, NodeEnvelope } from '../api/types'
 import type { AppRoute } from '../lib/routes'
+import {
+  CHANNEL_OPTIONS,
+  SCHEDULE_OPTIONS,
+  STARTER_TEMPLATES,
+  STEP_META_BY_KIND,
+  STEP_PALETTE,
+  type WorkflowChannelKind
+} from '../components/workflows/WorkflowTemplates'
 
 interface WorkflowsViewProps {
   api: ApiClient
@@ -37,161 +45,23 @@ interface WorkflowsViewProps {
   onWorkspaceChanged: () => Promise<void>
 }
 
-interface StepMeta {
-  kind: WorkflowGraphNodeDto['kind']
-  label: string
-  category: string
-  defaultDesc: string
-  defaultActor: string
-  color: string
-}
-
-const STEP_PALETTE: ReadonlyArray<StepMeta> = [
-  {
-    kind: 'trigger_sidekick',
-    label: 'Sidekick Capture',
-    category: 'TRIGGER',
-    defaultDesc: 'Starts when a note or capture arrives from DKG Sidekick.',
-    defaultActor: 'Auto Trigger',
-    color: '#0284c7'
-  },
-  {
-    kind: 'trigger_webhook',
-    label: 'n8n Inbound Webhook',
-    category: 'TRIGGER',
-    defaultDesc: 'Starts from an external n8n flow (Slack, Telegram, Email).',
-    defaultActor: 'n8n Webhook',
-    color: '#0284c7'
-  },
-  {
-    kind: 'trigger_manual',
-    label: 'Goal / Manual Start',
-    category: 'TRIGGER',
-    defaultDesc: 'Started manually by a human or Chief Auto-Dispatcher.',
-    defaultActor: 'Human / Chief',
-    color: '#0284c7'
-  },
-  {
-    kind: 'agent_triage',
-    label: 'AI Agent Work',
-    category: 'AI AGENT',
-    defaultDesc: 'AI agent researches, analyzes, drafts content, or triages items.',
-    defaultActor: 'AI Agent',
-    color: '#8b5cf6'
-  },
-  {
-    kind: 'stage_wm',
-    label: 'Stage Finding (WM)',
-    category: 'WORKING MEMORY',
-    defaultDesc: 'Saves draft findings into private Working Memory (safe sandbox).',
-    defaultActor: 'AI Agent',
-    color: '#7c3aed'
-  },
-  {
-    kind: 'create_task',
-    label: 'Create Kanban Task',
-    category: 'TASK BOARD',
-    defaultDesc: 'Creates an actionable task on Task Board & assigns an agent.',
-    defaultActor: 'Chief / Agent',
-    color: '#4f46e5'
-  },
-  {
-    kind: 'pin_whiteboard',
-    label: 'Pin to Whiteboard',
-    category: 'WHITEBOARD',
-    defaultDesc: 'Places a visual card or sticky note onto the workspace board.',
-    defaultActor: 'AI Agent',
-    color: '#4f46e5'
-  },
-  {
-    kind: 'human_gate',
-    label: 'Human Curator Gate',
-    category: 'APPROVAL GATE',
-    defaultDesc: 'Pauses pipeline & asks a Human Curator to approve before publishing.',
-    defaultActor: 'Human Curator',
-    color: '#d97706'
-  },
-  {
-    kind: 'promote_swm',
-    label: 'Share to Team (SWM)',
-    category: 'SHARED MEMORY',
-    defaultDesc: 'Promotes approved knowledge to Shared Working Memory.',
-    defaultActor: 'Curator Approved',
-    color: '#16a34a'
-  },
-  {
-    kind: 'anchor_vm',
-    label: 'Anchor Verified Memory',
-    category: 'DKG V10',
-    defaultDesc: 'Anchors verified provenance to OriginTrail DKG V10.',
-    defaultActor: 'Curator Approved',
-    color: '#16a34a'
-  },
-  {
-    kind: 'n8n_webhook',
-    label: 'Notify n8n Webhook',
-    category: 'EXTERNAL N8N',
-    defaultDesc: 'Sends pipeline output to a self-hosted n8n workflow.',
-    defaultActor: 'Webhook',
-    color: '#ea580c'
-  }
-]
-
-const STEP_META_BY_KIND = new Map(STEP_PALETTE.map((s) => [s.kind, s]))
-
-const STARTER_TEMPLATES: ReadonlyArray<{
-  id: string
-  title: string
-  description: string
-  nodes: WorkflowGraphNodeDto[]
-  edges: { id: string; source: string; target: string }[]
-}> = [
-  {
-    id: 'sidekick-swm',
-    title: 'Sidekick → AI Triage → Curator Gate → SWM',
-    description: 'Triages Sidekick captures into Working Memory, pauses for Human approval, then shares to SWM.',
-    nodes: [
-      { id: 'n1', kind: 'trigger_sidekick', label: 'Sidekick Capture', x: 30, y: 110 },
-      { id: 'n2', kind: 'agent_triage', label: 'AI Agent Triage', x: 290, y: 110 },
-      { id: 'n3', kind: 'stage_wm', label: 'Stage Finding (WM)', x: 550, y: 110 },
-      { id: 'n4', kind: 'human_gate', label: 'Human Curator Gate', x: 810, y: 110 },
-      { id: 'n5', kind: 'promote_swm', label: 'Share to Team (SWM)', x: 1070, y: 110 }
-    ],
-    edges: [
-      { id: 'e1', source: 'n1', target: 'n2' },
-      { id: 'e2', source: 'n2', target: 'n3' },
-      { id: 'e3', source: 'n3', target: 'n4' },
-      { id: 'e4', source: 'n4', target: 'n5' }
-    ]
-  },
-  {
-    id: 'n8n-task-board',
-    title: 'n8n Webhook → Stage WM → Create Task',
-    description: 'Receives events from n8n-nodes-origintrail-dkg, stages WM, and opens a Task.',
-    nodes: [
-      { id: 'n1', kind: 'trigger_webhook', label: 'n8n Inbound Webhook', x: 40, y: 110 },
-      { id: 'n2', kind: 'stage_wm', label: 'Stage Finding (WM)', x: 320, y: 110 },
-      { id: 'n3', kind: 'create_task', label: 'Create Kanban Task', x: 600, y: 110 }
-    ],
-    edges: [
-      { id: 'e1', source: 'n1', target: 'n2' },
-      { id: 'e2', source: 'n2', target: 'n3' }
-    ]
-  }
-]
-
 interface RichStepNodeData extends Record<string, unknown> {
   stepNumber: number
   kind: WorkflowGraphNodeDto['kind']
   label: string
   description: string
   assigneeName: string
+  channel: WorkflowChannelKind
+  targetAccount: string
+  schedule: string
   runStatus?: 'completed' | 'awaiting_approval' | 'skipped'
 }
 
 function WorkflowStepCard({ data, selected }: NodeProps) {
   const d = data as RichStepNodeData
   const meta = STEP_META_BY_KIND.get(d.kind) ?? STEP_PALETTE[3]!
+  const chOpt = CHANNEL_OPTIONS.find((c) => c.id === d.channel)
+  const schedLabel = SCHEDULE_OPTIONS.find((s) => s.id === d.schedule)?.label
   const statusColor =
     d.runStatus === 'completed'
       ? '#16a34a'
@@ -203,7 +73,8 @@ function WorkflowStepCard({ data, selected }: NodeProps) {
 
   return (
     <div
-      className="rounded-[10px] border-2 shadow-sm w-[232px] text-left transition-all"
+      title={`${d.label} — ${d.description} (Click to edit owner, target channel/handle, schedule, or delete)`}
+      className="rounded-[10px] border-2 shadow-sm w-[244px] text-left transition-all"
       style={{
         backgroundColor: 'var(--surface-1)',
         borderColor: selected ? '#ffffff' : statusColor ?? meta.color,
@@ -220,7 +91,7 @@ function WorkflowStepCard({ data, selected }: NodeProps) {
         <span>
           {d.stepNumber}. {meta.category}
         </span>
-        {d.runStatus && (
+        {d.runStatus ? (
           <span
             className="px-1.5 py-0.2 rounded-full text-[9px] text-white"
             style={{ backgroundColor: statusColor ?? meta.color }}
@@ -231,7 +102,9 @@ function WorkflowStepCard({ data, selected }: NodeProps) {
                 ? '⏳ Approve'
                 : 'Skipped'}
           </span>
-        )}
+        ) : d.schedule && d.schedule !== 'manual' ? (
+          <span className="px-1.5 py-0.2 rounded bg-black/20 text-[9px] normal-case">{schedLabel ?? d.schedule}</span>
+        ) : null}
       </div>
 
       {/* Main Content */}
@@ -242,11 +115,21 @@ function WorkflowStepCard({ data, selected }: NodeProps) {
         <div className="text-[10px] leading-snug line-clamp-2" style={{ color: 'var(--text-secondary)' }}>
           {d.description}
         </div>
+        {d.channel && d.channel !== 'internal' && (
+          <div
+            className="px-2 py-0.5 rounded border text-[10px] font-mono truncate"
+            style={{ backgroundColor: 'var(--surface-2)', borderColor: 'var(--border)', color: 'var(--accent)' }}
+          >
+            {chOpt?.badge ?? d.channel} {d.targetAccount || chOpt?.label}
+          </div>
+        )}
         <div
           className="pt-1 border-t flex items-center justify-between text-[10px]"
           style={{ borderColor: 'var(--border)', color: 'var(--text-disabled)' }}
         >
-          <span className="truncate">Owner: <strong style={{ color: 'var(--text-secondary)' }}>{d.assigneeName}</strong></span>
+          <span className="truncate">
+            Owner: <strong style={{ color: 'var(--text-secondary)' }}>{d.assigneeName}</strong>
+          </span>
         </div>
       </div>
 
@@ -276,17 +159,23 @@ function toFlowNodes(
         : n.kind === 'agent_triage' || n.kind === 'stage_wm' || n.kind === 'pin_whiteboard'
           ? defaultAgentName
           : meta.defaultActor
+    const channel = (typeof cfg.channel === 'string' ? cfg.channel : 'internal') as WorkflowChannelKind
+    const targetAccount = typeof cfg.targetAccount === 'string' ? cfg.targetAccount : ''
+    const schedule = typeof cfg.schedule === 'string' ? cfg.schedule : 'manual'
 
     return {
       id: n.id,
       type: 'stepCard',
-      position: { x: n.x ?? 40 + idx * 270, y: n.y ?? 110 },
+      position: { x: n.x ?? 30 + idx * 270, y: n.y ?? 110 },
       data: {
         stepNumber: idx + 1,
         kind: n.kind,
         label: n.label,
         description,
         assigneeName,
+        channel,
+        targetAccount,
+        schedule,
         runStatus: statusByNode.get(n.id)
       } satisfies RichStepNodeData
     }
@@ -391,7 +280,10 @@ export function WorkflowsView(props: WorkflowsViewProps) {
         kind,
         label,
         description: meta.defaultDesc,
-        assigneeName: kind === 'agent_triage' || kind === 'stage_wm' ? defaultAgentName : meta.defaultActor
+        assigneeName: kind === 'agent_triage' || kind === 'stage_wm' ? defaultAgentName : meta.defaultActor,
+        channel: kind === 'n8n_webhook' ? 'x.com' : 'internal',
+        targetAccount: '',
+        schedule: 'manual'
       } satisfies RichStepNodeData
     }
     const prevLast = rfNodes[rfNodes.length - 1]
@@ -448,7 +340,10 @@ export function WorkflowsView(props: WorkflowsViewProps) {
           y: Math.round(n.position.y),
           config: {
             description: d.description,
-            assigneeName: d.assigneeName
+            assigneeName: d.assigneeName,
+            channel: d.channel,
+            targetAccount: d.targetAccount,
+            schedule: d.schedule
           }
         }
       })
@@ -716,19 +611,25 @@ export function WorkflowsView(props: WorkflowsViewProps) {
 
           <div className="space-y-1.5">
             <h2 className="text-[10px] uppercase tracking-wider font-semibold" style={{ color: 'var(--text-disabled)' }}>
-              Starter Templates
+              Ready-to-Use Pipelines ({STARTER_TEMPLATES.length})
             </h2>
             {STARTER_TEMPLATES.map((tpl) => (
               <button
                 key={tpl.id}
                 type="button"
                 disabled={busy}
+                title={`${tpl.title} — ${tpl.description}`}
                 onClick={() => void createFromTemplate(tpl)}
-                className="w-full text-left rounded-[8px] border p-2 text-[11px] space-y-0.5 cursor-pointer"
+                className="w-full text-left rounded-[8px] border p-2 text-[11px] space-y-1 cursor-pointer hover:opacity-90"
                 style={{ backgroundColor: 'var(--surface-2)', borderColor: 'var(--border)' }}
               >
-                <div className="font-semibold">{tpl.title}</div>
-                <div className="text-[10px]" style={{ color: 'var(--text-secondary)' }}>
+                <div className="flex items-center justify-between gap-1">
+                  <span className="font-semibold leading-snug">{tpl.title}</span>
+                  <span className="px-1.5 py-0.2 rounded border text-[9px] uppercase shrink-0" style={{ borderColor: 'var(--border)', color: 'var(--accent)' }}>
+                    {tpl.badge}
+                  </span>
+                </div>
+                <div className="text-[10px] leading-snug line-clamp-2" style={{ color: 'var(--text-secondary)' }}>
                   {tpl.description}
                 </div>
               </button>
@@ -752,57 +653,108 @@ export function WorkflowsView(props: WorkflowsViewProps) {
             </div>
           ) : (
             <>
-              {/* Selected Step Inspector Bar (Rename, Description, Assign Agent, Delete) */}
+              {/* Selected Step Inspector Bar (Rename, Description, Owner, Channel, Target Account/Handle, Schedule, Delete) */}
               {selectedData && selectedNode && (
                 <div
-                  className="px-3 py-2 border-b flex flex-wrap items-center gap-2 text-xs shrink-0"
+                  className="px-3 py-2 border-b space-y-2 text-xs shrink-0"
                   style={{ backgroundColor: 'var(--surface-2)', borderColor: 'var(--border)' }}
                 >
-                  <span className="text-[10px] uppercase font-bold" style={{ color: 'var(--accent)' }}>
-                    Step {selectedData.stepNumber}
-                  </span>
-                  <input
-                    type="text"
-                    aria-label="Step title"
-                    value={selectedData.label}
-                    onChange={(e) => updateSelectedNodeData({ label: e.target.value })}
-                    placeholder="Step title…"
-                    className="w-44 rounded-[5px] border px-2 py-1 text-xs"
-                    style={{ backgroundColor: 'var(--surface-1)', borderColor: 'var(--border)', color: 'var(--text-primary)' }}
-                  />
-                  <input
-                    type="text"
-                    aria-label="Step description"
-                    value={selectedData.description}
-                    onChange={(e) => updateSelectedNodeData({ description: e.target.value })}
-                    placeholder="What this step does…"
-                    className="flex-1 min-w-[180px] rounded-[5px] border px-2 py-1 text-xs"
-                    style={{ backgroundColor: 'var(--surface-1)', borderColor: 'var(--border)', color: 'var(--text-primary)' }}
-                  />
-                  <select
-                    aria-label="Assign step owner"
-                    value={selectedData.assigneeName}
-                    onChange={(e) => updateSelectedNodeData({ assigneeName: e.target.value })}
-                    className="rounded-[5px] border px-2 py-1 text-xs"
-                    style={{ backgroundColor: 'var(--surface-1)', borderColor: 'var(--border)', color: 'var(--text-primary)' }}
-                  >
-                    <option value="Human Curator">👤 Human Curator</option>
-                    <option value="AI Agent (unassigned)">🤖 Any AI Agent</option>
-                    {members.map((m) => (
-                      <option key={m.membershipId} value={m.displayName}>
-                        {m.kind === 'agent' ? '🤖 ' : '👤 '}
-                        {m.displayName}
-                      </option>
-                    ))}
-                  </select>
-                  <button
-                    type="button"
-                    onClick={() => deleteSelectedNode(selectedNode.id)}
-                    className="px-2.5 py-1 rounded-[5px] border text-xs font-medium cursor-pointer"
-                    style={{ borderColor: 'var(--danger)', color: 'var(--danger)' }}
-                  >
-                    Delete Step
-                  </button>
+                  <div className="flex flex-wrap items-center gap-2">
+                    <span className="text-[10px] uppercase font-bold" style={{ color: 'var(--accent)' }}>
+                      Step {selectedData.stepNumber}
+                    </span>
+                    <input
+                      type="text"
+                      aria-label="Step title"
+                      title="Short name of this workflow step"
+                      value={selectedData.label}
+                      onChange={(e) => updateSelectedNodeData({ label: e.target.value })}
+                      placeholder="Step title…"
+                      className="w-44 rounded-[5px] border px-2 py-1 text-xs"
+                      style={{ backgroundColor: 'var(--surface-1)', borderColor: 'var(--border)', color: 'var(--text-primary)' }}
+                    />
+                    <input
+                      type="text"
+                      aria-label="Step description"
+                      title="Explain what the human or AI agent does in this step"
+                      value={selectedData.description}
+                      onChange={(e) => updateSelectedNodeData({ description: e.target.value })}
+                      placeholder="What this step does…"
+                      className="flex-1 min-w-[180px] rounded-[5px] border px-2 py-1 text-xs"
+                      style={{ backgroundColor: 'var(--surface-1)', borderColor: 'var(--border)', color: 'var(--text-primary)' }}
+                    />
+                    <select
+                      aria-label="Assign step owner"
+                      title="Select which AI agent or human teammate owns this step"
+                      value={selectedData.assigneeName}
+                      onChange={(e) => updateSelectedNodeData({ assigneeName: e.target.value })}
+                      className="rounded-[5px] border px-2 py-1 text-xs"
+                      style={{ backgroundColor: 'var(--surface-1)', borderColor: 'var(--border)', color: 'var(--text-primary)' }}
+                    >
+                      <option value="Human Curator">👤 Human Curator</option>
+                      <option value="AI Agent (unassigned)">🤖 Any AI Agent</option>
+                      {members.map((m) => (
+                        <option key={m.membershipId} value={m.displayName}>
+                          {m.kind === 'agent' ? '🤖 ' : '👤 '}
+                          {m.displayName}
+                        </option>
+                      ))}
+                    </select>
+                    <button
+                      type="button"
+                      title="Remove this step and its connections from the workflow"
+                      onClick={() => deleteSelectedNode(selectedNode.id)}
+                      className="px-2.5 py-1 rounded-[5px] border text-xs font-medium cursor-pointer"
+                      style={{ borderColor: 'var(--danger)', color: 'var(--danger)' }}
+                    >
+                      Delete Step
+                    </button>
+                  </div>
+
+                  {/* Target Platform / Account Handle / Schedule Row */}
+                  <div className="flex flex-wrap items-center gap-2">
+                    <select
+                      aria-label="Target channel"
+                      title="Where this step delivers or executes (X.com, Email, Sidekick Reminder, GitHub PR, Slack/Telegram, n8n)"
+                      value={selectedData.channel}
+                      onChange={(e) => updateSelectedNodeData({ channel: e.target.value as WorkflowChannelKind })}
+                      className="rounded-[5px] border px-2 py-1 text-xs"
+                      style={{ backgroundColor: 'var(--surface-1)', borderColor: 'var(--border)', color: 'var(--text-primary)' }}
+                    >
+                      {CHANNEL_OPTIONS.map((ch) => (
+                        <option key={ch.id} value={ch.id}>
+                          {ch.badge} · {ch.label}
+                        </option>
+                      ))}
+                    </select>
+                    <input
+                      type="text"
+                      aria-label="Target account or handle"
+                      title="Target username/handle (e.g. @opendkg_org), email (team@opendkg.org), or repo (OpenDKG/DKG-Wiki). API keys/logins stay safely in your connected n8n/gh/agent vault — never plain-text passwords."
+                      value={selectedData.targetAccount}
+                      onChange={(e) => updateSelectedNodeData({ targetAccount: e.target.value })}
+                      placeholder={
+                        CHANNEL_OPTIONS.find((c) => c.id === selectedData.channel)?.placeholder ??
+                        '@handle, email, or repo…'
+                      }
+                      className="flex-1 min-w-[200px] rounded-[5px] border px-2 py-1 text-xs font-mono"
+                      style={{ backgroundColor: 'var(--surface-1)', borderColor: 'var(--border)', color: 'var(--text-primary)' }}
+                    />
+                    <select
+                      aria-label="Step schedule"
+                      title="Run manually, on a daily/weekly schedule, or when an event arrives"
+                      value={selectedData.schedule}
+                      onChange={(e) => updateSelectedNodeData({ schedule: e.target.value })}
+                      className="rounded-[5px] border px-2 py-1 text-xs"
+                      style={{ backgroundColor: 'var(--surface-1)', borderColor: 'var(--border)', color: 'var(--text-primary)' }}
+                    >
+                      {SCHEDULE_OPTIONS.map((sc) => (
+                        <option key={sc.id} value={sc.id}>
+                          ⏱ {sc.label}
+                        </option>
+                      ))}
+                    </select>
+                  </div>
                 </div>
               )}
 

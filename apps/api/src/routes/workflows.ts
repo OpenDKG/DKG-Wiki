@@ -136,6 +136,55 @@ function nodeToWorkflow(node: {
 export function buildN8nExport(wf: WorkflowRecord, baseUrl = 'http://127.0.0.1:3929'): Record<string, unknown> {
   const n8nNodes = wf.nodes.map((node, idx) => {
     const pos: [number, number] = [Math.round(node.x || 120 + idx * 240), Math.round(node.y || 220)]
+    const cfg = (node.config ?? {}) as Record<string, unknown>
+    const channel = typeof cfg.channel === 'string' ? cfg.channel : ''
+    const targetAccount = typeof cfg.targetAccount === 'string' ? cfg.targetAccount : ''
+    const schedule = typeof cfg.schedule === 'string' ? cfg.schedule : ''
+
+    if ((schedule === 'daily_09' || schedule === 'weekly_mon') && node.kind === 'trigger_webhook') {
+      return {
+        id: node.id,
+        name: node.label || 'Schedule Trigger',
+        type: 'n8n-nodes-base.scheduleTrigger',
+        typeVersion: 1.2,
+        position: pos,
+        parameters: {
+          rule: {
+            interval: [
+              schedule === 'daily_09'
+                ? { field: 'days', triggerAtHour: 9 }
+                : { field: 'weeks', triggerAtDay: [1], triggerAtHour: 9 }
+            ]
+          }
+        }
+      }
+    }
+    if (channel === 'email' && node.kind === 'n8n_webhook') {
+      return {
+        id: node.id,
+        name: node.label || 'Send Team Email',
+        type: 'n8n-nodes-base.emailSend',
+        typeVersion: 2.1,
+        position: pos,
+        parameters: {
+          toEmail: targetAccount || 'team@opendkg.org',
+          subject: `OpenDKG Daily Plan: ${wf.title}`
+        }
+      }
+    }
+    if (channel === 'x.com' && node.kind === 'n8n_webhook') {
+      return {
+        id: node.id,
+        name: node.label || 'Publish to X.com',
+        type: 'n8n-nodes-base.twitter',
+        typeVersion: 2,
+        position: pos,
+        parameters: {
+          text: '={{ $json.draftText }}',
+          additionalFields: { accountHandle: targetAccount || '@opendkg_org' }
+        }
+      }
+    }
     if (node.kind === 'stage_wm') {
       return {
         id: node.id,
@@ -840,6 +889,12 @@ export async function handleWorkflowRoutes(ctx: WorkflowRouteContext): Promise<b
         continue
       }
 
+      const cfg = (node.config ?? {}) as Record<string, unknown>
+      const channel = typeof cfg.channel === 'string' ? cfg.channel : ''
+      const targetAccount = typeof cfg.targetAccount === 'string' ? cfg.targetAccount : ''
+      const schedule = typeof cfg.schedule === 'string' ? cfg.schedule : ''
+      const targetTag = channel && channel !== 'internal' ? ` [${channel}${targetAccount ? `: ${targetAccount}` : ''}]` : ''
+
       steps.push({
         nodeId: node.id,
         kind: node.kind,
@@ -847,10 +902,12 @@ export async function handleWorkflowRoutes(ctx: WorkflowRouteContext): Promise<b
         status: 'completed',
         detail:
           node.kind === 'promote_swm'
-            ? 'Curator-approved promotion to Shared Working Memory recorded.'
+            ? `Curator-approved promotion to Shared Working Memory recorded${targetTag}.`
             : node.kind === 'anchor_vm'
-              ? 'Curator-approved Verified Memory anchor queued.'
-              : `Executed ${node.kind} step.`,
+              ? `Curator-approved Verified Memory anchor queued${targetTag}.`
+              : node.kind === 'n8n_webhook'
+                ? `Prepared delivery payload${targetTag}${schedule ? ` (${schedule})` : ''}. Ready for connected agent/n8n runner.`
+                : `Executed ${node.kind} step${targetTag}.`,
         timestamp: ts
       })
     }
