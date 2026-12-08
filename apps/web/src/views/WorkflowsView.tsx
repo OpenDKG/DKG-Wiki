@@ -276,22 +276,95 @@ export function WorkflowsView(props: WorkflowsViewProps) {
   const [rightTab, setRightTab] = useState<'chief' | 'trace' | 'n8n'>('chief')
   const [chiefGoal, setChiefGoal] = useState('')
   const [chiefRefineInput, setChiefRefineInput] = useState('')
+  const [chiefChatOpen, setChiefChatOpen] = useState(true)
+  const [chiefHarnessLabel, setChiefHarnessLabel] = useState<string>('Local Harness')
+  const [undoStack, setUndoStack] = useState<Array<{ nodes: Node[]; edges: Edge[] }>>([])
+  const [redoStack, setRedoStack] = useState<Array<{ nodes: Node[]; edges: Edge[] }>>([])
   const [latestRun, setLatestRun] = useState<WorkflowRunDto | null>(null)
   const [n8nExportJson, setN8nExportJson] = useState<string>('')
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState<string | null>(null)
   const [notice, setNotice] = useState<string | null>(null)
   const rfInstanceRef = useRef<ReactFlowInstance | null>(null)
+  const rfNodesRef = useRef<Node[]>([])
+  const rfEdgesRef = useRef<Edge[]>([])
+  rfNodesRef.current = rfNodes
+  rfEdgesRef.current = rfEdges
 
   const members = props.members ?? []
   const agents = useMemo(() => members.filter((m) => m.kind === 'agent'), [members])
   const defaultAgentName = agents[0]?.displayName ?? 'AI Agent (unassigned)'
 
+  const pushUndoSnapshot = useCallback(() => {
+    setUndoStack((prev) => [...prev.slice(-39), { nodes: rfNodesRef.current, edges: rfEdgesRef.current }])
+    setRedoStack([])
+  }, [])
+
+  const handleUndo = useCallback(() => {
+    setUndoStack((prev) => {
+      if (prev.length === 0) return prev
+      const snap = prev[prev.length - 1]!
+      setRedoStack((r) => [...r.slice(-39), { nodes: rfNodesRef.current, edges: rfEdgesRef.current }])
+      setRfNodes(snap.nodes)
+      setRfEdges(snap.edges)
+      setNotice('Undid last workflow change.')
+      return prev.slice(0, -1)
+    })
+  }, [setRfNodes, setRfEdges])
+
+  const handleRedo = useCallback(() => {
+    setRedoStack((prev) => {
+      if (prev.length === 0) return prev
+      const snap = prev[prev.length - 1]!
+      setUndoStack((u) => [...u.slice(-39), { nodes: rfNodesRef.current, edges: rfEdgesRef.current }])
+      setRfNodes(snap.nodes)
+      setRfEdges(snap.edges)
+      setNotice('Redid workflow change.')
+      return prev.slice(0, -1)
+    })
+  }, [setRfNodes, setRfEdges])
+
+  useEffect(() => {
+    const onKeyDown = (ev: KeyboardEvent) => {
+      const tag = (ev.target as HTMLElement | null)?.tagName
+      if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT') return
+      if ((ev.ctrlKey || ev.metaKey) && ev.key.toLowerCase() === 'z' && !ev.shiftKey) {
+        ev.preventDefault()
+        handleUndo()
+      } else if (
+        (ev.ctrlKey || ev.metaKey) &&
+        (ev.key.toLowerCase() === 'y' || (ev.key.toLowerCase() === 'z' && ev.shiftKey))
+      ) {
+        ev.preventDefault()
+        handleRedo()
+      }
+    }
+    window.addEventListener('keydown', onKeyDown)
+    return () => window.removeEventListener('keydown', onKeyDown)
+  }, [handleUndo, handleRedo])
+
+  useEffect(() => {
+    void props.api
+      .getChiefStatus()
+      .then((st) => {
+        if (st.activeHarnessId) {
+          setChiefHarnessLabel(
+            st.selectedModel ? `${st.activeHarnessId} · ${st.selectedModel}` : st.activeHarnessId
+          )
+        } else if (st.connectedHarnesses.length > 0) {
+          const first = st.connectedHarnesses[0]!
+          setChiefHarnessLabel(first.model ? `${first.name} · ${first.model}` : first.name)
+        }
+      })
+      .catch(() => undefined)
+  }, [props.api])
+
   const handleInlineNodeChange = useCallback(
     (nodeId: string, patch: Partial<RichStepNodeData>) => {
+      pushUndoSnapshot()
       setRfNodes((nds) => nds.map((n) => (n.id === nodeId ? { ...n, data: { ...n.data, ...patch } } : n)))
     },
-    [setRfNodes]
+    [setRfNodes, pushUndoSnapshot]
   )
 
   const selectWorkflow = useCallback(
@@ -301,6 +374,8 @@ export function WorkflowsView(props: WorkflowsViewProps) {
       setLatestRun(run)
       setRfNodes(toFlowNodes(wf.nodes, run, defaultAgentName, handleInlineNodeChange))
       setRfEdges(toFlowEdges(wf.edges))
+      setUndoStack([])
+      setRedoStack([])
       setSelectedNodeId(null)
       setNodeMenu(null)
       setN8nExportJson('')
@@ -351,6 +426,7 @@ export function WorkflowsView(props: WorkflowsViewProps) {
   }
 
   const addStepNode = (kind: WorkflowGraphNodeDto['kind'], label: string, dropPos?: { x: number; y: number }) => {
+    pushUndoSnapshot()
     const meta = STEP_META_BY_KIND.get(kind) ?? STEP_PALETTE[3]!
     const id = `n_${Date.now().toString(36).slice(-5)}`
     const x = dropPos ? Math.round(dropPos.x) : 40 + rfNodes.length * 270
@@ -384,6 +460,7 @@ export function WorkflowsView(props: WorkflowsViewProps) {
   const duplicateNode = (nodeId: string) => {
     const orig = rfNodes.find((n) => n.id === nodeId)
     if (!orig) return
+    pushUndoSnapshot()
     const id = `n_${Date.now().toString(36).slice(-5)}`
     const clone: Node = {
       ...orig,
@@ -420,6 +497,7 @@ export function WorkflowsView(props: WorkflowsViewProps) {
     (nodeId?: string) => {
       const targetId = nodeId ?? selectedNodeId
       if (!targetId) return
+      pushUndoSnapshot()
       setRfNodes((nds) =>
         nds
           .filter((n) => n.id !== targetId)
@@ -428,7 +506,7 @@ export function WorkflowsView(props: WorkflowsViewProps) {
       setRfEdges((eds) => eds.filter((e) => e.source !== targetId && e.target !== targetId))
       setSelectedNodeId(null)
     },
-    [selectedNodeId, setRfNodes, setRfEdges]
+    [selectedNodeId, setRfNodes, setRfEdges, pushUndoSnapshot]
   )
 
   const updateSelectedNodeData = (patch: Partial<RichStepNodeData>) => {
@@ -440,9 +518,10 @@ export function WorkflowsView(props: WorkflowsViewProps) {
 
   const onConnect = useCallback(
     (connection: Connection) => {
+      pushUndoSnapshot()
       setRfEdges((eds) => addEdge({ ...connection, animated: true, style: { stroke: '#6366f1', strokeWidth: 2 } }, eds))
     },
-    [setRfEdges]
+    [setRfEdges, pushUndoSnapshot]
   )
 
   const saveCurrentWorkflow = async (): Promise<WorkflowRecordDto | null> => {
@@ -547,13 +626,18 @@ export function WorkflowsView(props: WorkflowsViewProps) {
     setNotice(null)
     setChiefRefineInput('')
     try {
+      pushUndoSnapshot()
       const res = await props.api.chiefRefineWorkflow(activeWf.id, text)
       setActiveWf(res.workflow)
       setWorkflows((prev) => prev.map((w) => (w.id === res.workflow.id ? res.workflow : w)))
       setRfNodes(toFlowNodes(res.workflow.nodes, latestRun, defaultAgentName, handleInlineNodeChange))
       setRfEdges(toFlowEdges(res.workflow.edges))
-      setRightTab('chief')
-      setNotice(`Chief updated project: ${res.actions.join(' · ')}`)
+      if (res.engineLabel) setChiefHarnessLabel(res.engineLabel)
+      setNotice(
+        res.actions.length > 0
+          ? `Chief updated workflow: ${res.actions.join(' · ')}`
+          : 'Chief replied in workflow chat below.'
+      )
       await props.onWorkspaceChanged()
     } catch (err) {
       setError(formatErrorSentence(err))
@@ -598,6 +682,28 @@ export function WorkflowsView(props: WorkflowsViewProps) {
         <div className="flex flex-wrap items-center gap-2">
           {activeWf && (
             <>
+              <button
+                type="button"
+                disabled={undoStack.length === 0}
+                onClick={handleUndo}
+                title="Undo last workflow change (Ctrl+Z)"
+                aria-label="Undo workflow change"
+                className="px-2 py-1 rounded-[6px] border text-xs cursor-pointer disabled:opacity-40"
+                style={{ borderColor: 'var(--border)', color: 'var(--text-primary)' }}
+              >
+                ↶ Undo{undoStack.length > 0 ? ` (${undoStack.length})` : ''}
+              </button>
+              <button
+                type="button"
+                disabled={redoStack.length === 0}
+                onClick={handleRedo}
+                title="Redo workflow change (Ctrl+Y)"
+                aria-label="Redo workflow change"
+                className="px-2 py-1 rounded-[6px] border text-xs cursor-pointer disabled:opacity-40"
+                style={{ borderColor: 'var(--border)', color: 'var(--text-primary)' }}
+              >
+                ↷ Redo
+              </button>
               <button
                 type="button"
                 disabled={busy}
@@ -920,7 +1026,7 @@ export function WorkflowsView(props: WorkflowsViewProps) {
                     setSelectedNodeId(null)
                     setNodeMenu(null)
                   }}
-                  deleteKeyCode={['Backspace', 'Delete']}
+                  deleteKeyCode="Delete"
                   fitView
                 >
                   <Background gap={20} size={1} />
@@ -975,6 +1081,109 @@ export function WorkflowsView(props: WorkflowsViewProps) {
                     </div>
                   )
                 })()}
+              </div>
+
+              {/* Interactive Chief Workflow Chat directly below the Canvas */}
+              <div
+                className="border-t flex flex-col shrink-0"
+                style={{
+                  backgroundColor: 'var(--surface-1)',
+                  borderColor: 'var(--border)',
+                  height: chiefChatOpen ? '210px' : '36px'
+                }}
+              >
+                <div
+                  className="px-3 h-9 flex items-center justify-between gap-2 border-b shrink-0"
+                  style={{ backgroundColor: 'var(--surface-2)', borderColor: 'var(--border)' }}
+                >
+                  <div className="flex items-center gap-2 min-w-0">
+                    <span className="text-xs font-semibold">🤖 Chief Workflow Chat</span>
+                    <span
+                      className="px-1.5 py-0.5 rounded border text-[10px] font-mono truncate max-w-[240px]"
+                      style={{ borderColor: 'var(--border)', color: 'var(--accent)', backgroundColor: 'var(--surface-1)' }}
+                      title="Connected local AI harness powering Chief"
+                    >
+                      Harness: {chiefHarnessLabel}
+                    </span>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => setChiefChatOpen((v) => !v)}
+                    title={chiefChatOpen ? 'Collapse Chief Chat' : 'Expand Chief Chat'}
+                    className="w-6 h-6 rounded border flex items-center justify-center text-xs font-bold cursor-pointer"
+                    style={{ borderColor: 'var(--border)', color: 'var(--text-secondary)' }}
+                  >
+                    {chiefChatOpen ? '−' : '+'}
+                  </button>
+                </div>
+
+                {chiefChatOpen && (
+                  <>
+                    <div className="flex-1 overflow-y-auto px-3 py-2 space-y-1.5 text-xs">
+                      {(activeWf.chiefHistory ?? []).length === 0 ? (
+                        <div className="text-[11px]" style={{ color: 'var(--text-secondary)' }}>
+                          Chat directly with Chief about this workflow — e.g.{' '}
+                          <span className="font-mono">"dodaj korak za X.com @opendkg svaki dan u 9h"</span>,{' '}
+                          <span className="font-mono">"obriši korak 2"</span>, or{' '}
+                          <span className="font-mono">"promeni nalog u team@opendkg.org"</span>.
+                        </div>
+                      ) : (
+                        (activeWf.chiefHistory ?? []).map((msg) => (
+                          <div
+                            key={msg.id}
+                            className={`flex ${msg.role === 'user' ? 'justify-end' : 'justify-start'}`}
+                          >
+                            <div
+                              className="max-w-[85%] rounded-[8px] border px-2.5 py-1.5 whitespace-pre-wrap leading-snug"
+                              style={{
+                                backgroundColor:
+                                  msg.role === 'user' ? 'rgba(99, 102, 241, 0.14)' : 'var(--surface-2)',
+                                borderColor: msg.role === 'user' ? 'var(--accent)' : 'var(--border)'
+                              }}
+                            >
+                              <span
+                                className="text-[10px] font-semibold uppercase mr-1.5"
+                                style={{ color: msg.role === 'user' ? 'var(--accent)' : 'var(--text-disabled)' }}
+                              >
+                                {msg.role === 'user' ? 'You:' : 'Chief:'}
+                              </span>
+                              <span>{msg.text}</span>
+                            </div>
+                          </div>
+                        ))
+                      )}
+                    </div>
+                    <form
+                      onSubmit={(e) => {
+                        e.preventDefault()
+                        void handleChiefRefine()
+                      }}
+                      className="px-3 py-1.5 border-t flex items-center gap-2 shrink-0"
+                      style={{ borderColor: 'var(--border)', backgroundColor: 'var(--surface-2)' }}
+                    >
+                      <input
+                        type="text"
+                        value={chiefRefineInput}
+                        onChange={(e) => setChiefRefineInput(e.target.value)}
+                        placeholder="Talk to Chief: add step, remove step #2, set @handle, assign agent, or give feedback…"
+                        className="flex-1 rounded-[6px] border px-2.5 py-1 text-xs"
+                        style={{
+                          backgroundColor: 'var(--surface-1)',
+                          borderColor: 'var(--border)',
+                          color: 'var(--text-primary)'
+                        }}
+                      />
+                      <button
+                        type="submit"
+                        disabled={busy || !chiefRefineInput.trim()}
+                        className="px-3 py-1 rounded-[6px] text-xs font-semibold text-white cursor-pointer disabled:opacity-50"
+                        style={{ backgroundColor: 'var(--accent)' }}
+                      >
+                        {busy ? 'Thinking…' : 'Send to Chief'}
+                      </button>
+                    </form>
+                  </>
+                )}
               </div>
             </>
           )}

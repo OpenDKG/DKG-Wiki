@@ -68,6 +68,8 @@ export function App() {
   const [radar, setRadar] = useState<RadarEntry[]>([])
 
   const [route, setRoute] = useState<AppRoute>(() => parseRoute(window.location.pathname))
+  const [navHistory, setNavHistory] = useState<AppRoute[]>(() => [parseRoute(window.location.pathname)])
+  const [navIndex, setNavIndex] = useState(0)
   const [sidebarCollapsed, setSidebarCollapsed] = useState(false)
   const [paletteOpen, setPaletteOpen] = useState(false)
   const [shortcutsOpen, setShortcutsOpen] = useState(false)
@@ -108,7 +110,39 @@ export function App() {
       window.history.pushState({}, '', path)
     }
     setRoute(next)
-  }, [])
+    setNavHistory((prev) => {
+      const sliced = prev.slice(0, navIndex + 1)
+      const last = sliced[sliced.length - 1]
+      if (last && routeToPath(last) === path) return prev
+      return [...sliced.slice(-49), next]
+    })
+    setNavIndex((idx) => Math.min(idx + 1, 49))
+  }, [navIndex])
+
+  const canGoBack = navIndex > 0
+  const canGoForward = navIndex < navHistory.length - 1
+
+  const goBack = useCallback(() => {
+    if (navIndex <= 0) return
+    const nextIdx = navIndex - 1
+    const target = navHistory[nextIdx]
+    if (!target) return
+    const path = routeToPath(target)
+    if (window.location.pathname !== path) window.history.pushState({}, '', path)
+    setNavIndex(nextIdx)
+    setRoute(target)
+  }, [navHistory, navIndex])
+
+  const goForward = useCallback(() => {
+    if (navIndex >= navHistory.length - 1) return
+    const nextIdx = navIndex + 1
+    const target = navHistory[nextIdx]
+    if (!target) return
+    const path = routeToPath(target)
+    if (window.location.pathname !== path) window.history.pushState({}, '', path)
+    setNavIndex(nextIdx)
+    setRoute(target)
+  }, [navHistory, navIndex])
 
   const loadWorkspaceData = useCallback(
     async (client: ApiClient, wsId: string) => {
@@ -426,6 +460,10 @@ export function App() {
           })
         }}
         onOpenPalette={() => setPaletteOpen(true)}
+        canGoBack={canGoBack}
+        canGoForward={canGoForward}
+        onGoBack={goBack}
+        onGoForward={goForward}
         onToggleTheme={() => setTheme((prev) => (prev === 'dark' ? 'light' : 'dark'))}
         onToggleShortcuts={() => setShortcutsOpen((prev) => !prev)}
         onSignOut={() => {

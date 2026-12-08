@@ -1561,10 +1561,18 @@ export class ApiClient {
     })
   }
 
+  getChiefStatus(): Promise<{
+    activeHarnessId: string | null
+    selectedModel: string | null
+    connectedHarnesses: Array<{ id: string; name: string; running: boolean; model: string | null }>
+  }> {
+    return this.request('/api/v1/workflows/chief-status')
+  }
+
   chiefRefineWorkflow(
     workflowId: string,
     instruction: string
-  ): Promise<{ ok: boolean; workflow: WorkflowRecordDto; actions: string[] }> {
+  ): Promise<{ ok: boolean; workflow: WorkflowRecordDto; actions: string[]; engineLabel?: string }> {
     return this.request(`/api/v1/workflows/${encodeURIComponent(workflowId)}/chief-refine`, {
       method: 'POST',
       body: JSON.stringify({ instruction })

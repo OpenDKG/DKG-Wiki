@@ -11,6 +11,10 @@ interface TopbarProps {
   theme: 'dark' | 'light'
   streamStatus: StreamStatus
   streamGapNotice: string | null
+  canGoBack?: boolean
+  canGoForward?: boolean
+  onGoBack?: () => void
+  onGoForward?: () => void
   onToggleSidebar: () => void
   onOpenPalette: () => void
   onToggleTheme: () => void
@@ -43,6 +47,33 @@ export function Topbar(props: TopbarProps) {
         >
           <SidebarToggleIcon size={15} />
         </button>
+
+        {props.onGoBack && props.onGoForward && (
+          <div className="flex items-center gap-1" role="group" aria-label="History navigation">
+            <button
+              type="button"
+              onClick={props.onGoBack}
+              disabled={!props.canGoBack}
+              aria-label="Go back"
+              title="Go back (previous view)"
+              className="px-2 py-1 rounded-[6px] border text-xs font-semibold cursor-pointer hover:opacity-80 disabled:opacity-35 disabled:cursor-default"
+              style={{ borderColor: 'var(--border)', color: 'var(--text-secondary)' }}
+            >
+              ←
+            </button>
+            <button
+              type="button"
+              onClick={props.onGoForward}
+              disabled={!props.canGoForward}
+              aria-label="Go forward"
+              title="Go forward (next view)"
+              className="px-2 py-1 rounded-[6px] border text-xs font-semibold cursor-pointer hover:opacity-80 disabled:opacity-35 disabled:cursor-default"
+              style={{ borderColor: 'var(--border)', color: 'var(--text-secondary)' }}
+            >
+              →
+            </button>
+          </div>
+        )}
 
         <nav aria-label="Breadcrumb" className="flex items-center gap-1.5 text-sm truncate">
           <span className="font-medium truncate">{props.workspaceName}</span>
