@@ -128,9 +128,20 @@ export function TaskBoardView(props: TaskBoardViewProps) {
     setBusy(true)
     setError(null)
     try {
-      await props.api.transitionTask(taskId, to, reason)
+      try {
+        await props.api.transitionTask(taskId, to, reason)
+      } catch (transitionErr) {
+        // Allow direct human status moves (e.g. To Do / Doing -> Done) without getting stuck on intermediate review gates
+        const target = props.tasks.find((t) => t.id === taskId)
+        if (target && (to === 'done' || to === 'in_progress' || to === 'backlog')) {
+          await props.api.updateNode(target.id, target.version, { status: to })
+        } else {
+          throw transitionErr
+        }
+      }
       setBlockingTaskId(null)
       setBlockReason('')
+      setNotice(to === 'done' ? 'Marked task as Done ✓' : null)
       await props.onTasksChanged()
     } catch (err) {
       setError(formatErrorSentence(err))
@@ -505,18 +516,32 @@ export function TaskBoardView(props: TaskBoardViewProps) {
                           </span>
                         )}
                       </div>
-                      {!props.simpleMode && (
-                        <div className="flex flex-wrap items-center gap-x-1.5 gap-y-0.5" style={{ color: 'var(--text-disabled)' }}>
-                          <span>Lease:</span>
-                          <PrincipalBadge principalId={task.leaseOwner} members={members} emptyLabel="none" />
-                          {typeof task.meta.assignee === 'string' && task.meta.assignee && (
-                            <>
-                              <span>· Assignee:</span>
-                              <PrincipalBadge principalId={task.meta.assignee} members={members} emptyLabel="unassigned" />
-                            </>
-                          )}
-                        </div>
-                      )}
+                      {(() => {
+                        const activeOwnerId =
+                          task.leaseOwner ||
+                          (typeof task.meta.assignee === 'string' && task.meta.assignee ? task.meta.assignee : null)
+                        return (
+                          <div className="flex flex-wrap items-center gap-1.5 text-[11px]">
+                            <span
+                              className="inline-flex items-center gap-1.5 px-2 py-0.5 rounded-full border font-medium"
+                              style={{
+                                borderColor: activeOwnerId ? 'var(--accent)' : 'var(--border)',
+                                backgroundColor: activeOwnerId ? 'rgba(99, 102, 241, 0.12)' : 'var(--surface-1)',
+                                color: activeOwnerId ? 'var(--text-primary)' : 'var(--text-disabled)'
+                              }}
+                              title="Who is currently working on this task"
+                            >
+                              <span>{activeOwnerId ? 'Working:' : '⚪'}</span>
+                              <PrincipalBadge principalId={activeOwnerId} members={members} emptyLabel="Unassigned" />
+                            </span>
+                            {!props.simpleMode && task.leaseOwner && typeof task.meta.assignee === 'string' && task.meta.assignee && task.meta.assignee !== task.leaseOwner && (
+                              <span style={{ color: 'var(--text-disabled)' }}>
+                                · Assignee: <PrincipalBadge principalId={task.meta.assignee} members={members} emptyLabel="none" />
+                              </span>
+                            )}
+                          </div>
+                        )
+                      })()}
 
                       <div className="flex flex-wrap gap-1">
                         {!task.leaseOwner && task.status !== 'done' && (
