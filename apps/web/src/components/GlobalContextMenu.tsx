@@ -1,0 +1,290 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+import { useEffect, useState } from 'react'
+import type { ApiClient } from '../api/client'
+
+interface GlobalContextMenuProps {
+  api: ApiClient | null
+  workspaceId: string
+  projectId: string
+  moduleId: string | null
+  onOpenPalette: () => void
+  onOpenSidekickChat: () => void
+  onNewPage: () => void
+  onWorkspaceChanged: () => Promise<void>
+}
+
+interface MenuState {
+  x: number
+  y: number
+  selectedText: string
+  editableEl: HTMLInputElement | HTMLTextAreaElement | null
+}
+
+export function GlobalContextMenu(props: GlobalContextMenuProps) {
+  const [menu, setMenu] = useState<MenuState | null>(null)
+  const [toast, setToast] = useState<string | null>(null)
+
+  useEffect(() => {
+    const onContextMenu = (ev: MouseEvent) => {
+      // Allow Shift+Right-Click to open native browser DevTools menu
+      if (ev.shiftKey) return
+      // Let specialized canvas context menus (Whiteboard / Workflows cards) handle their own right-click
+      const target = ev.target as HTMLElement | null
+      if (target?.closest('[data-custom-context-menu="true"]')) return
+
+      ev.preventDefault()
+      const selectedText = window.getSelection()?.toString().trim() ?? ''
+      const editableEl =
+        target && (target.tagName === 'INPUT' || target.tagName === 'TEXTAREA')
+          ? (target as HTMLInputElement | HTMLTextAreaElement)
+          : null
+
+      const menuW = 220
+      const menuH = 260
+      const x = Math.min(ev.clientX, window.innerWidth - menuW - 12)
+      const y = Math.min(ev.clientY, window.innerHeight - menuH - 12)
+      setMenu({ x: Math.max(8, x), y: Math.max(8, y), selectedText, editableEl })
+    }
+
+    const close = () => setMenu(null)
+    const onKeyDown = (ev: KeyboardEvent) => {
+      if (ev.key === 'Escape') setMenu(null)
+    }
+
+    window.addEventListener('contextmenu', onContextMenu)
+    window.addEventListener('click', close)
+    window.addEventListener('keydown', onKeyDown)
+    return () => {
+      window.removeEventListener('contextmenu', onContextMenu)
+      window.removeEventListener('click', close)
+      window.removeEventListener('keydown', onKeyDown)
+    }
+  }, [])
+
+  useEffect(() => {
+    if (!toast) return
+    const t = setTimeout(() => setToast(null), 2600)
+    return () => clearTimeout(t)
+  }, [toast])
+
+  const notify = (msg: string) => {
+    setMenu(null)
+    setToast(msg)
+  }
+
+  const copyText = async (text: string, label: string) => {
+    try {
+      await navigator.clipboard?.writeText(text)
+      notify(`Copied ${label}.`)
+    } catch {
+      notify('Clipboard unavailable.')
+    }
+  }
+
+  const pasteIntoEditable = async () => {
+    if (!menu?.editableEl) return
+    try {
+      const clip = await navigator.clipboard?.readText()
+      if (clip !== undefined) {
+        const el = menu.editableEl
+        const start = el.selectionStart ?? el.value.length
+        const end = el.selectionEnd ?? el.value.length
+        const nextVal = el.value.slice(0, start) + clip + el.value.slice(end)
+        const setter = Object.getOwnPropertyDescriptor(Object.getPrototypeOf(el), 'value')?.set
+        setter?.call(el, nextVal)
+        el.dispatchEvent(new Event('input', { bubbles: true }))
+        notify('Pasted.')
+      }
+    } catch {
+      notify('Use Ctrl+V to paste.')
+    }
+  }
+
+  const createFromSelection = async (kind: 'note' | 'task' | 'sidekick') => {
+    if (!menu?.selectedText || !props.api || !props.workspaceId) return
+    const text = menu.selectedText
+    setMenu(null)
+    try {
+      if (kind === 'sidekick') {
+        const res = await props.api.pushToSidekick({
+          workspaceId: props.workspaceId,
+          mode: 'note',
+          title: text.slice(0, 72),
+          body: text,
+          tags: ['from-selection']
+        })
+        setToast(res.ok ? 'Sent selection to DKG Sidekick.' : res.error ?? 'Sidekick offline.')
+      } else if (kind === 'task' && props.projectId) {
+        await props.api.createTask({
+          workspaceId: props.workspaceId,
+          projectId: props.projectId,
+          moduleId: props.moduleId,
+          title: text.slice(0, 120),
+          acceptanceCriteria: ['Created from text selection']
+        })
+        await props.onWorkspaceChanged()
+        setToast('Created Task from selection.')
+      } else if (kind === 'note' && props.projectId) {
+        await props.api.createNode({
+          type: 'note',
+          workspaceId: props.workspaceId,
+          projectId: props.projectId,
+          moduleId: props.moduleId,
+          key: `note/sel-${Date.now().toString(36)}`,
+          title: text.slice(0, 72),
+          body: text,
+          status: 'active',
+          meta: { tags: ['quick-clip'] }
+        })
+        await props.onWorkspaceChanged()
+        setToast('Saved Note from selection.')
+      }
+    } catch {
+      setToast('Action failed.')
+    }
+  }
+
+  return (
+    <>
+      {menu && (
+        <div
+          role="menu"
+          aria-label="Workspace context menu"
+          onClick={(e) => e.stopPropagation()}
+          className="fixed z-50 w-56 rounded-[10px] border p-1.5 shadow-xl text-xs space-y-0.5"
+          style={{
+            left: menu.x,
+            top: menu.y,
+            backgroundColor: 'var(--surface-1)',
+            borderColor: 'var(--border-strong)',
+            color: 'var(--text-primary)'
+          }}
+        >
+          {menu.selectedText && (
+            <>
+              <button
+                type="button"
+                role="menuitem"
+                onClick={() => void copyText(menu.selectedText, 'selection')}
+                className="w-full text-left px-2.5 py-1.5 rounded-[6px] cursor-pointer hover:opacity-80"
+                style={{ backgroundColor: 'var(--surface-2)' }}
+              >
+                Copy selected text
+              </button>
+              {props.api && props.projectId && (
+                <>
+                  <button
+                    type="button"
+                    role="menuitem"
+                    onClick={() => void createFromSelection('note')}
+                    className="w-full text-left px-2.5 py-1.5 rounded-[6px] cursor-pointer hover:opacity-80"
+                  >
+                    + Save as Note
+                  </button>
+                  <button
+                    type="button"
+                    role="menuitem"
+                    onClick={() => void createFromSelection('task')}
+                    className="w-full text-left px-2.5 py-1.5 rounded-[6px] cursor-pointer hover:opacity-80"
+                  >
+                    + Create Task
+                  </button>
+                  <button
+                    type="button"
+                    role="menuitem"
+                    onClick={() => void createFromSelection('sidekick')}
+                    className="w-full text-left px-2.5 py-1.5 rounded-[6px] cursor-pointer hover:opacity-80"
+                    style={{ color: 'var(--accent)' }}
+                  >
+                    → Send to DKG Sidekick
+                  </button>
+                </>
+              )}
+              <div className="my-1 border-t" style={{ borderColor: 'var(--border)' }} />
+            </>
+          )}
+
+          {menu.editableEl && (
+            <>
+              <button
+                type="button"
+                role="menuitem"
+                onClick={() => void pasteIntoEditable()}
+                className="w-full text-left px-2.5 py-1.5 rounded-[6px] cursor-pointer hover:opacity-80"
+              >
+                Paste
+              </button>
+              <button
+                type="button"
+                role="menuitem"
+                onClick={() => {
+                  menu.editableEl?.select()
+                  setMenu(null)
+                }}
+                className="w-full text-left px-2.5 py-1.5 rounded-[6px] cursor-pointer hover:opacity-80"
+              >
+                Select all
+              </button>
+              <div className="my-1 border-t" style={{ borderColor: 'var(--border)' }} />
+            </>
+          )}
+
+          <button
+            type="button"
+            role="menuitem"
+            onClick={() => void copyText(window.location.href, 'page link')}
+            className="w-full text-left px-2.5 py-1.5 rounded-[6px] cursor-pointer hover:opacity-80"
+          >
+            Copy page link
+          </button>
+          <button
+            type="button"
+            role="menuitem"
+            onClick={() => {
+              setMenu(null)
+              props.onNewPage()
+            }}
+            className="w-full text-left px-2.5 py-1.5 rounded-[6px] cursor-pointer hover:opacity-80"
+          >
+            + New Wiki Page
+          </button>
+          <button
+            type="button"
+            role="menuitem"
+            onClick={() => {
+              setMenu(null)
+              props.onOpenSidekickChat()
+            }}
+            className="w-full text-left px-2.5 py-1.5 rounded-[6px] cursor-pointer hover:opacity-80"
+          >
+            Open Sidekick Chat
+          </button>
+          <button
+            type="button"
+            role="menuitem"
+            onClick={() => {
+              setMenu(null)
+              props.onOpenPalette()
+            }}
+            className="w-full text-left px-2.5 py-1.5 rounded-[6px] cursor-pointer hover:opacity-80"
+          >
+            Command Palette (⌘K)
+          </button>
+          <div className="px-2.5 pt-1 text-[10px]" style={{ color: 'var(--text-disabled)' }}>
+            Tip: Shift + Right-click for browser menu
+          </div>
+        </div>
+      )}
+
+      {toast && (
+        <div
+          role="status"
+          className="fixed bottom-4 right-4 z-50 px-3 py-1.5 rounded-[8px] border text-xs shadow-lg"
+          style={{ backgroundColor: 'var(--surface-1)', borderColor: 'var(--accent)', color: 'var(--text-primary)' }}
+        >
+          {toast}
+        </div>
+      )}
+    </>
+  )
+}

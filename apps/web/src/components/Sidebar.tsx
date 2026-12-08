@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 import type { ModuleRow, ProjectRow, WorkspaceRow } from '../api/types'
 import type { AppRoute } from '../lib/routes'
+import { CollapsibleSection } from './CollapsibleSection'
 import {
   BoardIcon,
   DocIcon,
@@ -245,55 +246,52 @@ export function Sidebar(props: SidebarProps) {
       </nav>
 
       {!collapsed && (
-        <div className="p-3 border-t mt-2" style={{ borderColor: 'var(--border)' }}>
-          <div className="flex items-center justify-between mb-1.5">
-            <span className="text-[11px] uppercase tracking-wider" style={{ color: 'var(--text-disabled)' }}>
-              Modules
-            </span>
+        <div className="p-2.5 border-t mt-2" style={{ borderColor: 'var(--border)' }}>
+          <CollapsibleSection title="Modules" count={props.modules.length} defaultOpen={true}>
             {props.selectedModuleId && (
               <button
                 type="button"
                 onClick={() => props.onSelectModule(null)}
-                className="text-[11px] cursor-pointer"
+                className="mb-1 px-1.5 text-[11px] cursor-pointer underline"
                 style={{ color: 'var(--accent)' }}
               >
-                All
+                Show all modules
               </button>
             )}
-          </div>
-          {props.modules.length === 0 ? (
-            <p className="text-xs" style={{ color: 'var(--text-disabled)' }}>
-              No modules yet.
-            </p>
-          ) : (
-            <ul className="space-y-1">
-              {props.modules.map((mod) => {
-                const active = props.selectedModuleId === mod.id
-                return (
-                  <li key={mod.id}>
-                    <button
-                      type="button"
-                      onClick={() => {
-                        props.onSelectModule(mod.id)
-                        props.onNavigate({
-                          view: 'module',
-                          workspaceId: props.selectedWorkspaceId,
-                          moduleId: mod.id
-                        })
-                      }}
-                      className="w-full text-left px-2 py-1 rounded-[6px] text-xs cursor-pointer truncate"
-                      style={{
-                        backgroundColor: active ? 'var(--surface-2)' : 'transparent',
-                        color: active ? 'var(--accent)' : 'var(--text-secondary)'
-                      }}
-                    >
-                      ▸ {mod.name}
-                    </button>
-                  </li>
-                )
-              })}
-            </ul>
-          )}
+            {props.modules.length === 0 ? (
+              <p className="px-1.5 text-xs" style={{ color: 'var(--text-disabled)' }}>
+                No modules yet.
+              </p>
+            ) : (
+              <ul className="space-y-1">
+                {props.modules.map((mod) => {
+                  const active = props.selectedModuleId === mod.id
+                  return (
+                    <li key={mod.id}>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          props.onSelectModule(mod.id)
+                          props.onNavigate({
+                            view: 'module',
+                            workspaceId: props.selectedWorkspaceId,
+                            moduleId: mod.id
+                          })
+                        }}
+                        className="w-full text-left px-2 py-1 rounded-[6px] text-xs cursor-pointer truncate"
+                        style={{
+                          backgroundColor: active ? 'var(--surface-2)' : 'transparent',
+                          color: active ? 'var(--accent)' : 'var(--text-secondary)'
+                        }}
+                      >
+                        ▸ {mod.name}
+                      </button>
+                    </li>
+                  )
+                })}
+              </ul>
+            )}
+          </CollapsibleSection>
         </div>
       )}
 

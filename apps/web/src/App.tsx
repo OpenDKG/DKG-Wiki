@@ -15,6 +15,7 @@ import { connectWorkspaceStream, type StreamStatus } from './api/ws'
 import { AuthGate } from './components/AuthGate'
 import { CommandPalette } from './components/CommandPalette'
 import { ContextDrawer, type DrawerTab } from './components/ContextDrawer'
+import { GlobalContextMenu } from './components/GlobalContextMenu'
 import { SidekickChatDrawer } from './components/SidekickChatDrawer'
 import { Sidebar } from './components/Sidebar'
 import { Topbar } from './components/Topbar'
@@ -742,6 +743,17 @@ export function App() {
           navigate({ view: 'notes' })
           setCaptureNoteNonce((n) => n + 1)
         }}
+      />
+
+      <GlobalContextMenu
+        api={api}
+        workspaceId={selectedWorkspaceId}
+        projectId={selectedProjectId}
+        moduleId={selectedModuleId}
+        onOpenPalette={() => setPaletteOpen(true)}
+        onOpenSidekickChat={() => setSidekickChatOpen((v) => !v)}
+        onNewPage={() => setNewPageOpen(true)}
+        onWorkspaceChanged={refreshWorkspace}
       />
 
       {newPageOpen && (
