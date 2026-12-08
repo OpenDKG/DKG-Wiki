@@ -6,7 +6,7 @@ import type { Action } from '@opendkg/identity'
 import type { AiRuntime } from '../ai-runtime.js'
 import type { AiHarnessController } from '../ai-harnesses.js'
 import type { SidekickBridgeState } from './sidekick.js'
-import { invokeChiefHarness } from './chief-harness.js'
+import { invokeChiefHarness, runChiefTextPrompt } from './chief-harness.js'
 
 export type WorkflowNodeKind =
   | 'trigger_sidekick'
@@ -806,14 +806,18 @@ export async function handleWorkflowRoutes(ctx: WorkflowRouteContext): Promise<b
       } else if (op.op === 'add_step') {
         const stepId = `c_${randomUUID().slice(0, 6)}`
         const lastNode = nextNodes[nextNodes.length - 1]
+        const safeLabel =
+          op.label && op.label.trim().length > 1
+            ? op.label.trim()
+            : 'New Workflow Step'
         const newNode: WorkflowGraphNode = {
           id: stepId,
           kind: op.kind ?? 'agent_triage',
-          label: op.label ?? instruction.slice(0, 40),
+          label: safeLabel,
           x: lastNode ? lastNode.x + 270 : 60,
           y: lastNode ? lastNode.y : 120,
           config: {
-            description: op.description ?? instruction.slice(0, 180),
+            description: op.description ?? '',
             assigneeName: op.assigneeName ?? agents[0]?.displayName ?? 'AI Agent',
             channel: op.channel ?? 'internal',
             targetAccount: op.targetAccount ?? '',
@@ -867,6 +871,139 @@ export async function handleWorkflowRoutes(ctx: WorkflowRouteContext): Promise<b
       }
     }
 
+    const wantsRunNow = harnessResult.operations.some((op) => op.op === 'run_workflow')
+    let triggeredRun: WorkflowRunRecord | null = null
+
+    if (wantsRunNow) {
+      // Execute the workflow directly when Chief emits run_workflow
+      const runStart = new Date().toISOString()
+      const runSteps: WorkflowRunStep[] = []
+      const runCollected: CollectedFeedItem[] = []
+      const runSeen = new Set<string>()
+      let runAiOutput = ''
+      let runStatus: 'completed' | 'awaiting_approval' = 'completed'
+
+      for (const node of nextNodes) {
+        const ts = new Date().toISOString()
+        const cfg = (node.config ?? {}) as Record<string, unknown>
+        const channel = typeof cfg.channel === 'string' ? cfg.channel : ''
+        const targetAccount = typeof cfg.targetAccount === 'string' ? cfg.targetAccount : ''
+        const desc = typeof cfg.description === 'string' ? cfg.description : ''
+
+        if (runStatus === 'awaiting_approval') {
+          runSteps.push({ nodeId: node.id, kind: node.kind, label: node.label, status: 'skipped', detail: 'Waiting for your approval at Human Gate.', timestamp: ts })
+          continue
+        }
+        if (node.kind === 'human_gate') {
+          runStatus = 'awaiting_approval'
+          runSteps.push({
+            nodeId: node.id,
+            kind: node.kind,
+            label: node.label,
+            status: 'awaiting_approval',
+            detail: 'Paused for your review before any external publish. Review the generated output in Results.',
+            timestamp: ts
+          })
+          continue
+        }
+        const looksFetch =
+          node.kind === 'n8n_webhook' &&
+          (channel === 'x.com' || /\b(scrape|scrap|news|novosti|prikupi|fetch|search|monitor|origintrail)\b/i.test(`${node.label} ${desc} ${targetAccount}`))
+        if (looksFetch) {
+          const { query: q, mustMatch } = extractSearchQueryFromStep(node, wf.title)
+          const rawFetched = await fetchLiveNewsFeed(q, 12)
+          const fetched = mustMatch ? rawFetched.filter((it) => mustMatch.test(`${it.title} ${it.source}`)) : rawFetched
+          let added = 0
+          for (const item of fetched) {
+            const norm = item.title.toLowerCase().replace(/[^a-z0-9]+/g, ' ').trim()
+            if (!runSeen.has(norm)) {
+              runSeen.add(norm)
+              runCollected.push(item)
+              added += 1
+            }
+            if (added >= 6) break
+          }
+          runSteps.push({
+            nodeId: node.id,
+            kind: node.kind,
+            label: node.label,
+            status: 'completed',
+            detail: added > 0 ? `Fetched ${added} verified item(s) for ${q}.` : `Queried ${q} (0 matching items).`,
+            timestamp: ts
+          })
+          continue
+        }
+        if (node.kind === 'agent_triage' && !runAiOutput) {
+          const aiPrompt =
+            runCollected.length > 0
+              ? `Summarize and highlight the most important takeaways from these real fetched items for "${wf.title}" (step: "${node.label}"):\n${runCollected.map((it, i) => `${i + 1}. ${it.title} (${it.source})`).join('\n')}`
+              : `Execute step "${node.label}" (${desc}) for workflow "${wf.title}". Produce real, concrete, ready-to-review output (e.g. actual draft posts/threads or structured deliverables, concise Markdown).`
+          const aiRes = await runChiefTextPrompt({ prompt: aiPrompt, harnessController: ctx.harnessController, timeoutMs: 45_000 })
+          if (aiRes.ok && aiRes.text) {
+            runAiOutput = aiRes.text
+            runSteps.push({
+              nodeId: node.id,
+              kind: node.kind,
+              label: node.label,
+              status: 'completed',
+              detail: `Generated real AI output (${aiRes.text.length} chars via ${aiRes.model ?? 'local harness'}). See Results panel!`,
+              timestamp: ts
+            })
+            continue
+          }
+        }
+        runSteps.push({ nodeId: node.id, kind: node.kind, label: node.label, status: 'completed', detail: `Executed ${node.label}.`, timestamp: ts })
+      }
+
+      const runId = `run_${randomUUID().slice(0, 8)}`
+      const finishedAt = new Date().toISOString()
+      const reportMd = [
+        `# Workflow Results: ${wf.title}`,
+        `**Run ID:** \`${runId}\` · **Status:** ${runStatus} · **Time:** ${new Date(finishedAt).toLocaleString()}`,
+        '',
+        runAiOutput ? `## AI Generated Output\n${runAiOutput}\n` : '',
+        runCollected.length > 0
+          ? `## Collected Live Results (${runCollected.length})\n` +
+            runCollected.map((it, i) => `${i + 1}. **[${it.title}](${it.url})** — *${it.source}*`).join('\n')
+          : '',
+        '',
+        '## Step Execution Trace',
+        ...runSteps.map((s, i) => `${i + 1}. **${s.label}** (\`${s.status}\`): ${s.detail}`)
+      ]
+        .filter(Boolean)
+        .join('\n')
+
+      const rSlug = wf.title.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '').slice(0, 28) || 'workflow'
+      const rPage = await store.create({
+        type: 'page',
+        workspaceId: wf.workspaceId,
+        projectId: wf.projectId,
+        moduleId: wf.moduleId,
+        key: `research/run-${rSlug}-${runId.slice(-4)}`,
+        title: `Results: ${wf.title.slice(0, 56)}`,
+        body: reportMd,
+        status: 'draft',
+        createdBy: principal.id,
+        meta: { sourceType: 'workflow_run', workflowId: wf.id, runId, collectedCount: runCollected.length }
+      })
+
+      triggeredRun = {
+        id: runId,
+        triggeredBy: principal.id,
+        triggeredByName: principal.displayName,
+        triggeredByKind: principal.kind,
+        status: runStatus,
+        startedAt: runStart,
+        finishedAt,
+        steps: runSteps,
+        reportNodeId: rPage.id,
+        reportKey: rPage.key,
+        reportMarkdown: reportMd,
+        collectedItems: runCollected
+      }
+      actions.push(`Executed workflow (${runId}, ${runStatus}) & saved report ${rPage.key}`)
+    }
+
     const now = new Date().toISOString()
     const replyText =
       harnessResult.reply +
@@ -884,6 +1021,7 @@ export async function handleWorkflowRoutes(ctx: WorkflowRouteContext): Promise<b
     ].slice(-40)
 
     const prevWf = (wfNode.meta.workflow ?? {}) as Record<string, unknown>
+    const prevRuns = Array.isArray(prevWf.runs) ? (prevWf.runs as WorkflowRunRecord[]) : []
     const updated = await store.update({
       id: wfNode.id,
       expectedVersion: wfNode.version,
@@ -896,6 +1034,7 @@ export async function handleWorkflowRoutes(ctx: WorkflowRouteContext): Promise<b
             ...prevWf,
             nodes: nextNodes,
             edges: nextEdges,
+            runs: triggeredRun ? [triggeredRun, ...prevRuns].slice(0, 20) : prevRuns,
             linkedTaskIds: nextTaskIds,
             chiefHistory: nextHistory
           }
@@ -907,6 +1046,7 @@ export async function handleWorkflowRoutes(ctx: WorkflowRouteContext): Promise<b
       ok: true,
       workflow: nodeToWorkflow(updated),
       actions,
+      run: triggeredRun ?? undefined,
       engineLabel: harnessResult.engineLabel
     })
     return true
@@ -962,6 +1102,7 @@ export async function handleWorkflowRoutes(ctx: WorkflowRouteContext): Promise<b
     const steps: WorkflowRunStep[] = []
     const collectedItems: CollectedFeedItem[] = []
     const seenTitles = new Set<string>()
+    let aiGeneratedOutput = ''
     let overallStatus: 'completed' | 'awaiting_approval' = 'completed'
 
     for (const node of wf.nodes) {
@@ -1070,15 +1211,33 @@ export async function handleWorkflowRoutes(ctx: WorkflowRouteContext): Promise<b
 
       if (node.kind === 'agent_triage') {
         const dedupedCount = collectedItems.length
+        let detailMsg =
+          dedupedCount > 0
+            ? `Filtered & deduplicated ${dedupedCount} unique item${dedupedCount === 1 ? '' : 's'} into the structured Research Report.`
+            : `Executed AI triage step on "${inputSummary.slice(0, 60)}"${targetTag}.`
+
+        if (!aiGeneratedOutput) {
+          const aiPrompt =
+            dedupedCount > 0
+              ? `Summarize the key insights from these ${dedupedCount} real items for "${wf.title}" (step "${node.label}"):\n${collectedItems.map((it, i) => `${i + 1}. ${it.title} (${it.source})`).join('\n')}`
+              : `Execute step "${node.label}" (${desc}) for workflow "${wf.title}". Produce real, concrete, ready-to-review output (e.g. actual X.com draft posts/threads or structured deliverables in concise Markdown).`
+          const aiRes = await runChiefTextPrompt({
+            prompt: aiPrompt,
+            harnessController: ctx.harnessController,
+            timeoutMs: 45_000
+          })
+          if (aiRes.ok && aiRes.text) {
+            aiGeneratedOutput = aiRes.text
+            detailMsg = `Generated real AI output (${aiRes.text.length} chars via ${aiRes.model ?? 'local harness'}). Open Report or view in Results panel!`
+          }
+        }
+
         steps.push({
           nodeId: node.id,
           kind: node.kind,
           label: node.label,
           status: 'completed',
-          detail:
-            dedupedCount > 0
-              ? `Filtered & deduplicated ${dedupedCount} unique item${dedupedCount === 1 ? '' : 's'} into the structured Research Report.`
-              : `Executed AI triage step on "${inputSummary.slice(0, 60)}"${targetTag}.`,
+          detail: detailMsg,
           timestamp: ts
         })
         continue
@@ -1159,6 +1318,7 @@ export async function handleWorkflowRoutes(ctx: WorkflowRouteContext): Promise<b
       `# Workflow Results: ${wf.title}`,
       `**Run ID:** \`${runId}\` · **Status:** ${overallStatus} · **Time:** ${new Date(finishedAt).toLocaleString()}`,
       '',
+      aiGeneratedOutput ? `## AI Generated Output\n${aiGeneratedOutput}\n` : '',
       collectedItems.length > 0
         ? [
             `## Collected Live Results (${collectedItems.length})`,
@@ -1167,11 +1327,13 @@ export async function handleWorkflowRoutes(ctx: WorkflowRouteContext): Promise<b
                 `${idx + 1}. **[${item.title}](${item.url})** — *${item.source}*${item.publishedAt ? ` (${item.publishedAt})` : ''}`
             )
           ].join('\n')
-        : '## Collected Live Results\n_No external web/RSS items were fetched in this run._',
+        : '',
       '',
       '## Step Execution Trace',
       ...steps.map((s, idx) => `${idx + 1}. **${s.label}** (\`${s.status}\`): ${s.detail}`)
-    ].join('\n')
+    ]
+      .filter(Boolean)
+      .join('\n')
 
     const reportSlug =
       wf.title

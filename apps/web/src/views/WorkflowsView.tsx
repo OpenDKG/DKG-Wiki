@@ -700,7 +700,13 @@ export function WorkflowsView(props: WorkflowsViewProps) {
       }
       setActiveWf(res.workflow)
       setWorkflows((prev) => prev.map((w) => (w.id === res.workflow.id ? res.workflow : w)))
-      setRfNodes(toFlowNodes(res.workflow.nodes, latestRun, defaultAgentName, handleInlineNodeChange))
+      const nextRun = res.run ?? latestRun
+      if (res.run) {
+        setLatestRun(res.run)
+        setRightTab('trace')
+        setRightPanelOpen(true)
+      }
+      setRfNodes(toFlowNodes(res.workflow.nodes, nextRun, defaultAgentName, handleInlineNodeChange))
       setRfEdges(toFlowEdges(res.workflow.edges))
       await props.onWorkspaceChanged()
     } catch (err) {
@@ -1565,6 +1571,20 @@ export function WorkflowsView(props: WorkflowsViewProps) {
                             ✓ Approve Gate &amp; Finish
                           </button>
                         )}
+                      </div>
+                    )}
+
+                    {latestRun.reportMarkdown && (
+                      <div className="space-y-1.5">
+                        <div className="text-[11px] uppercase font-bold" style={{ color: 'var(--accent)' }}>
+                          Generated Report &amp; Output
+                        </div>
+                        <div
+                          className="rounded-[8px] border p-3 text-xs whitespace-pre-wrap leading-relaxed max-h-72 overflow-y-auto"
+                          style={{ backgroundColor: 'var(--surface-2)', borderColor: 'var(--border)', color: 'var(--text-primary)' }}
+                        >
+                          {latestRun.reportMarkdown}
+                        </div>
                       </div>
                     )}
 

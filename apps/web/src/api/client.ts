@@ -1572,7 +1572,7 @@ export class ApiClient {
   chiefRefineWorkflow(
     workflowId: string,
     instruction: string
-  ): Promise<{ ok: boolean; workflow: WorkflowRecordDto; actions: string[]; engineLabel?: string }> {
+  ): Promise<{ ok: boolean; workflow: WorkflowRecordDto; actions: string[]; run?: WorkflowRunDto; engineLabel?: string }> {
     return this.request(`/api/v1/workflows/${encodeURIComponent(workflowId)}/chief-refine`, {
       method: 'POST',
       body: JSON.stringify({ instruction })

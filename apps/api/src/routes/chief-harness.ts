@@ -19,7 +19,7 @@ export interface ChiefStepSpec {
 }
 
 export interface ChiefStepOperation {
-  op: 'add_step' | 'remove_step' | 'update_step' | 'replace_workflow' | 'add_task'
+  op: 'add_step' | 'remove_step' | 'update_step' | 'replace_workflow' | 'add_task' | 'run_workflow'
   /** 1-based step index or step id or keyword to match for remove/update */
   targetStep?: number | string
   kind?: WorkflowNodeKind
@@ -185,7 +185,8 @@ function sanitizeOperations(raw: unknown): ChiefStepOperation[] {
       op !== 'remove_step' &&
       op !== 'update_step' &&
       op !== 'replace_workflow' &&
-      op !== 'add_task'
+      op !== 'add_task' &&
+      op !== 'run_workflow'
     ) {
       continue
     }
@@ -236,6 +237,20 @@ function buildConversationalFallback(input: {
   }
 }
 
+export async function runChiefTextPrompt(input: {
+  prompt: string
+  harnessController?: AiHarnessController | null
+  timeoutMs?: number
+}): Promise<{ ok: boolean; text: string; model: string | null }> {
+  const bin = resolveOpenCodeBinary()
+  if (!bin) return { ok: false, text: '', model: null }
+  const harnessState = input.harnessController ? await input.harnessController.getState().catch(() => null) : null
+  const activeModel = harnessState?.selectedModel ?? null
+  const modelToUse = activeModel && activeModel.includes('/') ? activeModel : 'opencode-go/deepseek-v4.1-flash'
+  const res = await runOpenCodeCli(bin, modelToUse, input.prompt, input.timeoutMs ?? 50_000)
+  return { ok: res.ok, text: res.stdout.trim(), model: modelToUse }
+}
+
 export async function invokeChiefHarness(input: {
   instruction: string
   workflowTitle: string
@@ -266,9 +281,10 @@ export async function invokeChiefHarness(input: {
     'DECISION RULES:',
     '1. If the user is greeting you ("hi", "zdravo"), asking questions, or brainstorming WITHOUT asking to change the canvas, reply conversationally and return "operations": [].',
     '2. If the user asks to design or replace the workflow with a new workflow (e.g. "napravi mali workflow koji ce da scrapuje X za origintrail i novosti"), return a single "replace_workflow" operation with 3-5 clean, well-structured steps (proper short titles, clear descriptions, channel like "x.com"/"email"/"sidekick"/"github"/"internal", targetAccount like "@origin_trail", schedule like "daily 09:00", and a human_gate if publishing externally).',
-    '3. If the user asks to add, remove, or edit specific step(s), use "add_step", "remove_step", or "update_step" (set "targetStep" to a 1-based step number like 2, or "all" to update every step at once).',
-    '4. NEVER copy raw user sentences as a step label. Always craft clean, concise step titles (2-6 words).',
-    '5. Respond ONLY with a single valid JSON object (no markdown outside JSON):',
+    '3. If the user asks to add, remove, or edit specific step(s), use "add_step", "remove_step", or "update_step" (set "targetStep" to a 1-based step number like 2, or "all" to update every step at once). ALWAYS provide a clean, descriptive "label" for add_step — NEVER omit "label" or use words like "moze"/"ok".',
+    '4. If the user asks you to RUN or TEST the workflow right now (e.g. "uradi test", "pokreni", "probaj"), include {"op":"run_workflow"} in "operations" so the server ACTUALLY executes it and saves real results! NEVER fabricate or hallucinate fake test tables, mock 200 OK responses, or fake drafts.',
+    '5. NEVER copy raw user sentences as a step label. Always craft clean, concise step titles (2-6 words).',
+    '6. Respond ONLY with a single valid JSON object (no markdown outside JSON):',
     '{"reply":"your natural reply explaining your thoughts or what you built","operations":[{"op":"replace_workflow","steps":[{"kind":"trigger_manual"|"agent_triage"|"n8n_webhook"|"human_gate"|"promote_swm"|"create_task"|"pin_whiteboard"|"stage_wm","label":"Short Step Title","description":"Clear explanation of what happens","assigneeName":"AI Agent or Human Curator","channel":"x.com"|"email"|"sidekick"|"github"|"slack"|"internal","targetAccount":"@handle or email or empty","schedule":"manual"|"daily 09:00"|"weekly Mon 09:00"}]}]}'
   ].join('\n')
 
