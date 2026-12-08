@@ -17,6 +17,7 @@ import {
 } from '@xyflow/react'
 import {
   formatErrorSentence,
+  type AiHarnessItem,
   type ApiClient,
   type WorkflowGraphNodeDto,
   type WorkflowRecordDto,
@@ -277,7 +278,9 @@ export function WorkflowsView(props: WorkflowsViewProps) {
   const [chiefGoal, setChiefGoal] = useState('')
   const [chiefRefineInput, setChiefRefineInput] = useState('')
   const [chiefChatOpen, setChiefChatOpen] = useState(true)
-  const [chiefHarnessLabel, setChiefHarnessLabel] = useState<string>('Local Harness')
+  const [chiefHarnesses, setChiefHarnesses] = useState<AiHarnessItem[]>([])
+  const [chiefHarnessId, setChiefHarnessId] = useState<string>('')
+  const [chiefModel, setChiefModel] = useState<string>('')
   const [undoStack, setUndoStack] = useState<Array<{ nodes: Node[]; edges: Edge[] }>>([])
   const [redoStack, setRedoStack] = useState<Array<{ nodes: Node[]; edges: Edge[] }>>([])
   const [latestRun, setLatestRun] = useState<WorkflowRunDto | null>(null)
@@ -344,20 +347,57 @@ export function WorkflowsView(props: WorkflowsViewProps) {
   }, [handleUndo, handleRedo])
 
   useEffect(() => {
+    if (typeof props.api.getAiHarnesses !== 'function') return
     void props.api
-      .getChiefStatus()
-      .then((st) => {
-        if (st.activeHarnessId) {
-          setChiefHarnessLabel(
-            st.selectedModel ? `${st.activeHarnessId} · ${st.selectedModel}` : st.activeHarnessId
-          )
-        } else if (st.connectedHarnesses.length > 0) {
-          const first = st.connectedHarnesses[0]!
-          setChiefHarnessLabel(first.model ? `${first.name} · ${first.model}` : first.name)
-        }
+      .getAiHarnesses()
+      .then((res) => {
+        if (!res || !Array.isArray(res.harnesses)) return
+        setChiefHarnesses(res.harnesses)
+        setChiefHarnessId(res.activeHarnessId ?? res.autoDetectedHarnessId ?? '')
+        setChiefModel(res.selectedModel ?? res.autoDetectedModel ?? '')
       })
       .catch(() => undefined)
   }, [props.api])
+
+  const activeChiefHarness = useMemo(
+    () => chiefHarnesses.find((h) => h.id === chiefHarnessId) ?? null,
+    [chiefHarnesses, chiefHarnessId]
+  )
+
+  const handleChiefHarnessChange = async (nextHarnessId: string) => {
+    const item = chiefHarnesses.find((h) => h.id === nextHarnessId)
+    const nextModel = item?.detectedModel ?? item?.availableModels?.[0] ?? ''
+    setChiefHarnessId(nextHarnessId)
+    setChiefModel(nextModel)
+    if (typeof props.api.updateAiHarnessSelection !== 'function') return
+    try {
+      const saved = await props.api.updateAiHarnessSelection({
+        activeHarnessId: nextHarnessId || null,
+        selectedModel: nextModel || null
+      })
+      setChiefHarnesses(saved.harnesses)
+      setChiefHarnessId(saved.activeHarnessId ?? '')
+      setChiefModel(saved.selectedModel ?? '')
+      setNotice(`Chief switched to ${item?.name ?? nextHarnessId}${saved.selectedModel ? ` (${saved.selectedModel})` : ''}.`)
+    } catch (err) {
+      setError(formatErrorSentence(err))
+    }
+  }
+
+  const handleChiefModelChange = async (nextModel: string) => {
+    setChiefModel(nextModel)
+    if (typeof props.api.updateAiHarnessSelection !== 'function') return
+    try {
+      const saved = await props.api.updateAiHarnessSelection({
+        activeHarnessId: chiefHarnessId || null,
+        selectedModel: nextModel || null
+      })
+      setChiefModel(saved.selectedModel ?? nextModel)
+      setNotice(`Chief model set to ${nextModel}.`)
+    } catch (err) {
+      setError(formatErrorSentence(err))
+    }
+  }
 
   const handleInlineNodeChange = useCallback(
     (nodeId: string, patch: Partial<RichStepNodeData>) => {
@@ -632,7 +672,6 @@ export function WorkflowsView(props: WorkflowsViewProps) {
       setWorkflows((prev) => prev.map((w) => (w.id === res.workflow.id ? res.workflow : w)))
       setRfNodes(toFlowNodes(res.workflow.nodes, latestRun, defaultAgentName, handleInlineNodeChange))
       setRfEdges(toFlowEdges(res.workflow.edges))
-      if (res.engineLabel) setChiefHarnessLabel(res.engineLabel)
       setNotice(
         res.actions.length > 0
           ? `Chief updated workflow: ${res.actions.join(' · ')}`
@@ -1096,15 +1135,53 @@ export function WorkflowsView(props: WorkflowsViewProps) {
                   className="px-3 h-9 flex items-center justify-between gap-2 border-b shrink-0"
                   style={{ backgroundColor: 'var(--surface-2)', borderColor: 'var(--border)' }}
                 >
-                  <div className="flex items-center gap-2 min-w-0">
-                    <span className="text-xs font-semibold">🤖 Chief Workflow Chat</span>
-                    <span
-                      className="px-1.5 py-0.5 rounded border text-[10px] font-mono truncate max-w-[240px]"
-                      style={{ borderColor: 'var(--border)', color: 'var(--accent)', backgroundColor: 'var(--surface-1)' }}
-                      title="Connected local AI harness powering Chief"
+                  <div className="flex items-center gap-2 min-w-0 flex-wrap">
+                    <span className="text-xs font-semibold shrink-0">🤖 Chief Workflow Chat</span>
+                    <select
+                      aria-label="Chief AI Harness"
+                      title="Choose which local AI harness powers Chief"
+                      value={chiefHarnessId}
+                      onChange={(e) => void handleChiefHarnessChange(e.target.value)}
+                      className="rounded-[5px] border px-1.5 py-0.5 text-[11px] font-medium cursor-pointer"
+                      style={{
+                        borderColor: 'var(--border)',
+                        backgroundColor: 'var(--surface-1)',
+                        color: 'var(--accent)'
+                      }}
                     >
-                      Harness: {chiefHarnessLabel}
-                    </span>
+                      <option value="">Auto Harness</option>
+                      {chiefHarnesses
+                        .filter((h) => h.detected || h.running || h.id === chiefHarnessId)
+                        .map((h) => (
+                          <option key={h.id} value={h.id}>
+                            {h.name}
+                            {h.running ? ' ●' : ''}
+                          </option>
+                        ))}
+                    </select>
+                    {(activeChiefHarness?.availableModels?.length ?? 0) > 0 && (
+                      <select
+                        aria-label="Chief AI Model"
+                        title="Choose which model from the selected harness powers Chief"
+                        value={chiefModel}
+                        onChange={(e) => void handleChiefModelChange(e.target.value)}
+                        className="rounded-[5px] border px-1.5 py-0.5 text-[11px] font-mono max-w-[260px] cursor-pointer"
+                        style={{
+                          borderColor: 'var(--border)',
+                          backgroundColor: 'var(--surface-1)',
+                          color: 'var(--text-primary)'
+                        }}
+                      >
+                        {!activeChiefHarness!.availableModels.includes(chiefModel) && chiefModel && (
+                          <option value={chiefModel}>{chiefModel}</option>
+                        )}
+                        {activeChiefHarness!.availableModels.map((m) => (
+                          <option key={m} value={m}>
+                            {m}
+                          </option>
+                        ))}
+                      </select>
+                    )}
                   </div>
                   <button
                     type="button"
