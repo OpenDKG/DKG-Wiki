@@ -6,6 +6,7 @@ import {
   type SidekickChatResponseDto,
   type SidekickStatusDto
 } from '../api/client'
+import { SidekickInstallBanner } from './SidekickInstallBanner'
 
 interface SidekickChatDrawerProps {
   open: boolean
@@ -200,6 +201,19 @@ export function SidekickChatDrawer(props: SidekickChatDrawerProps) {
           })}
         </div>
       </div>
+
+      {status && !status.reachable && (
+        <div className="px-3 pt-2.5">
+          <SidekickInstallBanner
+            compact
+            onRetry={() => {
+              if (typeof props.api.getSidekickStatus === 'function') {
+                void props.api.getSidekickStatus().then(setStatus).catch(() => undefined)
+              }
+            }}
+          />
+        </div>
+      )}
 
       {/* Messages */}
       <div className="flex-1 overflow-y-auto p-3 space-y-2.5 text-xs">

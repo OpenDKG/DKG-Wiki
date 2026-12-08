@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 import { useEffect, useState } from 'react'
 import { formatErrorSentence, type ApiClient, type SidekickStatusDto } from '../api/client'
+import { SidekickInstallBanner } from './SidekickInstallBanner'
 
 interface SidekickBridgeCardProps {
   api: ApiClient
@@ -157,6 +158,10 @@ export function SidekickBridgeCard(props: SidekickBridgeCardProps) {
           ⇄ Two-Way Sync Now
         </button>
       </div>
+
+      {status && !status.reachable && (
+        <SidekickInstallBanner onRetry={() => void refreshStatus()} retrying={busy} />
+      )}
 
       {notice && <div className="text-xs" style={{ color: 'var(--success)' }}>{notice}</div>}
       {error && <div className="text-xs" style={{ color: 'var(--danger)' }}>{error}</div>}

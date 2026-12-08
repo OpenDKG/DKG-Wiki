@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 import { useCallback, useEffect, useMemo, useState, type FormEvent } from 'react'
+import { SidekickInstallBanner } from '../components/SidekickInstallBanner'
 import {
   formatErrorSentence,
   type ApiClient,
@@ -299,9 +300,15 @@ export function GroupsView(props: GroupsViewProps) {
               </span>
             </div>
             {sidekickGroups.length === 0 ? (
-              <div className="px-2 py-1.5 text-[11px]" style={{ color: 'var(--text-disabled)' }}>
-                {sidekickReachable ? 'No Sidekick groups yet.' : 'Start DKG Sidekick to bridge E2EE groups.'}
-              </div>
+              sidekickReachable ? (
+                <div className="px-2 py-1.5 text-[11px]" style={{ color: 'var(--text-disabled)' }}>
+                  No Sidekick groups yet.
+                </div>
+              ) : (
+                <div className="pt-1">
+                  <SidekickInstallBanner compact onRetry={() => void loadGroups()} />
+                </div>
+              )
             ) : (
               sidekickGroups.map((g) => {
                 const active = activeGroup?.id === g.id && activeGroup?.source === g.source
