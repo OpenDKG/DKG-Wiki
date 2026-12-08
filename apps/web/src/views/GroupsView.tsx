@@ -8,6 +8,7 @@ import {
   type GroupSummaryDto
 } from '../api/client'
 import type { MemberRow } from '../api/types'
+import { setOpenDkgDragData } from '../lib/dnd'
 
 interface GroupsViewProps {
   api: ApiClient
@@ -495,7 +496,18 @@ export function GroupsView(props: GroupsViewProps) {
                   return (
                     <article
                       key={msg.id}
-                      className="group rounded-[10px] border px-4 py-3 space-y-1.5"
+                      draggable
+                      onDragStart={(ev) =>
+                        setOpenDkgDragData(ev, {
+                          sourceKind: 'group_message',
+                          id: msg.id,
+                          title: msg.body.slice(0, 80),
+                          body: `From #${activeGroup?.name ?? 'group'} by ${msg.authorName} (${msg.authorKind}):\n\n${msg.body}`,
+                          tags: ['from-group']
+                        })
+                      }
+                      title="Drag this message into the Draft Tray or onto any Sidebar tab (Tasks, Documents, Docs tree, Notes, Notebook)"
+                      className="group rounded-[10px] border px-4 py-3 space-y-1.5 cursor-grab active:cursor-grabbing"
                       style={{
                         backgroundColor: msg.pinned ? 'rgba(99, 102, 241, 0.08)' : 'var(--surface-1)',
                         borderColor: msg.pinned ? 'var(--accent)' : 'var(--border)'

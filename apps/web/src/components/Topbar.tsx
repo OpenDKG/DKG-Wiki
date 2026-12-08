@@ -11,6 +11,7 @@ interface TopbarProps {
   theme: 'dark' | 'light'
   streamStatus: StreamStatus
   streamGapNotice: string | null
+  activeCollaborators?: Array<{ id: string; name: string; kind: string; active: boolean }>
   canGoBack?: boolean
   canGoForward?: boolean
   onGoBack?: () => void
@@ -126,6 +127,33 @@ export function Topbar(props: TopbarProps) {
             ⌘K
           </kbd>
         </button>
+
+        {props.activeCollaborators && props.activeCollaborators.length > 0 && (
+          <div
+            className="hidden lg:flex items-center gap-1 px-2 py-1 rounded-[6px] border text-[11px]"
+            style={{ borderColor: 'var(--border)', backgroundColor: 'var(--surface-2)', color: 'var(--text-secondary)' }}
+            title="Live collaborators & AI agents in this workspace"
+          >
+            {props.activeCollaborators.slice(0, 4).map((c) => (
+              <span
+                key={c.id}
+                className="inline-flex items-center gap-1 px-1.5 py-0.2 rounded-full border text-[10px]"
+                style={{
+                  borderColor: c.active ? 'var(--success)' : 'var(--border)',
+                  color: 'var(--text-primary)',
+                  backgroundColor: 'var(--surface-1)'
+                }}
+              >
+                <span
+                  className="w-1.5 h-1.5 rounded-full"
+                  style={{ backgroundColor: c.active ? 'var(--success)' : 'var(--text-disabled)' }}
+                />
+                {c.kind === 'agent' ? '🤖 ' : ''}
+                {c.name}
+              </span>
+            ))}
+          </div>
+        )}
 
         <div
           className="hidden md:flex items-center gap-1.5 px-2 py-1 rounded-[6px] border text-xs"

@@ -404,7 +404,7 @@ export function NotebookView(props: NotebookViewProps) {
   }
 
   return (
-    <section className="max-w-[1280px] mx-auto p-4 grid grid-cols-1 lg:grid-cols-[260px_1fr_280px] gap-4 h-full">
+    <section className="w-full p-4 grid grid-cols-1 lg:grid-cols-[260px_1fr_320px] gap-4 h-full">
       {/* Left: SourcesDrawer */}
       <div
         className="rounded-[10px] border p-3 space-y-3 overflow-y-auto"

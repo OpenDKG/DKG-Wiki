@@ -505,7 +505,7 @@ export function DkgGraphView(props: DkgGraphViewProps) {
   }, [analytics])
 
   return (
-    <section className="max-w-[1600px] mx-auto px-4 py-3 space-y-3">
+    <section className="w-full px-5 py-3 space-y-3">
       {/* Compact Header */}
       <div className="flex flex-wrap items-center justify-between gap-2">
         <div>

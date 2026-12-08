@@ -298,7 +298,7 @@ export function SettingsView(props: SettingsViewProps) {
   }
 
   return (
-    <section className="max-w-[1100px] mx-auto p-6 space-y-6">
+    <section className="w-full p-5 space-y-6">
       <div>
         <h1 className="text-xl font-semibold">Workspace Settings</h1>
         <p className="text-xs mt-0.5" style={{ color: 'var(--text-secondary)' }}>

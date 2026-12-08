@@ -18,8 +18,10 @@ import { ContextDrawer, type DrawerTab } from './components/ContextDrawer'
 import { GlobalContextMenu } from './components/GlobalContextMenu'
 import { SidekickChatDrawer } from './components/SidekickChatDrawer'
 import { Sidebar } from './components/Sidebar'
+import { StagingTray } from './components/StagingTray'
 import { Topbar } from './components/Topbar'
 import { useKeyboardShortcuts } from './hooks/useKeyboardShortcuts'
+import { slugifyKey, type DragItemPayload } from './lib/dnd'
 import { parseRoute, routeToPath, type AppRoute } from './lib/routes'
 import { shouldClearStoredToken } from './lib/auth-errors'
 import { DocumentsView } from './views/DocumentsView'
@@ -86,6 +88,7 @@ export function App() {
 
   const [streamStatus, setStreamStatus] = useState<StreamStatus>('disconnected')
   const [streamGapNotice, setStreamGapNotice] = useState<string | null>(null)
+  const [dropToast, setDropToast] = useState<string | null>(null)
   const [loadError, setLoadError] = useState<string | null>(null)
   const [workspaceLoading, setWorkspaceLoading] = useState(false)
   const [startupError, setStartupError] = useState<string | null>(null)
@@ -298,6 +301,80 @@ export function App() {
     setDrawerOpen(true)
   }, [])
 
+  const handleDropItemOnSidebarTab = useCallback(
+    async (targetTab: 'board' | 'page' | 'documents' | 'notes' | 'notebook', item: DragItemPayload) => {
+      if (!api || !selectedWorkspaceId || !selectedProjectId) return
+      try {
+        if (targetTab === 'board') {
+          await api.createTask({
+            workspaceId: selectedWorkspaceId,
+            projectId: selectedProjectId,
+            moduleId: selectedModuleId,
+            title: item.title.slice(0, 120),
+            acceptanceCriteria: [`Created via drag-and-drop from ${item.sourceKind}`]
+          })
+          setDropToast(`Converted "${item.title.slice(0, 40)}" → Task on Task Board!`)
+        } else if (targetTab === 'page') {
+          const key = `wiki/${slugifyKey(item.title, 'page')}`
+          await api.createNode({
+            type: 'page',
+            workspaceId: selectedWorkspaceId,
+            projectId: selectedProjectId,
+            moduleId: selectedModuleId,
+            key,
+            title: item.title,
+            body: item.body || `# ${item.title}\n`,
+            status: 'draft'
+          })
+          setDropToast(`Created Wiki Page "${item.title.slice(0, 40)}"!`)
+        } else if (targetTab === 'documents') {
+          const docCategory =
+            item.docCategory ?? (item.sourceKind === 'handoff' ? 'handoffs' : 'plans')
+          await api.createNode({
+            type: 'page',
+            workspaceId: selectedWorkspaceId,
+            projectId: selectedProjectId,
+            moduleId: selectedModuleId,
+            key: `${docCategory}/${slugifyKey(item.title, docCategory)}`,
+            title: item.title,
+            body: item.body || item.title,
+            status: 'draft',
+            meta: { docCategory, sourceKind: item.sourceKind }
+          })
+          setDropToast(`Saved "${item.title.slice(0, 40)}" → Documents (${docCategory})!`)
+        } else if (targetTab === 'notes') {
+          await api.createNode({
+            type: 'note',
+            workspaceId: selectedWorkspaceId,
+            projectId: selectedProjectId,
+            moduleId: selectedModuleId,
+            key: `note/${slugifyKey(item.title, 'note')}`,
+            title: item.title,
+            body: item.body || item.title,
+            status: 'active',
+            meta: { tags: item.tags ?? ['from-drop'] }
+          })
+          setDropToast(`Saved "${item.title.slice(0, 40)}" → Notes!`)
+        } else if (targetTab === 'notebook') {
+          const nb = await api.createNotebook({
+            workspaceId: selectedWorkspaceId,
+            projectId: selectedProjectId,
+            moduleId: selectedModuleId,
+            title: item.title,
+            editorDraft: item.body || item.title
+          })
+          setDropToast(`Opened "${item.title.slice(0, 40)}" in Notebook!`)
+          navigate({ view: 'notebook', notebookId: nb.id })
+        }
+        await loadWorkspaceData(api, selectedWorkspaceId)
+        window.setTimeout(() => setDropToast(null), 3200)
+      } catch (err) {
+        setLoadError(formatErrorSentence(err))
+      }
+    },
+    [api, selectedWorkspaceId, selectedProjectId, selectedModuleId, loadWorkspaceData, navigate]
+  )
+
   const shortcutHandlers = useMemo(
     () => ({
       onCommandPalette: () => setPaletteOpen((v) => !v),
@@ -450,6 +527,12 @@ export function App() {
         theme={theme}
         streamStatus={streamStatus}
         streamGapNotice={streamGapNotice}
+        activeCollaborators={members.map((m) => ({
+          id: m.principalId,
+          name: m.displayName,
+          kind: m.kind,
+          active: m.principalId === session.principal.id || m.kind === 'agent'
+        }))}
         onToggleSidebar={() => {
           setSidebarCollapsed((prev) => {
             const next = !prev
@@ -499,6 +582,7 @@ export function App() {
           }}
           onSelectModule={setSelectedModuleId}
           onNavigate={navigate}
+          onDropItemOnTab={(tab, item) => void handleDropItemOnSidebarTab(tab, item)}
         />
 
         <main className="flex-1 overflow-y-auto min-w-0">
@@ -793,6 +877,30 @@ export function App() {
         onNewPage={() => setNewPageOpen(true)}
         onWorkspaceChanged={refreshWorkspace}
       />
+
+      <StagingTray
+        api={api}
+        workspaceId={selectedWorkspaceId}
+        projectId={selectedProjectId}
+        moduleId={selectedModuleId}
+        nodes={nodes}
+        onNavigate={navigate}
+        onWorkspaceChanged={refreshWorkspace}
+      />
+
+      {dropToast && (
+        <div
+          role="status"
+          className="fixed bottom-16 right-4 z-50 rounded-[8px] border px-3.5 py-2 text-xs font-medium shadow-xl"
+          style={{
+            backgroundColor: 'var(--surface-1)',
+            borderColor: 'var(--success)',
+            color: 'var(--success)'
+          }}
+        >
+          ✓ {dropToast}
+        </div>
+      )}
 
       {newPageOpen && (
         <div

@@ -1,5 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
+import { useState } from 'react'
 import type { ModuleRow, ProjectRow, WorkspaceRow } from '../api/types'
+import { hasOpenDkgDragData, readOpenDkgDragData, type DragItemPayload } from '../lib/dnd'
 import type { AppRoute } from '../lib/routes'
 import { CollapsibleSection } from './CollapsibleSection'
 import {
@@ -33,10 +35,14 @@ interface SidebarProps {
   onSelectProject: (projectId: string) => void
   onSelectModule: (moduleId: string | null) => void
   onNavigate: (route: AppRoute) => void
+  onDropItemOnTab?: (targetTab: 'board' | 'page' | 'documents' | 'notes' | 'notebook', item: DragItemPayload) => void
 }
+
+const DROPPABLE_TABS = new Set(['board', 'page', 'documents', 'notes', 'notebook'])
 
 export function Sidebar(props: SidebarProps) {
   const { collapsed } = props
+  const [dragTargetTab, setDragTargetTab] = useState<string | null>(null)
 
   const navItems: {
     id: string
@@ -234,35 +240,81 @@ export function Sidebar(props: SidebarProps) {
                   {group.title}
                 </div>
               )}
-              {groupItems.map((item) => (
-                <button
-                  key={item.id}
-                  type="button"
-                  onClick={item.onClick}
-                  aria-label={item.label}
-                  title={collapsed ? `${item.label} — ${item.description}` : item.description}
-                  aria-current={item.active ? 'page' : undefined}
-                  className="w-full flex items-center justify-between gap-2 px-2.5 py-1.5 rounded-[6px] text-sm cursor-pointer text-left"
-                  style={{
-                    backgroundColor: item.active ? 'var(--surface-2)' : 'transparent',
-                    color: item.active ? 'var(--text-primary)' : 'var(--text-secondary)',
-                    borderLeft: item.active ? '2px solid var(--accent)' : '2px solid transparent'
-                  }}
-                >
-                  <span className="flex items-center gap-2.5 min-w-0">
-                    <span className="shrink-0">{item.icon}</span>
-                    {!collapsed && <span className="truncate">{item.label}</span>}
-                  </span>
-                  {!collapsed && item.badge !== undefined && item.badge > 0 && (
-                    <span
-                      className="px-1.5 py-0.5 rounded-full text-[11px] font-medium"
-                      style={{ backgroundColor: 'var(--accent)', color: '#fff' }}
-                    >
-                      {item.badge}
+              {groupItems.map((item) => {
+                const isDroppable = Boolean(props.onDropItemOnTab) && DROPPABLE_TABS.has(item.id)
+                const isOver = dragTargetTab === item.id
+                return (
+                  <button
+                    key={item.id}
+                    type="button"
+                    onClick={item.onClick}
+                    aria-label={item.label}
+                    title={
+                      isDroppable
+                        ? `${item.description} (Drop any Note, Group message, or Handoff here!)`
+                        : collapsed
+                          ? `${item.label} — ${item.description}`
+                          : item.description
+                    }
+                    aria-current={item.active ? 'page' : undefined}
+                    onDragOver={
+                      isDroppable
+                        ? (ev) => {
+                            if (hasOpenDkgDragData(ev)) {
+                              ev.preventDefault()
+                              ev.dataTransfer.dropEffect = 'copy'
+                              setDragTargetTab(item.id)
+                            }
+                          }
+                        : undefined
+                    }
+                    onDragLeave={isDroppable ? () => setDragTargetTab((cur) => (cur === item.id ? null : cur)) : undefined}
+                    onDrop={
+                      isDroppable
+                        ? (ev) => {
+                            ev.preventDefault()
+                            setDragTargetTab(null)
+                            const payload = readOpenDkgDragData(ev)
+                            if (payload) {
+                              props.onDropItemOnTab?.(
+                                item.id as 'board' | 'page' | 'documents' | 'notes' | 'notebook',
+                                payload
+                              )
+                            }
+                          }
+                        : undefined
+                    }
+                    className="w-full flex items-center justify-between gap-2 px-2.5 py-1.5 rounded-[6px] text-sm cursor-pointer text-left transition-colors"
+                    style={{
+                      backgroundColor: isOver
+                        ? 'rgba(99, 102, 241, 0.18)'
+                        : item.active
+                          ? 'var(--surface-2)'
+                          : 'transparent',
+                      color: isOver || item.active ? 'var(--text-primary)' : 'var(--text-secondary)',
+                      borderLeft: item.active ? '2px solid var(--accent)' : '2px solid transparent',
+                      outline: isOver ? '1.5px dashed var(--accent)' : undefined
+                    }}
+                  >
+                    <span className="flex items-center gap-2.5 min-w-0">
+                      <span className="shrink-0">{item.icon}</span>
+                      {!collapsed && (
+                        <span className="truncate">
+                          {isOver ? `Drop → ${item.label}` : item.label}
+                        </span>
+                      )}
                     </span>
-                  )}
-                </button>
-              ))}
+                    {!collapsed && item.badge !== undefined && item.badge > 0 && (
+                      <span
+                        className="px-1.5 py-0.5 rounded-full text-[11px] font-medium"
+                        style={{ backgroundColor: 'var(--accent)', color: '#fff' }}
+                      >
+                        {item.badge}
+                      </span>
+                    )}
+                  </button>
+                )
+              })}
             </div>
           )
         })}

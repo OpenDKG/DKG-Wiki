@@ -26,7 +26,7 @@ export function ModuleHomeView(props: ModuleHomeViewProps) {
 
   if (props.loading) {
     return (
-      <section className="max-w-[1100px] mx-auto p-6">
+      <section className="w-full p-5">
         <div
           className="rounded-[10px] border p-6"
           style={{ backgroundColor: 'var(--surface-1)', borderColor: 'var(--border)' }}
@@ -43,7 +43,7 @@ export function ModuleHomeView(props: ModuleHomeViewProps) {
 
   if (props.error && scopedNodes.length === 0 && props.inbox.length === 0) {
     return (
-      <section className="max-w-[1100px] mx-auto p-6">
+      <section className="w-full p-5">
         <div
           className="rounded-[10px] border p-6 space-y-3"
           style={{ backgroundColor: 'var(--surface-1)', borderColor: 'var(--danger)' }}
@@ -94,7 +94,7 @@ export function ModuleHomeView(props: ModuleHomeViewProps) {
 
   if (scopedNodes.length === 0 && props.inbox.length === 0) {
     return (
-      <section className="max-w-[1100px] mx-auto p-6 space-y-4">
+      <section className="w-full p-5 space-y-4">
         <div
           className="rounded-[10px] border p-6 flex flex-col sm:flex-row items-start sm:items-center justify-between gap-4"
           style={{ backgroundColor: 'var(--surface-1)', borderColor: 'var(--border)' }}
@@ -123,7 +123,7 @@ export function ModuleHomeView(props: ModuleHomeViewProps) {
   }
 
   return (
-    <section className="max-w-[1100px] mx-auto p-6 space-y-6">
+    <section className="w-full p-5 space-y-6">
       <div className="flex items-center justify-between gap-3">
         <div>
           <h1 className="text-xl font-semibold">
