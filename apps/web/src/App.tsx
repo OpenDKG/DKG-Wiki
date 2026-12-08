@@ -606,6 +606,13 @@ export function App() {
         <Sidebar
           collapsed={sidebarCollapsed}
           simpleMode={simpleMode}
+          isAdminOrOwner={
+            session.memberships.some(
+              (m) =>
+                m.workspaceId === selectedWorkspaceId &&
+                (String(m.role) === 'admin' || String(m.role) === 'owner')
+            ) && session.principal.kind === 'human'
+          }
           workspaces={workspaces}
           projects={projects}
           modules={modules}

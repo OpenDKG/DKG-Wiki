@@ -438,19 +438,21 @@ export function NotesGridView(props: NotesGridViewProps) {
           )}
         </div>
 
-        <div className="flex items-center justify-between gap-2 pt-2 border-t text-[11px]" style={{ borderColor: 'var(--border)' }}>
-          <div className="flex flex-wrap gap-1">
-            {mergedTags.map((tag) => (
-              <span
-                key={tag}
-                className="px-1.5 py-0.5 rounded border"
-                style={{ borderColor: 'var(--border)', color: 'var(--text-secondary)' }}
-              >
-                #{tag}
-              </span>
-            ))}
-          </div>
-          <div className="flex flex-wrap items-center gap-2 shrink-0">
+        <div className="flex flex-col gap-1.5 pt-2 border-t text-[11px] min-w-0" style={{ borderColor: 'var(--border)' }}>
+          {mergedTags.length > 0 && (
+            <div className="flex flex-wrap gap-1 min-w-0">
+              {mergedTags.map((tag) => (
+                <span
+                  key={tag}
+                  className="px-1.5 py-0.5 rounded border"
+                  style={{ borderColor: 'var(--border)', color: 'var(--text-secondary)' }}
+                >
+                  #{tag}
+                </span>
+              ))}
+            </div>
+          )}
+          <div className="flex flex-wrap items-center gap-x-2.5 gap-y-1 min-w-0">
             <button
               type="button"
               disabled={busy}

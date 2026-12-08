@@ -471,7 +471,7 @@ export function TaskBoardView(props: TaskBoardViewProps) {
                   void transition(taskId, col)
                 }
               }}
-              className={`${props.simpleMode ? 'min-w-0' : 'flex-1 min-w-[248px]'} max-h-[72vh] flex flex-col rounded-[10px] border p-3 space-y-2.5 transition-colors`}
+              className={`${props.simpleMode ? 'min-w-0' : 'w-[272px] shrink-0'} max-h-[72vh] flex flex-col rounded-[10px] border p-3 space-y-2.5 transition-colors overflow-hidden`}
               style={{
                 backgroundColor: 'var(--surface-1)',
                 borderColor: isDropTarget ? 'var(--accent)' : 'var(--border)',
@@ -488,7 +488,7 @@ export function TaskBoardView(props: TaskBoardViewProps) {
                   Empty
                 </p>
               ) : (
-                <div className="space-y-2 overflow-y-auto pr-1 flex-1 min-h-0">
+                <div className="space-y-2 overflow-y-auto overflow-x-hidden pr-1 flex-1 min-h-0">
                   {items.map((task) => (
                     <div
                       key={task.id}
@@ -502,7 +502,7 @@ export function TaskBoardView(props: TaskBoardViewProps) {
                           body: task.body || task.title
                         })
                       }}
-                      className="rounded-[6px] border p-2.5 space-y-2 text-xs cursor-grab active:cursor-grabbing"
+                      className="rounded-[6px] border p-2.5 space-y-2 text-xs cursor-grab active:cursor-grabbing min-w-0 overflow-hidden"
                       style={{ backgroundColor: 'var(--surface-2)', borderColor: 'var(--border)' }}
                     >
                       <div className="flex flex-wrap items-center justify-between gap-1">
@@ -521,9 +521,9 @@ export function TaskBoardView(props: TaskBoardViewProps) {
                           task.leaseOwner ||
                           (typeof task.meta.assignee === 'string' && task.meta.assignee ? task.meta.assignee : null)
                         return (
-                          <div className="flex flex-wrap items-center gap-1.5 text-[11px]">
+                          <div className="flex flex-wrap items-center gap-1.5 text-[11px] min-w-0">
                             <span
-                              className="inline-flex items-center gap-1.5 px-2 py-0.5 rounded-full border font-medium"
+                              className="inline-flex flex-wrap items-center gap-1 px-2 py-0.5 rounded-[8px] border font-medium max-w-full break-words"
                               style={{
                                 borderColor: activeOwnerId ? 'var(--accent)' : 'var(--border)',
                                 backgroundColor: activeOwnerId ? 'rgba(99, 102, 241, 0.12)' : 'var(--surface-1)',
@@ -531,7 +531,7 @@ export function TaskBoardView(props: TaskBoardViewProps) {
                               }}
                               title="Who is currently working on this task"
                             >
-                              <span>{activeOwnerId ? 'Working:' : '⚪'}</span>
+                              <span className="shrink-0">{activeOwnerId ? 'Working:' : '⚪'}</span>
                               <PrincipalBadge principalId={activeOwnerId} members={members} emptyLabel="Unassigned" />
                             </span>
                             {!props.simpleMode && task.leaseOwner && typeof task.meta.assignee === 'string' && task.meta.assignee && task.meta.assignee !== task.leaseOwner && (

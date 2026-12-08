@@ -22,6 +22,7 @@ import {
 interface SidebarProps {
   collapsed: boolean
   simpleMode?: boolean
+  isAdminOrOwner?: boolean
   workspaces: WorkspaceRow[]
   projects: ProjectRow[]
   modules: ModuleRow[]
@@ -245,7 +246,10 @@ export function Sidebar(props: SidebarProps) {
               title: 'Knowledge & Team',
               ids: props.simpleMode ? ['inbox', 'settings'] : ['graph', 'inbox', 'github', 'ledger', 'settings']
             },
-            { title: 'Finance', ids: ['finance_team', 'finance_public'] }
+            {
+              title: 'Finance',
+              ids: props.isAdminOrOwner === false ? ['finance_public'] : ['finance_team', 'finance_public']
+            }
           ] as const
         ).map((group) => {
           const groupItems = group.ids

@@ -2097,13 +2097,13 @@ export function WhiteboardView(props: WhiteboardViewProps) {
 
       {/* Canvas + Optional Right Panel */}
       <div className="flex-1 flex min-h-0 overflow-hidden relative">
-        {/* Miro-style Floating Left Vertical Tool Rail */}
+        {/* Docked Left Vertical Tool Rail (never overlaps canvas cards) */}
         <div
           role="toolbar"
           aria-label="Whiteboard tools"
           onPointerDown={(e) => e.stopPropagation()}
-          className="absolute left-3 top-1/2 -translate-y-1/2 z-30 flex flex-col gap-1 p-1.5 rounded-[12px] border shadow-lg"
-          style={{ backgroundColor: 'var(--surface-1)', borderColor: 'var(--border-strong)' }}
+          className="shrink-0 z-20 flex flex-col gap-1 p-2 border-r overflow-y-auto"
+          style={{ backgroundColor: 'var(--surface-1)', borderColor: 'var(--border)' }}
         >
           {(
             [
