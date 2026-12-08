@@ -314,18 +314,18 @@ export function Sidebar(props: SidebarProps) {
             aria-label="Sidekick Chat"
             aria-pressed={props.sidekickChatOpen}
             title="Sidekick Assistant Chat — bound to Wiki search, tasks, notes, whiteboard & DKG Sidekick"
-            className="w-full flex items-center justify-between gap-2 px-2.5 py-1.5 rounded-[8px] border-2 text-xs font-semibold cursor-pointer transition-colors"
+            className="w-full flex items-center justify-between gap-2 px-2.5 py-1.5 rounded-[6px] border text-sm cursor-pointer transition-colors"
             style={{
-              backgroundColor: props.sidekickChatOpen ? '#7c3aed' : 'rgba(139, 92, 246, 0.12)',
-              borderColor: '#8b5cf6',
-              color: props.sidekickChatOpen ? '#ffffff' : '#c4b5fd'
+              backgroundColor: props.sidekickChatOpen ? 'var(--surface-2)' : 'transparent',
+              borderColor: props.sidekickChatOpen ? 'rgba(139, 92, 246, 0.6)' : 'rgba(139, 92, 246, 0.32)',
+              color: props.sidekickChatOpen ? 'var(--text-primary)' : 'var(--text-secondary)'
             }}
           >
-            <span className="flex items-center gap-2 min-w-0">
+            <span className="flex items-center gap-2.5 min-w-0">
               <span
                 aria-hidden="true"
-                className="w-2 h-2 rounded-full shrink-0"
-                style={{ backgroundColor: props.sidekickChatOpen ? '#34d399' : '#a78bfa' }}
+                className="w-1.5 h-1.5 rounded-full shrink-0"
+                style={{ backgroundColor: props.sidekickChatOpen ? '#a78bfa' : 'rgba(167, 139, 250, 0.7)' }}
               />
               {!collapsed && <span className="truncate">Sidekick Chat</span>}
             </span>
@@ -338,18 +338,18 @@ export function Sidebar(props: SidebarProps) {
           aria-label="Groups"
           aria-current={props.route.view === 'groups' ? 'page' : undefined}
           title="Groups — Full-screen team & AI agent rooms synced with DKG Sidekick E2EE Groups"
-          className="w-full flex items-center justify-between gap-2 px-2.5 py-1.5 rounded-[8px] border-2 text-xs font-semibold cursor-pointer transition-colors"
+          className="w-full flex items-center justify-between gap-2 px-2.5 py-1.5 rounded-[6px] border text-sm cursor-pointer transition-colors"
           style={{
-            backgroundColor: props.route.view === 'groups' ? '#0891b2' : 'rgba(6, 182, 212, 0.12)',
-            borderColor: '#06b6d4',
-            color: props.route.view === 'groups' ? '#ffffff' : '#67e8f9'
+            backgroundColor: props.route.view === 'groups' ? 'var(--surface-2)' : 'transparent',
+            borderColor: props.route.view === 'groups' ? 'rgba(56, 189, 248, 0.6)' : 'rgba(56, 189, 248, 0.3)',
+            color: props.route.view === 'groups' ? 'var(--text-primary)' : 'var(--text-secondary)'
           }}
         >
-          <span className="flex items-center gap-2 min-w-0">
+          <span className="flex items-center gap-2.5 min-w-0">
             <span
               aria-hidden="true"
-              className="w-2 h-2 rounded-full shrink-0"
-              style={{ backgroundColor: props.route.view === 'groups' ? '#ffffff' : '#22d3ee' }}
+              className="w-1.5 h-1.5 rounded-full shrink-0"
+              style={{ backgroundColor: props.route.view === 'groups' ? '#38bdf8' : 'rgba(56, 189, 248, 0.7)' }}
             />
             {!collapsed && <span className="truncate">Groups</span>}
           </span>

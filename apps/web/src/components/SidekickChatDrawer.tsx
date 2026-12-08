@@ -132,13 +132,13 @@ export function SidekickChatDrawer(props: SidekickChatDrawerProps) {
     <aside
       aria-label="Sidekick Assistant Chat"
       data-testid="sidekick-chat-drawer"
-      className="w-[380px] max-w-[92vw] border-l-2 flex flex-col shrink-0 overflow-hidden shadow-xl"
-      style={{ backgroundColor: 'var(--surface-1)', borderColor: '#8b5cf6' }}
+      className="w-[380px] max-w-[92vw] border-l flex flex-col shrink-0 overflow-hidden shadow-lg"
+      style={{ backgroundColor: 'var(--surface-1)', borderColor: 'rgba(139, 92, 246, 0.38)' }}
     >
       {/* Header */}
       <div
         className="px-3.5 py-2.5 border-b flex items-center justify-between gap-2"
-        style={{ borderColor: 'rgba(139, 92, 246, 0.35)', backgroundColor: 'rgba(139, 92, 246, 0.10)' }}
+        style={{ borderColor: 'var(--border)', backgroundColor: 'var(--surface-1)' }}
       >
         <div className="min-w-0">
           <div className="flex items-center gap-2">
