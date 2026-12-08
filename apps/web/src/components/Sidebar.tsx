@@ -321,7 +321,26 @@ export function Sidebar(props: SidebarProps) {
                       <span className="shrink-0">{item.icon}</span>
                       {!collapsed && (
                         <span className="truncate">
-                          {isOver ? `Drop → ${item.label}` : item.label}
+                          {isOver
+                            ? `Drop → ${item.label}`
+                            : props.simpleMode
+                              ? (
+                                  {
+                                    home: 'Home',
+                                    page: 'Pages',
+                                    notes: 'Notes',
+                                    board: 'Tasks',
+                                    whiteboard: 'Drawing Board',
+                                    workflows: 'AI Helper',
+                                    notebook: 'Research',
+                                    documents: 'Files & Plans',
+                                    inbox: 'Inbox',
+                                    finance_team: 'Team Money',
+                                    finance_public: 'Public Grants',
+                                    settings: 'Settings'
+                                  } as Record<string, string>
+                                )[item.id] ?? item.label
+                              : item.label}
                         </span>
                       )}
                     </span>

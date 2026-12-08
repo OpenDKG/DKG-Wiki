@@ -4,6 +4,7 @@ import { PrincipalBadge } from '../components/PrincipalBadge'
 import type { AppRoute } from '../lib/routes'
 
 interface ModuleHomeViewProps {
+  simpleMode?: boolean
   workspaceId: string
   hasProject: boolean
   selectedModule: ModuleRow | null
@@ -206,20 +207,22 @@ export function ModuleHomeView(props: ModuleHomeViewProps) {
               Sidekick Intake ({sidekickNotesCount})
             </button>
           )}
-          <button
-            type="button"
-            onClick={() =>
-              props.onNavigate(
-                props.selectedModule
-                  ? { view: 'graph', rootNodeId: props.selectedModule.id, depth: 2 }
-                  : { view: 'graph' }
-              )
-            }
-            className="px-3 py-1.5 rounded-[6px] border text-xs cursor-pointer"
-            style={{ borderColor: 'var(--border)', color: 'var(--text-primary)' }}
-          >
-            {props.selectedModule ? 'Module Subgraph' : 'Open DKG Graph'}
-          </button>
+          {!props.simpleMode && (
+            <button
+              type="button"
+              onClick={() =>
+                props.onNavigate(
+                  props.selectedModule
+                    ? { view: 'graph', rootNodeId: props.selectedModule.id, depth: 2 }
+                    : { view: 'graph' }
+                )
+              }
+              className="px-3 py-1.5 rounded-[6px] border text-xs cursor-pointer"
+              style={{ borderColor: 'var(--border)', color: 'var(--text-primary)' }}
+            >
+              {props.selectedModule ? 'Module Subgraph' : 'Open DKG Graph'}
+            </button>
+          )}
           <button
             type="button"
             onClick={() => props.onNavigate({ view: 'board' })}

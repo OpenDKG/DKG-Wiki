@@ -103,6 +103,10 @@ export function App() {
   const api = useMemo(() => (token ? new ApiClient(token) : null), [token])
 
   useEffect(() => {
+    document.documentElement.setAttribute('data-ui-mode', simpleMode ? 'simple' : 'advanced')
+  }, [simpleMode])
+
+  useEffect(() => {
     document.documentElement.setAttribute('data-theme', theme)
     localStorage.setItem(THEME_STORAGE_KEY, theme)
   }, [theme])
@@ -616,6 +620,7 @@ export function App() {
 
           {(route.view === 'overview' || route.view === 'module') && (
             <ModuleHomeView
+              simpleMode={simpleMode}
               workspaceId={selectedWorkspaceId}
               hasProject={Boolean(selectedProjectId)}
               selectedModule={currentModule}
@@ -653,6 +658,7 @@ export function App() {
 
           {route.view === 'notes' && (
             <NotesGridView
+              simpleMode={simpleMode}
               api={api}
               workspaceId={selectedWorkspaceId}
               projectId={selectedProjectId}
@@ -712,6 +718,7 @@ export function App() {
               }
             >
               <WorkflowsView
+                simpleMode={simpleMode}
                 api={api}
                 workspaceId={selectedWorkspaceId}
                 projectId={selectedProjectId}
@@ -762,6 +769,7 @@ export function App() {
 
           {route.view === 'board' && (
             <TaskBoardView
+              simpleMode={simpleMode}
               api={api}
               workspaceId={selectedWorkspaceId}
               projectId={selectedProjectId}

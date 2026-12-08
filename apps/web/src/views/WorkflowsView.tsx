@@ -36,6 +36,7 @@ import {
 } from '../components/workflows/WorkflowTemplates'
 
 interface WorkflowsViewProps {
+  simpleMode?: boolean
   api: ApiClient
   workspaceId: string
   projectId: string
@@ -840,15 +841,17 @@ export function WorkflowsView(props: WorkflowsViewProps) {
               >
                 📊 Results{latestRun?.collectedItems?.length ? ` (${latestRun.collectedItems.length})` : ''}
               </button>
-              <button
-                type="button"
-                disabled={busy}
-                onClick={() => void handleExportN8n()}
-                className="px-2.5 py-1 rounded-[6px] border text-xs cursor-pointer"
-                style={{ borderColor: 'var(--border)', color: 'var(--text-secondary)' }}
-              >
-                Export n8n
-              </button>
+              {!props.simpleMode && (
+                <button
+                  type="button"
+                  disabled={busy}
+                  onClick={() => void handleExportN8n()}
+                  className="px-2.5 py-1 rounded-[6px] border text-xs cursor-pointer"
+                  style={{ borderColor: 'var(--border)', color: 'var(--text-secondary)' }}
+                >
+                  Export n8n
+                </button>
+              )}
             </>
           )}
         </div>

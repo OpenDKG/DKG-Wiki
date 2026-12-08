@@ -6,6 +6,7 @@ import { PrincipalBadge } from '../components/PrincipalBadge'
 import { setOpenDkgDragData } from '../lib/dnd'
 
 interface TaskBoardViewProps {
+  simpleMode?: boolean
   api: ApiClient
   workspaceId: string
   projectId: string
@@ -428,8 +429,15 @@ export function TaskBoardView(props: TaskBoardViewProps) {
         </div>
       ) : (
       <div className="flex gap-3.5 overflow-x-auto pb-4 items-start">
-        {COLUMNS.map((col) => {
-          const items = filteredTasks.filter((task) => task.status === col)
+        {(props.simpleMode ? (['backlog', 'in_progress', 'done'] as const) : COLUMNS).map((col) => {
+          const items = props.simpleMode
+            ? filteredTasks.filter((task) => {
+                if (col === 'backlog') return task.status === 'backlog' || task.status === 'assigned'
+                if (col === 'in_progress') return task.status === 'in_progress' || task.status === 'awaiting_review' || task.status === 'blocked'
+                return task.status === 'done'
+              })
+            : filteredTasks.filter((task) => task.status === col)
+          const simpleColTitle = col === 'backlog' ? '📋 To Do' : col === 'in_progress' ? '⚡ Doing' : '✅ Done'
           const isDropTarget = dragOverCol === col
           return (
             <div
@@ -460,7 +468,7 @@ export function TaskBoardView(props: TaskBoardViewProps) {
               }}
             >
               <div className="flex items-center justify-between text-xs font-semibold uppercase tracking-wider shrink-0" style={{ color: 'var(--text-secondary)' }}>
-                <span>{col.replace('_', ' ')}</span>
+                <span>{props.simpleMode ? simpleColTitle : col.replace('_', ' ')}</span>
                 <span className="px-1.5 py-0.5 rounded-full text-[10px]" style={{ backgroundColor: 'var(--surface-2)' }}>{items.length}</span>
               </div>
 
@@ -497,16 +505,18 @@ export function TaskBoardView(props: TaskBoardViewProps) {
                           </span>
                         )}
                       </div>
-                      <div className="flex flex-wrap items-center gap-x-1.5 gap-y-0.5" style={{ color: 'var(--text-disabled)' }}>
-                        <span>Lease:</span>
-                        <PrincipalBadge principalId={task.leaseOwner} members={members} emptyLabel="none" />
-                        {typeof task.meta.assignee === 'string' && task.meta.assignee && (
-                          <>
-                            <span>· Assignee:</span>
-                            <PrincipalBadge principalId={task.meta.assignee} members={members} emptyLabel="unassigned" />
-                          </>
-                        )}
-                      </div>
+                      {!props.simpleMode && (
+                        <div className="flex flex-wrap items-center gap-x-1.5 gap-y-0.5" style={{ color: 'var(--text-disabled)' }}>
+                          <span>Lease:</span>
+                          <PrincipalBadge principalId={task.leaseOwner} members={members} emptyLabel="none" />
+                          {typeof task.meta.assignee === 'string' && task.meta.assignee && (
+                            <>
+                              <span>· Assignee:</span>
+                              <PrincipalBadge principalId={task.meta.assignee} members={members} emptyLabel="unassigned" />
+                            </>
+                          )}
+                        </div>
+                      )}
 
                       <div className="flex flex-wrap gap-1">
                         {!task.leaseOwner && task.status !== 'done' && (

@@ -6,6 +6,7 @@ import { PinIcon } from '../components/Icons'
 import { setOpenDkgDragData } from '../lib/dnd'
 
 interface NotesGridViewProps {
+  simpleMode?: boolean
   api: ApiClient
   workspaceId: string
   projectId: string
@@ -585,57 +586,61 @@ export function NotesGridView(props: NotesGridViewProps) {
             <option value="created">Recently created</option>
             <option value="cited">Recently cited</option>
           </select>
-          <select
-            aria-label="Filter by color"
-            value={activeColor}
-            onChange={(e) => setActiveColor(e.target.value)}
-            className="rounded-[6px] border px-2 py-1 text-xs"
-            style={{ backgroundColor: 'var(--surface-2)', borderColor: 'var(--border)', color: 'var(--text-primary)' }}
-          >
-            <option value="">All colors</option>
-            <option value="amber">Amber</option>
-            <option value="blue">Blue</option>
-            <option value="emerald">Green</option>
-            <option value="rose">Rose</option>
-          </select>
-          <select
-            aria-label="Filter by source"
-            value={activeSourceType}
-            onChange={(e) => setActiveSourceType(e.target.value)}
-            className="rounded-[6px] border px-2 py-1 text-xs"
-            style={{ backgroundColor: 'var(--surface-2)', borderColor: 'var(--border)', color: 'var(--text-primary)' }}
-          >
-            <option value="">All sources</option>
-            <option value="dkg-mini">DKG Sidekick</option>
-            <option value="manual">Manual</option>
-            <option value="notebook">Notebook</option>
-            <option value="extracted">Extracted</option>
-            <option value="github">GitHub</option>
-          </select>
-          <button
-            type="button"
-            onClick={() => setActiveSourceType((prev) => (prev === 'dkg-mini' ? '' : 'dkg-mini'))}
-            className="px-2.5 py-1 rounded-[6px] border text-xs cursor-pointer"
-            style={{
-              backgroundColor: activeSourceType === 'dkg-mini' ? 'var(--surface-2)' : 'transparent',
-              borderColor: activeSourceType === 'dkg-mini' ? 'var(--accent)' : 'var(--border)',
-              color: activeSourceType === 'dkg-mini' ? 'var(--accent)' : 'var(--text-secondary)'
-            }}
-          >
-            From Sidekick
-          </button>
-          <select
-            aria-label="Filter by verification"
-            value={activeVerification}
-            onChange={(e) => setActiveVerification(e.target.value)}
-            className="rounded-[6px] border px-2 py-1 text-xs"
-            style={{ backgroundColor: 'var(--surface-2)', borderColor: 'var(--border)', color: 'var(--text-primary)' }}
-          >
-            <option value="">All statuses</option>
-            <option value="local_draft">Local draft</option>
-            <option value="indexed">Indexed</option>
-            <option value="dkg_verified">DKG verified</option>
-          </select>
+          {!props.simpleMode && (
+            <>
+              <select
+                aria-label="Filter by color"
+                value={activeColor}
+                onChange={(e) => setActiveColor(e.target.value)}
+                className="rounded-[6px] border px-2 py-1 text-xs"
+                style={{ backgroundColor: 'var(--surface-2)', borderColor: 'var(--border)', color: 'var(--text-primary)' }}
+              >
+                <option value="">All colors</option>
+                <option value="amber">Amber</option>
+                <option value="blue">Blue</option>
+                <option value="emerald">Green</option>
+                <option value="rose">Rose</option>
+              </select>
+              <select
+                aria-label="Filter by source"
+                value={activeSourceType}
+                onChange={(e) => setActiveSourceType(e.target.value)}
+                className="rounded-[6px] border px-2 py-1 text-xs"
+                style={{ backgroundColor: 'var(--surface-2)', borderColor: 'var(--border)', color: 'var(--text-primary)' }}
+              >
+                <option value="">All sources</option>
+                <option value="dkg-mini">DKG Sidekick</option>
+                <option value="manual">Manual</option>
+                <option value="notebook">Notebook</option>
+                <option value="extracted">Extracted</option>
+                <option value="github">GitHub</option>
+              </select>
+              <button
+                type="button"
+                onClick={() => setActiveSourceType((prev) => (prev === 'dkg-mini' ? '' : 'dkg-mini'))}
+                className="px-2.5 py-1 rounded-[6px] border text-xs cursor-pointer"
+                style={{
+                  backgroundColor: activeSourceType === 'dkg-mini' ? 'var(--surface-2)' : 'transparent',
+                  borderColor: activeSourceType === 'dkg-mini' ? 'var(--accent)' : 'var(--border)',
+                  color: activeSourceType === 'dkg-mini' ? 'var(--accent)' : 'var(--text-secondary)'
+                }}
+              >
+                From Sidekick
+              </button>
+              <select
+                aria-label="Filter by verification"
+                value={activeVerification}
+                onChange={(e) => setActiveVerification(e.target.value)}
+                className="rounded-[6px] border px-2 py-1 text-xs"
+                style={{ backgroundColor: 'var(--surface-2)', borderColor: 'var(--border)', color: 'var(--text-primary)' }}
+              >
+                <option value="">All statuses</option>
+                <option value="local_draft">Local draft</option>
+                <option value="indexed">Indexed</option>
+                <option value="dkg_verified">DKG verified</option>
+              </select>
+            </>
+          )}
           <button
             type="button"
             onClick={() => setPinnedOnly((v) => !v)}
