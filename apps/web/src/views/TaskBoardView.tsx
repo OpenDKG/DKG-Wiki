@@ -128,16 +128,16 @@ export function TaskBoardView(props: TaskBoardViewProps) {
     setBusy(true)
     setError(null)
     try {
-      try {
+      const target = props.tasks.find((t) => t.id === taskId)
+      const needsDirectUpdate =
+        Boolean(target) &&
+        ((to === 'done' && target!.status !== 'awaiting_review') ||
+          target!.status === 'done' ||
+          (to === 'in_progress' && target!.status === 'backlog'))
+      if (needsDirectUpdate && target) {
+        await props.api.updateNode(target.id, target.version, { status: to })
+      } else {
         await props.api.transitionTask(taskId, to, reason)
-      } catch (transitionErr) {
-        // Allow direct human status moves (e.g. To Do / Doing -> Done) without getting stuck on intermediate review gates
-        const target = props.tasks.find((t) => t.id === taskId)
-        if (target && (to === 'done' || to === 'in_progress' || to === 'backlog')) {
-          await props.api.updateNode(target.id, target.version, { status: to })
-        } else {
-          throw transitionErr
-        }
       }
       setBlockingTaskId(null)
       setBlockReason('')
@@ -439,7 +439,7 @@ export function TaskBoardView(props: TaskBoardViewProps) {
           </table>
         </div>
       ) : (
-      <div className="flex gap-3.5 overflow-x-auto pb-4 items-start">
+      <div className={props.simpleMode ? 'grid grid-cols-1 md:grid-cols-3 gap-4 pb-4 items-start' : 'flex gap-3.5 overflow-x-auto pb-4 items-start'}>
         {(props.simpleMode ? (['backlog', 'in_progress', 'done'] as const) : COLUMNS).map((col) => {
           const items = props.simpleMode
             ? filteredTasks.filter((task) => {
@@ -471,7 +471,7 @@ export function TaskBoardView(props: TaskBoardViewProps) {
                   void transition(taskId, col)
                 }
               }}
-              className="flex-1 min-w-[248px] max-h-[72vh] flex flex-col rounded-[10px] border p-3 space-y-2.5 transition-colors"
+              className={`${props.simpleMode ? 'min-w-0' : 'flex-1 min-w-[248px]'} max-h-[72vh] flex flex-col rounded-[10px] border p-3 space-y-2.5 transition-colors`}
               style={{
                 backgroundColor: 'var(--surface-1)',
                 borderColor: isDropTarget ? 'var(--accent)' : 'var(--border)',

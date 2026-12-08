@@ -148,7 +148,7 @@ export function ModuleHomeView(props: ModuleHomeViewProps) {
           },
           {
             icon: '🤖',
-            title: 'AI Workflows',
+            title: 'AI Helper',
             desc: 'Chat with Chief to plan & automate',
             onClick: () => props.onNavigate({ view: 'workflows' })
           }

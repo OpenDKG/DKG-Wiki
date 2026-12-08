@@ -693,8 +693,8 @@ export function LedgerView(props: LedgerViewProps) {
           const isSelected = Boolean(evt.nodeId && selectedTargets[evt.nodeId]?.eventId === evt.id)
 
           return (
-            <li key={evt.id} className="py-2.5 flex flex-wrap items-center justify-between gap-2 text-xs">
-              <div className="flex items-start gap-2.5">
+            <li key={evt.id} className="py-2.5 flex items-center justify-between gap-3 text-xs">
+              <div className="flex items-start gap-2.5 min-w-0 flex-1">
                 {canRollback && evt.nodeId && (
                   <input
                     type="checkbox"

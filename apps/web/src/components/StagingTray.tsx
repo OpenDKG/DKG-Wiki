@@ -11,12 +11,14 @@ interface StagingTrayProps {
   projectId: string
   moduleId: string | null
   nodes: NodeEnvelope[]
+  open: boolean
+  onOpenChange: (open: boolean) => void
   onNavigate: (route: AppRoute) => void
   onWorkspaceChanged: () => Promise<void>
 }
 
 export function StagingTray(props: StagingTrayProps) {
-  const [open, setOpen] = useState(false)
+  const { open, onOpenChange } = props
   const [dragOver, setDragOver] = useState(false)
   const [quickTitle, setQuickTitle] = useState('')
   const [quickBody, setQuickBody] = useState('')
@@ -50,7 +52,7 @@ export function StagingTray(props: StagingTrayProps) {
         }
       })
       await props.onWorkspaceChanged()
-      setOpen(true)
+      onOpenChange(true)
       setNotice(`Added "${item.title.slice(0, 40)}" to Draft Tray.`)
     } catch (err) {
       setNotice(formatErrorSentence(err))
@@ -168,11 +170,11 @@ export function StagingTray(props: StagingTrayProps) {
     }
   }
 
-  if (!props.api || !props.workspaceId) return null
+  if (!props.api || !props.workspaceId || !open) return null
 
   return (
     <div
-      className="fixed top-14 right-4 z-40 flex flex-col items-end gap-2"
+      className="fixed top-14 right-4 z-50 flex flex-col items-end gap-2"
       onDragOver={(ev) => {
         if (hasOpenDkgDragData(ev)) {
           ev.preventDefault()
@@ -182,29 +184,6 @@ export function StagingTray(props: StagingTrayProps) {
       onDragLeave={() => setDragOver(false)}
       onDrop={handleDrop}
     >
-      <button
-        type="button"
-        onClick={() => setOpen((v) => !v)}
-        title="Universal Draft & Drop Tray — drag Notes, Group messages, or Handoffs here to route them anywhere"
-        className="px-3 py-1.5 rounded-full border shadow-md text-xs font-semibold flex items-center gap-1.5 cursor-pointer transition-transform hover:scale-[1.02]"
-        style={{
-          backgroundColor: dragOver ? 'var(--accent)' : 'var(--surface-1)',
-          borderColor: dragOver || stagedDrafts.length > 0 ? 'var(--accent)' : 'var(--border-strong)',
-          color: dragOver ? '#fff' : 'var(--text-primary)'
-        }}
-      >
-        <span>{dragOver ? '⬇ Drop into Draft Tray' : '📥 Draft Tray'}</span>
-        {stagedDrafts.length > 0 && (
-          <span
-            className="px-1.5 py-0.5 rounded-full text-[10px] font-bold"
-            style={{ backgroundColor: 'var(--accent)', color: '#fff' }}
-          >
-            {stagedDrafts.length}
-          </span>
-        )}
-      </button>
-
-      {open && (
         <div
           className="w-[380px] max-w-[92vw] max-h-[70vh] rounded-[12px] border shadow-2xl flex flex-col overflow-hidden"
           style={{
@@ -224,11 +203,11 @@ export function StagingTray(props: StagingTrayProps) {
             </div>
             <button
               type="button"
-              onClick={() => setOpen(false)}
+              onClick={() => onOpenChange(false)}
               className="px-2 py-0.5 rounded border text-xs cursor-pointer"
               style={{ borderColor: 'var(--border)', color: 'var(--text-secondary)' }}
             >
-              −
+              ✕
             </button>
           </div>
 
@@ -384,7 +363,6 @@ export function StagingTray(props: StagingTrayProps) {
             )}
           </div>
         </div>
-      )}
     </div>
   )
 }

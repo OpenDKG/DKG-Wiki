@@ -213,6 +213,45 @@ function normalizeLegacyGraph(
   return { nodes, edges }
 }
 
+function deoverlapPositions(positions: Map<string, { x: number; y: number }>): Map<string, { x: number; y: number }> {
+  const arr = Array.from(positions.entries()).map(([id, p]) => ({ id, x: p.x, y: p.y }))
+  const minW = 248
+  const minH = 112
+  for (let pass = 0; pass < 36; pass += 1) {
+    let moved = false
+    for (let i = 0; i < arr.length; i += 1) {
+      for (let j = i + 1; j < arr.length; j += 1) {
+        const a = arr[i]!
+        const b = arr[j]!
+        const dx = b.x - a.x
+        const dy = b.y - a.y
+        const overlapX = minW - Math.abs(dx)
+        const overlapY = minH - Math.abs(dy)
+        if (overlapX > 0 && overlapY > 0) {
+          moved = true
+          if (overlapX < overlapY) {
+            const push = overlapX / 2 + 6
+            const sign = dx >= 0 ? 1 : -1
+            a.x -= sign * push
+            b.x += sign * push
+          } else {
+            const push = overlapY / 2 + 6
+            const sign = dy >= 0 ? 1 : -1
+            a.y -= sign * push
+            b.y += sign * push
+          }
+        }
+      }
+    }
+    if (!moved) break
+  }
+  const out = new Map<string, { x: number; y: number }>()
+  for (const item of arr) {
+    out.set(item.id, { x: Math.round(item.x), y: Math.round(item.y) })
+  }
+  return out
+}
+
 function computePositions(
   nodes: WorkspaceGraphNode[],
   edges: WorkspaceGraphEdge[],
@@ -265,7 +304,7 @@ function computePositions(
       })
       col += 1
     }
-    return positions
+    return deoverlapPositions(positions)
   }
 
   if (layout === 'radial') {
@@ -280,7 +319,7 @@ function computePositions(
         y: Math.round(Math.sin(angle) * 190 * ring)
       })
     })
-    return positions
+    return deoverlapPositions(positions)
   }
 
   if (layout === 'cluster') {
@@ -299,18 +338,18 @@ function computePositions(
       groups.set(groupKey, list)
     }
     const groupEntries = Array.from(groups.entries())
-    const cols = Math.max(1, Math.ceil(Math.sqrt(groupEntries.length)))
-    groupEntries.forEach(([, groupNodes], gIdx) => {
-      const gx = (gIdx % cols) * 480
-      const gy = Math.floor(gIdx / cols) * 340
-      const innerCols = Math.max(1, Math.ceil(Math.sqrt(groupNodes.length)))
+    let cursorY = 0
+    groupEntries.forEach(([, groupNodes]) => {
+      const innerCols = Math.max(1, Math.min(5, Math.ceil(Math.sqrt(groupNodes.length))))
+      const innerRows = Math.ceil(groupNodes.length / innerCols)
       groupNodes.forEach((node, nIdx) => {
-        const ix = (nIdx % innerCols) * 220
-        const iy = Math.floor(nIdx / innerCols) * 110
-        positions.set(node.id, { x: gx + ix, y: gy + iy })
+        const ix = (nIdx % innerCols) * 265
+        const iy = Math.floor(nIdx / innerCols) * 124
+        positions.set(node.id, { x: ix, y: cursorY + iy })
       })
+      cursorY += innerRows * 124 + 90
     })
-    return positions
+    return deoverlapPositions(positions)
   }
 
   // Deterministic bounded force-directed layout with gentle module clustering
@@ -367,42 +406,10 @@ function computePositions(
     }
   }
 
-  // Rectangular collision separation pass so node cards NEVER overlap in any layout mode
-  const minW = 248
-  const minH = 112
-  for (let pass = 0; pass < 24; pass += 1) {
-    let moved = false
-    for (let i = 0; i < coords.length; i += 1) {
-      for (let j = i + 1; j < coords.length; j += 1) {
-        const a = coords[i]!
-        const b = coords[j]!
-        const dx = b.x - a.x
-        const dy = b.y - a.y
-        const overlapX = minW - Math.abs(dx)
-        const overlapY = minH - Math.abs(dy)
-        if (overlapX > 0 && overlapY > 0) {
-          moved = true
-          if (overlapX < overlapY) {
-            const push = (overlapX / 2) + 4
-            const sign = dx >= 0 ? 1 : -1
-            a.x -= sign * push
-            b.x += sign * push
-          } else {
-            const push = (overlapY / 2) + 4
-            const sign = dy >= 0 ? 1 : -1
-            a.y -= sign * push
-            b.y += sign * push
-          }
-        }
-      }
-    }
-    if (!moved) break
-  }
-
   for (const c of coords) {
     positions.set(c.id, { x: Math.round(c.x), y: Math.round(c.y) })
   }
-  return positions
+  return deoverlapPositions(positions)
 }
 
 interface FlowNodeData extends Record<string, unknown> {

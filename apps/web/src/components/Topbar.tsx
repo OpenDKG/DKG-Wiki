@@ -1,5 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
+import { useState } from 'react'
 import type { StreamStatus } from '../api/ws'
+import { hasOpenDkgDragData, readOpenDkgDragData, type DragItemPayload } from '../lib/dnd'
 import { SearchIcon, SidebarToggleIcon, SunMoonIcon } from './Icons'
 
 interface TopbarProps {
@@ -11,6 +13,10 @@ interface TopbarProps {
   theme: 'dark' | 'light'
   simpleMode?: boolean
   onToggleSimpleMode?: () => void
+  draftCount?: number
+  draftTrayOpen?: boolean
+  onToggleDraftTray?: () => void
+  onDropIntoDraftTray?: (item: DragItemPayload) => void
   streamStatus: StreamStatus
   streamGapNotice: string | null
   activeCollaborators?: Array<{ id: string; name: string; kind: string; active: boolean }>
@@ -34,6 +40,7 @@ const STREAM_LABEL: Record<StreamStatus, { label: string; color: string }> = {
 
 export function Topbar(props: TopbarProps) {
   const statusInfo = STREAM_LABEL[props.streamStatus]
+  const [draftDragOver, setDraftDragOver] = useState(false)
 
   return (
     <header
@@ -169,6 +176,46 @@ export function Topbar(props: TopbarProps) {
           />
           <span>{statusInfo.label}</span>
         </div>
+
+        {props.onToggleDraftTray && (
+          <button
+            type="button"
+            onClick={props.onToggleDraftTray}
+            onDragOver={(ev) => {
+              if (hasOpenDkgDragData(ev)) {
+                ev.preventDefault()
+                setDraftDragOver(true)
+              }
+            }}
+            onDragLeave={() => setDraftDragOver(false)}
+            onDrop={(ev) => {
+              ev.preventDefault()
+              setDraftDragOver(false)
+              const item = readOpenDkgDragData(ev)
+              if (item) props.onDropIntoDraftTray?.(item)
+            }}
+            title="Universal Draft & Drop Tray — click to open or drop any Note, Group message, or Handoff here"
+            className="px-2.5 py-1 rounded-[6px] border text-xs font-medium flex items-center gap-1.5 cursor-pointer whitespace-nowrap"
+            style={{
+              backgroundColor: draftDragOver || props.draftTrayOpen ? 'var(--accent)' : 'var(--surface-2)',
+              borderColor: draftDragOver || props.draftTrayOpen || (props.draftCount ?? 0) > 0 ? 'var(--accent)' : 'var(--border)',
+              color: draftDragOver || props.draftTrayOpen ? '#fff' : 'var(--text-primary)'
+            }}
+          >
+            <span>{draftDragOver ? '⬇ Drop' : '📥 Drafts'}</span>
+            {(props.draftCount ?? 0) > 0 && (
+              <span
+                className="px-1.5 py-0.2 rounded-full text-[10px] font-bold"
+                style={{
+                  backgroundColor: draftDragOver || props.draftTrayOpen ? '#fff' : 'var(--accent)',
+                  color: draftDragOver || props.draftTrayOpen ? 'var(--accent)' : '#fff'
+                }}
+              >
+                {props.draftCount}
+              </span>
+            )}
+          </button>
+        )}
 
         {props.onToggleSimpleMode && (
           <button

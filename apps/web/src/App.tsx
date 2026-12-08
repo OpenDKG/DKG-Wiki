@@ -91,6 +91,7 @@ export function App() {
   const [drawerNode, setDrawerNode] = useState<NodeEnvelope | null>(null)
   const [drawerTelemetry, setDrawerTelemetry] = useState<NodeSyncTelemetry | null>(null)
   const [sidekickChatOpen, setSidekickChatOpen] = useState(false)
+  const [draftTrayOpen, setDraftTrayOpen] = useState(false)
 
   const [streamStatus, setStreamStatus] = useState<StreamStatus>('disconnected')
   const [streamGapNotice, setStreamGapNotice] = useState<string | null>(null)
@@ -546,6 +547,30 @@ export function App() {
             return next
           })
         }}
+        draftCount={nodes.filter((n) => n.deletedAt === null && n.meta?.stagedDraft === true && n.status !== 'archived').length}
+        draftTrayOpen={draftTrayOpen}
+        onToggleDraftTray={() => setDraftTrayOpen((v) => !v)}
+        onDropIntoDraftTray={(item) => {
+          if (!api || !selectedWorkspaceId || !selectedProjectId) return
+          void api
+            .createNode({
+              type: 'note',
+              workspaceId: selectedWorkspaceId,
+              projectId: selectedProjectId,
+              moduleId: selectedModuleId,
+              key: `staging/${slugifyKey(item.title, 'draft')}`,
+              title: item.title.slice(0, 100),
+              body: item.body || item.title,
+              status: 'active',
+              meta: { stagedDraft: true, sourceKind: item.sourceKind, tags: item.tags ?? ['staging-draft'] }
+            })
+            .then(async () => {
+              await refreshWorkspace()
+              setDraftTrayOpen(true)
+              setDropToast(`Staged "${item.title.slice(0, 36)}" in Draft Tray!`)
+              window.setTimeout(() => setDropToast(null), 3000)
+            })
+        }}
         streamStatus={streamStatus}
         streamGapNotice={streamGapNotice}
         activeCollaborators={members.map((m) => ({
@@ -920,6 +945,8 @@ export function App() {
         projectId={selectedProjectId}
         moduleId={selectedModuleId}
         nodes={nodes}
+        open={draftTrayOpen}
+        onOpenChange={setDraftTrayOpen}
         onNavigate={navigate}
         onWorkspaceChanged={refreshWorkspace}
       />
