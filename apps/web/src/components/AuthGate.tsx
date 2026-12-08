@@ -14,9 +14,12 @@ interface BootstrapCreated {
 
 export function AuthGate({ onAuthenticate }: AuthGateProps) {
   const [token, setToken] = useState('')
+  const [username, setUsername] = useState('')
+  const [password, setPassword] = useState('')
+  const [displayName, setDisplayName] = useState('')
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState<string | null>(null)
-  const [mode, setMode] = useState<'signin' | 'setup'>('signin')
+  const [mode, setMode] = useState<'signin' | 'register' | 'setup'>('signin')
   const [canBootstrap, setCanBootstrap] = useState(false)
   const [workspaceName, setWorkspaceName] = useState('OpenDKG Local')
   const [adminName, setAdminName] = useState('Admin')
@@ -42,7 +45,66 @@ export function AuthGate({ onAuthenticate }: AuthGateProps) {
     }
   }, [])
 
-  const submitSignIn = async (event: FormEvent) => {
+  const submitPasswordLogin = async (event: FormEvent) => {
+    event.preventDefault()
+    if (!username.trim() || !password) {
+      setError('Enter your username and password.')
+      return
+    }
+    setBusy(true)
+    setError(null)
+    try {
+      const res = await fetch('/api/v1/auth/login', {
+        method: 'POST',
+        headers: { 'content-type': 'application/json', accept: 'application/json' },
+        body: JSON.stringify({ username: username.trim(), password })
+      })
+      const data = (await res.json().catch(() => null)) as { token?: string; detail?: string; title?: string } | null
+      if (!res.ok || !data?.token) {
+        setError(data?.detail ?? data?.title ?? `Sign in failed (${res.status})`)
+        return
+      }
+      await onAuthenticate(data.token)
+    } catch (err) {
+      setError(formatErrorSentence(err))
+    } finally {
+      setBusy(false)
+    }
+  }
+
+  const submitRegister = async (event: FormEvent) => {
+    event.preventDefault()
+    if (!username.trim() || password.length < 6) {
+      setError('Choose a username (3+ chars) and a password of at least 6 characters.')
+      return
+    }
+    setBusy(true)
+    setError(null)
+    try {
+      const res = await fetch('/api/v1/auth/register', {
+        method: 'POST',
+        headers: { 'content-type': 'application/json', accept: 'application/json' },
+        body: JSON.stringify({
+          username: username.trim(),
+          password,
+          displayName: displayName.trim() || undefined,
+          workspaceName: canBootstrap ? workspaceName.trim() || 'OpenDKG Workspace' : undefined
+        })
+      })
+      const data = (await res.json().catch(() => null)) as { token?: string; detail?: string; title?: string } | null
+      if (!res.ok || !data?.token) {
+        setError(data?.detail ?? data?.title ?? `Registration failed (${res.status})`)
+        return
+      }
+      await onAuthenticate(data.token)
+    } catch (err) {
+      setError(formatErrorSentence(err))
+    } finally {
+      setBusy(false)
+    }
+  }
+
+  const submitTokenSignIn = async (event: FormEvent) => {
     event.preventDefault()
     const trimmed = token.trim()
     if (!trimmed) {
@@ -65,6 +127,29 @@ export function AuthGate({ onAuthenticate }: AuthGateProps) {
     setBusy(true)
     setError(null)
     try {
+      if (username.trim() && password.length >= 6) {
+        const regRes = await fetch('/api/v1/auth/register', {
+          method: 'POST',
+          headers: { 'content-type': 'application/json', accept: 'application/json' },
+          body: JSON.stringify({
+            username: username.trim(),
+            password,
+            displayName: adminName.trim() || undefined,
+            workspaceName: workspaceName.trim() || 'OpenDKG Local'
+          })
+        })
+        const regData = (await regRes.json().catch(() => null)) as
+          | (BootstrapCreated & { detail?: string; title?: string })
+          | null
+        if (!regRes.ok || !regData?.token) {
+          setError(regData?.detail ?? regData?.title ?? `Setup failed (${regRes.status})`)
+          return
+        }
+        setCreated(regData)
+        setCanBootstrap(false)
+        return
+      }
+
       const res = await fetch('/api/v1/bootstrap/init', {
         method: 'POST',
         headers: { 'content-type': 'application/json', accept: 'application/json' },
@@ -98,7 +183,7 @@ export function AuthGate({ onAuthenticate }: AuthGateProps) {
       setCopied(true)
       setTimeout(() => setCopied(false), 1800)
     } catch {
-      // Clipboard API unavailable; user can still select and copy manually.
+      // Clipboard API unavailable
     }
   }
 
@@ -130,10 +215,10 @@ export function AuthGate({ onAuthenticate }: AuthGateProps) {
               <div className="text-xs uppercase tracking-wider font-semibold" style={{ color: 'var(--success)' }}>
                 Workspace Ready
               </div>
-              <h1 className="text-xl font-semibold mt-1">Save your one-time access token</h1>
+              <h1 className="text-xl font-semibold mt-1">Your workspace is ready</h1>
               <p className="text-sm mt-1" style={{ color: 'var(--text-secondary)' }}>
-                <strong>{created.workspace.name}</strong> has been initialized. Copy this token now — you can also paste it into{' '}
-                <strong>DKG Sidekick</strong> or MCP agent configs.
+                <strong>{created.workspace.name}</strong> has been initialized. You can sign in anytime with your username &amp; password, or copy this token for{' '}
+                <strong>DKG Sidekick</strong> and MCP agents.
               </p>
             </div>
 
@@ -180,48 +265,73 @@ export function AuthGate({ onAuthenticate }: AuthGateProps) {
               <div className="text-xs uppercase tracking-wider font-semibold" style={{ color: 'var(--accent)' }}>
                 OpenDKG Workspace · First-Run Setup
               </div>
-              <h1 className="text-xl font-semibold mt-1">Create your local workspace</h1>
+              <h1 className="text-xl font-semibold mt-1">Create your workspace &amp; account</h1>
               <p className="text-sm mt-1" style={{ color: 'var(--text-secondary)' }}>
-                Initialize this database and generate your first admin bearer token directly in the browser.
+                Set up your admin account with a username and password — permanently saved and anchored to DKG identity provenance.
               </p>
             </div>
 
-            <form onSubmit={(e) => void submitBootstrap(e)} className="space-y-4">
+            <form onSubmit={submitBootstrap} className="space-y-3">
               <div>
-                <label htmlFor="setup-workspace" className="block text-xs font-medium mb-1.5" style={{ color: 'var(--text-secondary)' }}>
+                <label htmlFor="setup-workspace" className="block text-xs font-medium mb-1">
                   Workspace Name
                 </label>
                 <input
                   id="setup-workspace"
                   type="text"
                   value={workspaceName}
-                  onChange={(e) => setWorkspaceName(e.target.value)}
-                  placeholder="OpenDKG Local"
-                  className="w-full rounded-[6px] border px-3 py-2 text-sm"
-                  style={{
-                    backgroundColor: 'var(--surface-2)',
-                    borderColor: 'var(--border)',
-                    color: 'var(--text-primary)'
-                  }}
+                  onChange={(event) => setWorkspaceName(event.target.value)}
+                  placeholder="My Team Workspace"
+                  className="w-full rounded-[6px] border px-3 py-2 text-sm outline-none"
+                  style={{ backgroundColor: 'var(--surface-2)', borderColor: 'var(--border)', color: 'var(--text-primary)' }}
                 />
               </div>
 
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                <div>
+                  <label htmlFor="setup-username" className="block text-xs font-medium mb-1">
+                    Username
+                  </label>
+                  <input
+                    id="setup-username"
+                    type="text"
+                    value={username}
+                    onChange={(event) => setUsername(event.target.value)}
+                    placeholder="alex"
+                    autoComplete="username"
+                    className="w-full rounded-[6px] border px-3 py-2 text-sm outline-none"
+                    style={{ backgroundColor: 'var(--surface-2)', borderColor: 'var(--border)', color: 'var(--text-primary)' }}
+                  />
+                </div>
+                <div>
+                  <label htmlFor="setup-admin" className="block text-xs font-medium mb-1">
+                    Display Name
+                  </label>
+                  <input
+                    id="setup-admin"
+                    type="text"
+                    value={adminName}
+                    onChange={(event) => setAdminName(event.target.value)}
+                    placeholder="Alex Mercer"
+                    className="w-full rounded-[6px] border px-3 py-2 text-sm outline-none"
+                    style={{ backgroundColor: 'var(--surface-2)', borderColor: 'var(--border)', color: 'var(--text-primary)' }}
+                  />
+                </div>
+              </div>
+
               <div>
-                <label htmlFor="setup-admin" className="block text-xs font-medium mb-1.5" style={{ color: 'var(--text-secondary)' }}>
-                  Your Display Name
+                <label htmlFor="setup-password" className="block text-xs font-medium mb-1">
+                  Password (min 6 characters)
                 </label>
                 <input
-                  id="setup-admin"
-                  type="text"
-                  value={adminName}
-                  onChange={(e) => setAdminName(e.target.value)}
-                  placeholder="Admin"
-                  className="w-full rounded-[6px] border px-3 py-2 text-sm"
-                  style={{
-                    backgroundColor: 'var(--surface-2)',
-                    borderColor: 'var(--border)',
-                    color: 'var(--text-primary)'
-                  }}
+                  id="setup-password"
+                  type="password"
+                  value={password}
+                  onChange={(event) => setPassword(event.target.value)}
+                  placeholder="••••••••"
+                  autoComplete="new-password"
+                  className="w-full rounded-[6px] border px-3 py-2 text-sm outline-none"
+                  style={{ backgroundColor: 'var(--surface-2)', borderColor: 'var(--border)', color: 'var(--text-primary)' }}
                 />
               </div>
 
@@ -241,82 +351,244 @@ export function AuthGate({ onAuthenticate }: AuthGateProps) {
                 className="w-full rounded-[6px] px-4 py-2 text-sm font-medium text-white disabled:opacity-60 cursor-pointer"
                 style={{ backgroundColor: 'var(--accent)' }}
               >
-                {busy ? 'Creating workspace…' : 'Create Workspace & Generate Token'}
+                {busy ? 'Creating workspace…' : 'Create Workspace & Account'}
               </button>
 
               <button
                 type="button"
-                onClick={() => setMode('signin')}
-                className="w-full text-xs underline cursor-pointer"
+                onClick={() => {
+                  setError(null)
+                  setMode('signin')
+                }}
+                className="w-full text-center text-xs py-1 cursor-pointer"
                 style={{ color: 'var(--text-secondary)' }}
               >
-                Already have an access token? Sign in
+                Already have an account or access token? Sign in
               </button>
             </form>
           </>
         ) : (
           <>
-            <div className="mb-5">
+            <div className="mb-4">
               <div className="text-xs uppercase tracking-wider font-semibold" style={{ color: 'var(--accent)' }}>
                 OpenDKG Workspace
               </div>
-              <h1 className="text-xl font-semibold mt-1">Sign in to your workspace</h1>
-              <p className="text-sm mt-1" style={{ color: 'var(--text-secondary)' }}>
-                Paste a personal or agent bearer token from <code className="text-xs">opendkg init</code>.
+              <h1 className="text-xl font-semibold mt-1">
+                {mode === 'register' ? 'Create your account' : 'Sign in to your workspace'}
+              </h1>
+              <p className="text-xs mt-1" style={{ color: 'var(--text-secondary)' }}>
+                {mode === 'register'
+                  ? 'Register permanently on this workspace (anchored to DKG identity provenance — works standalone without Sidekick).'
+                  : 'Sign in with your username & password, or use an access token for CLI & AI agents.'}
               </p>
             </div>
 
-            <form onSubmit={(e) => void submitSignIn(e)} className="space-y-4">
-              <div>
-                <label htmlFor="workspace-token" className="block text-xs font-medium mb-1.5" style={{ color: 'var(--text-secondary)' }}>
-                  Access Token
-                </label>
-                <input
-                  id="workspace-token"
-                  type="password"
-                  value={token}
-                  onChange={(e) => setToken(e.target.value)}
-                  placeholder="opd_..."
-                  autoComplete="off"
-                  className="w-full rounded-[6px] border px-3 py-2 text-sm font-mono"
-                  style={{
-                    backgroundColor: 'var(--surface-2)',
-                    borderColor: 'var(--border)',
-                    color: 'var(--text-primary)'
-                  }}
-                />
-              </div>
-
-              {error && (
-                <div
-                  role="alert"
-                  className="rounded-[6px] border px-3 py-2 text-xs"
-                  style={{ borderColor: 'var(--danger)', color: 'var(--danger)', backgroundColor: 'var(--surface-2)' }}
-                >
-                  {error}
-                </div>
-              )}
-
+            {/* Clean Mode Tabs */}
+            <div
+              className="grid grid-cols-2 rounded-[8px] border p-0.5 mb-4"
+              style={{ backgroundColor: 'var(--surface-2)', borderColor: 'var(--border)' }}
+            >
               <button
-                type="submit"
-                disabled={busy}
-                className="w-full rounded-[6px] px-4 py-2 text-sm font-medium text-white disabled:opacity-60 cursor-pointer"
-                style={{ backgroundColor: 'var(--accent)' }}
+                type="button"
+                onClick={() => {
+                  setError(null)
+                  setMode('signin')
+                }}
+                className="rounded-[6px] py-1.5 text-xs font-medium cursor-pointer"
+                style={{
+                  backgroundColor: mode === 'signin' ? 'var(--accent)' : 'transparent',
+                  color: mode === 'signin' ? '#ffffff' : 'var(--text-secondary)'
+                }}
               >
-                {busy ? 'Checking token…' : 'Continue to workspace'}
+                Sign In
               </button>
+              <button
+                type="button"
+                onClick={() => {
+                  setError(null)
+                  setMode('register')
+                }}
+                className="rounded-[6px] py-1.5 text-xs font-medium cursor-pointer"
+                style={{
+                  backgroundColor: mode === 'register' ? 'var(--accent)' : 'transparent',
+                  color: mode === 'register' ? '#ffffff' : 'var(--text-secondary)'
+                }}
+              >
+                Create Account
+              </button>
+            </div>
 
-              {canBootstrap && (
+            {mode === 'register' ? (
+              <form onSubmit={submitRegister} className="space-y-3">
+                <div>
+                  <label htmlFor="reg-username" className="block text-xs font-medium mb-1">
+                    Username
+                  </label>
+                  <input
+                    id="reg-username"
+                    type="text"
+                    value={username}
+                    onChange={(event) => setUsername(event.target.value)}
+                    placeholder="alex (or @alex)"
+                    autoComplete="username"
+                    className="w-full rounded-[6px] border px-3 py-2 text-sm outline-none"
+                    style={{ backgroundColor: 'var(--surface-2)', borderColor: 'var(--border)', color: 'var(--text-primary)' }}
+                  />
+                </div>
+                <div>
+                  <label htmlFor="reg-display" className="block text-xs font-medium mb-1">
+                    Display Name (optional)
+                  </label>
+                  <input
+                    id="reg-display"
+                    type="text"
+                    value={displayName}
+                    onChange={(event) => setDisplayName(event.target.value)}
+                    placeholder="Alex Mercer"
+                    className="w-full rounded-[6px] border px-3 py-2 text-sm outline-none"
+                    style={{ backgroundColor: 'var(--surface-2)', borderColor: 'var(--border)', color: 'var(--text-primary)' }}
+                  />
+                </div>
+                <div>
+                  <label htmlFor="reg-password" className="block text-xs font-medium mb-1">
+                    Password (min 6 characters)
+                  </label>
+                  <input
+                    id="reg-password"
+                    type="password"
+                    value={password}
+                    onChange={(event) => setPassword(event.target.value)}
+                    placeholder="••••••••"
+                    autoComplete="new-password"
+                    className="w-full rounded-[6px] border px-3 py-2 text-sm outline-none"
+                    style={{ backgroundColor: 'var(--surface-2)', borderColor: 'var(--border)', color: 'var(--text-primary)' }}
+                  />
+                </div>
+
+                {error && (
+                  <div
+                    role="alert"
+                    className="rounded-[6px] border px-3 py-2 text-xs"
+                    style={{ borderColor: 'var(--danger)', color: 'var(--danger)', backgroundColor: 'var(--surface-2)' }}
+                  >
+                    {error}
+                  </div>
+                )}
+
                 <button
-                  type="button"
-                  onClick={() => setMode('setup')}
-                  className="w-full text-xs underline cursor-pointer"
-                  style={{ color: 'var(--text-secondary)' }}
+                  type="submit"
+                  disabled={busy}
+                  className="w-full rounded-[6px] px-4 py-2 text-sm font-medium text-white disabled:opacity-60 cursor-pointer"
+                  style={{ backgroundColor: 'var(--accent)' }}
                 >
-                  New local database? Run First-Run Setup
+                  {busy ? 'Creating account…' : 'Create Account & Join'}
                 </button>
-              )}
-            </form>
+              </form>
+            ) : (
+              <div className="space-y-4">
+                <form onSubmit={submitPasswordLogin} className="space-y-3">
+                  <div>
+                    <label htmlFor="login-username" className="block text-xs font-medium mb-1">
+                      Username
+                    </label>
+                    <input
+                      id="login-username"
+                      type="text"
+                      value={username}
+                      onChange={(event) => setUsername(event.target.value)}
+                      placeholder="alex"
+                      autoComplete="username"
+                      className="w-full rounded-[6px] border px-3 py-2 text-sm outline-none"
+                      style={{ backgroundColor: 'var(--surface-2)', borderColor: 'var(--border)', color: 'var(--text-primary)' }}
+                    />
+                  </div>
+                  <div>
+                    <label htmlFor="login-password" className="block text-xs font-medium mb-1">
+                      Password
+                    </label>
+                    <input
+                      id="login-password"
+                      type="password"
+                      value={password}
+                      onChange={(event) => setPassword(event.target.value)}
+                      placeholder="••••••••"
+                      autoComplete="current-password"
+                      className="w-full rounded-[6px] border px-3 py-2 text-sm outline-none"
+                      style={{ backgroundColor: 'var(--surface-2)', borderColor: 'var(--border)', color: 'var(--text-primary)' }}
+                    />
+                  </div>
+                  <button
+                    type="submit"
+                    disabled={busy}
+                    className="w-full rounded-[6px] px-4 py-2 text-sm font-medium text-white disabled:opacity-60 cursor-pointer"
+                    style={{ backgroundColor: 'var(--accent)' }}
+                  >
+                    {busy ? 'Signing in…' : 'Sign In'}
+                  </button>
+                </form>
+
+                <div className="flex items-center gap-2 text-[11px]" style={{ color: 'var(--text-disabled)' }}>
+                  <div className="flex-1 h-px" style={{ backgroundColor: 'var(--border)' }} />
+                  <span>or use Access Token (CLI / Agent)</span>
+                  <div className="flex-1 h-px" style={{ backgroundColor: 'var(--border)' }} />
+                </div>
+
+                <form onSubmit={submitTokenSignIn} className="space-y-2.5">
+                  <div>
+                    <label htmlFor="opendkg-token" className="block text-xs font-medium mb-1">
+                      Access Token
+                    </label>
+                    <input
+                      id="opendkg-token"
+                      type="password"
+                      value={token}
+                      onChange={(event) => setToken(event.target.value)}
+                      placeholder="opd_..."
+                      autoComplete="off"
+                      className="w-full rounded-[6px] border px-3 py-1.5 text-sm font-mono outline-none"
+                      style={{ backgroundColor: 'var(--surface-2)', borderColor: 'var(--border)', color: 'var(--text-primary)' }}
+                    />
+                  </div>
+
+                  {error && (
+                    <div
+                      role="alert"
+                      className="rounded-[6px] border px-3 py-2 text-xs"
+                      style={{ borderColor: 'var(--danger)', color: 'var(--danger)', backgroundColor: 'var(--surface-2)' }}
+                    >
+                      {error}
+                    </div>
+                  )}
+
+                  <button
+                    type="submit"
+                    disabled={busy}
+                    className="w-full rounded-[6px] border px-4 py-1.5 text-xs font-medium disabled:opacity-60 cursor-pointer"
+                    style={{
+                      borderColor: 'var(--border)',
+                      backgroundColor: 'var(--surface-2)',
+                      color: 'var(--text-primary)'
+                    }}
+                  >
+                    {busy ? 'Verifying…' : 'Continue to workspace'}
+                  </button>
+                </form>
+
+                {canBootstrap && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setError(null)
+                      setMode('setup')
+                    }}
+                    className="w-full text-center text-xs py-1 cursor-pointer"
+                    style={{ color: 'var(--accent)' }}
+                  >
+                    New workspace? Run First-Run Setup
+                  </button>
+                )}
+              </div>
+            )}
           </>
         )}
       </div>

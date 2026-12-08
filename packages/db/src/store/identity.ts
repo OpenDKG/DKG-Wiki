@@ -58,6 +58,22 @@ export interface WorkspaceRow {
   createdAt: string
 }
 
+export class DuplicateUsernameError extends Error {
+  constructor() {
+    super('username is already taken')
+    this.name = 'DuplicateUsernameError'
+  }
+}
+
+export interface CredentialRow {
+  principalId: string
+  username: string
+  passwordHash: string
+  dkgIdentityAnchor: string | null
+  createdAt: string
+  updatedAt: string
+}
+
 export interface ModuleRow {
   id: string
   projectId: string
@@ -72,6 +88,7 @@ export interface IdentityStore {
   findToken(tokenHash: string): Promise<TokenRow | null>
 
   getWorkspace(id: string): Promise<WorkspaceRow | null>
+  listWorkspaces(): Promise<WorkspaceRow[]>
   hasAnyWorkspace(): Promise<boolean>
   createWorkspace(input: { slug: string; name: string }): Promise<WorkspaceRow>
   createProject(input: { workspaceId: string; slug: string; name: string }): Promise<{ id: string }>
@@ -96,6 +113,14 @@ export interface IdentityStore {
     expiresAt?: string | null
   }): Promise<TokenRow>
   revokeToken(id: string): Promise<void>
+  setCredential(input: {
+    principalId: string
+    username: string
+    passwordHash: string
+    dkgIdentityAnchor?: string | null
+  }): Promise<CredentialRow>
+  findCredentialByUsername(username: string): Promise<CredentialRow | null>
+  findCredentialByPrincipal(principalId: string): Promise<CredentialRow | null>
 }
 
 type Raw = string | Date | null
@@ -146,8 +171,34 @@ function mapToken(row: Record<string, unknown>): TokenRow {
   }
 }
 
+function mapCredential(row: Record<string, unknown>): CredentialRow {
+  return {
+    principalId: String(row.principal_id ?? row.principalId),
+    username: String(row.username),
+    passwordHash: String(row.password_hash ?? row.passwordHash),
+    dkgIdentityAnchor: (row.dkg_identity_anchor ?? row.dkgIdentityAnchor ?? null) as string | null,
+    createdAt: iso((row.created_at ?? row.createdAt) as Raw)!,
+    updatedAt: iso((row.updated_at ?? row.updatedAt) as Raw)!
+  }
+}
+
 function createPgIdentityStore(handle: Extract<DbHandle, { dialect: 'postgres' }>): IdentityStore {
   const { pool } = handle
+  let credTableReady = false
+  const ensureCredTable = async () => {
+    if (credTableReady) return
+    await pool.query(
+      `CREATE TABLE IF NOT EXISTS principal_credentials (
+        principal_id TEXT PRIMARY KEY REFERENCES principals(id),
+        username TEXT NOT NULL UNIQUE,
+        password_hash TEXT NOT NULL,
+        dkg_identity_anchor TEXT,
+        created_at TIMESTAMPTZ NOT NULL,
+        updated_at TIMESTAMPTZ NOT NULL
+      )`
+    )
+    credTableReady = true
+  }
   const now = () => new Date().toISOString()
 
   return {
@@ -292,9 +343,59 @@ function createPgIdentityStore(handle: Extract<DbHandle, { dialect: 'postgres' }
       await pool.query('UPDATE principal_tokens SET revoked_at = $2 WHERE id = $1', [id, now()])
     },
 
+    async listWorkspaces() {
+      const { rows } = await pool.query('SELECT * FROM workspaces ORDER BY created_at ASC')
+      return rows.map((row) => ({
+        id: String(row.id),
+        slug: String(row.slug),
+        name: String(row.name),
+        createdAt: iso(row.created_at as Raw)!
+      }))
+    },
+
     async hasAnyWorkspace() {
       const { rows } = await pool.query('SELECT 1 FROM workspaces LIMIT 1')
       return rows.length > 0
+    },
+
+    async setCredential(input) {
+      await ensureCredTable()
+      const ts = new Date().toISOString()
+      try {
+        await pool.query(
+          `INSERT INTO principal_credentials (principal_id, username, password_hash, dkg_identity_anchor, created_at, updated_at)
+           VALUES ($1, $2, $3, $4, $5, $6)
+           ON CONFLICT (principal_id) DO UPDATE SET
+             username = EXCLUDED.username,
+             password_hash = EXCLUDED.password_hash,
+             dkg_identity_anchor = COALESCE(EXCLUDED.dkg_identity_anchor, principal_credentials.dkg_identity_anchor),
+             updated_at = EXCLUDED.updated_at`,
+          [input.principalId, input.username, input.passwordHash, input.dkgIdentityAnchor ?? null, ts, ts]
+        )
+      } catch (error) {
+        if (isPgUnique(error)) throw new DuplicateUsernameError()
+        throw error
+      }
+      return {
+        principalId: input.principalId,
+        username: input.username,
+        passwordHash: input.passwordHash,
+        dkgIdentityAnchor: input.dkgIdentityAnchor ?? null,
+        createdAt: ts,
+        updatedAt: ts
+      }
+    },
+
+    async findCredentialByUsername(username) {
+      await ensureCredTable()
+      const { rows } = await pool.query('SELECT * FROM principal_credentials WHERE username = $1', [username])
+      return rows[0] ? mapCredential(rows[0] as Record<string, unknown>) : null
+    },
+
+    async findCredentialByPrincipal(principalId) {
+      await ensureCredTable()
+      const { rows } = await pool.query('SELECT * FROM principal_credentials WHERE principal_id = $1', [principalId])
+      return rows[0] ? mapCredential(rows[0] as Record<string, unknown>) : null
     }
   }
 }
@@ -302,6 +403,21 @@ function createPgIdentityStore(handle: Extract<DbHandle, { dialect: 'postgres' }
 function createSqliteIdentityStore(handle: Extract<DbHandle, { dialect: 'sqlite' }>): IdentityStore {
   const { raw } = handle
   const now = () => new Date().toISOString()
+  let credTableReady = false
+  const ensureCredTable = () => {
+    if (credTableReady) return
+    raw.exec(
+      `CREATE TABLE IF NOT EXISTS principal_credentials (
+        principal_id TEXT PRIMARY KEY REFERENCES principals(id),
+        username TEXT NOT NULL UNIQUE,
+        password_hash TEXT NOT NULL,
+        dkg_identity_anchor TEXT,
+        created_at TEXT NOT NULL,
+        updated_at TEXT NOT NULL
+      )`
+    )
+    credTableReady = true
+  }
 
   return {
     async getPrincipal(id) {
@@ -442,9 +558,62 @@ function createSqliteIdentityStore(handle: Extract<DbHandle, { dialect: 'sqlite'
       raw.prepare('UPDATE principal_tokens SET revoked_at = ? WHERE id = ?').run(now(), id)
     },
 
+    async listWorkspaces() {
+      const rows = raw.prepare('SELECT * FROM workspaces ORDER BY created_at ASC').all() as Array<Record<string, unknown>>
+      return rows.map((row) => ({
+        id: String(row.id),
+        slug: String(row.slug),
+        name: String(row.name),
+        createdAt: iso(row.created_at as Raw)!
+      }))
+    },
+
     async hasAnyWorkspace() {
       const row = raw.prepare('SELECT 1 FROM workspaces LIMIT 1').get()
       return row !== undefined
+    },
+
+    async setCredential(input) {
+      ensureCredTable()
+      const ts = now()
+      try {
+        raw
+          .prepare(
+            `INSERT INTO principal_credentials (principal_id, username, password_hash, dkg_identity_anchor, created_at, updated_at)
+             VALUES (?, ?, ?, ?, ?, ?)
+             ON CONFLICT(principal_id) DO UPDATE SET
+               username = excluded.username,
+               password_hash = excluded.password_hash,
+               dkg_identity_anchor = COALESCE(excluded.dkg_identity_anchor, principal_credentials.dkg_identity_anchor),
+               updated_at = excluded.updated_at`
+          )
+          .run(input.principalId, input.username, input.passwordHash, input.dkgIdentityAnchor ?? null, ts, ts)
+      } catch (error) {
+        if (error instanceof Error && error.message.includes('UNIQUE constraint failed')) {
+          throw new DuplicateUsernameError()
+        }
+        throw error
+      }
+      return {
+        principalId: input.principalId,
+        username: input.username,
+        passwordHash: input.passwordHash,
+        dkgIdentityAnchor: input.dkgIdentityAnchor ?? null,
+        createdAt: ts,
+        updatedAt: ts
+      }
+    },
+
+    async findCredentialByUsername(username) {
+      ensureCredTable()
+      const row = raw.prepare('SELECT * FROM principal_credentials WHERE username = ?').get(username)
+      return row ? mapCredential(row as Record<string, unknown>) : null
+    },
+
+    async findCredentialByPrincipal(principalId) {
+      ensureCredTable()
+      const row = raw.prepare('SELECT * FROM principal_credentials WHERE principal_id = ?').get(principalId)
+      return row ? mapCredential(row as Record<string, unknown>) : null
     }
   }
 }

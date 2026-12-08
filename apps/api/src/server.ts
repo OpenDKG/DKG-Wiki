@@ -52,6 +52,7 @@ import { handleGroupRoutes } from './routes/groups.js'
 import { DEFAULT_SIDEKICK_URL, handleSidekickRoutes, type SidekickBridgeState } from './routes/sidekick.js'
 import { handleWorkflowRoutes } from './routes/workflows.js'
 import { handleFinanceRoutes } from './routes/finance.js'
+import { handleAuthRoutes } from './routes/auth.js'
 import { handleFederationRoutes } from './routes/federation.js'
 import { attachSyncTelemetry, handleWorkspaceGraphRoutes } from './routes/graph.js'
 import { handleGithubExtra } from './routes/github-extra.js'
@@ -359,6 +360,25 @@ export function createApiServer(options: ApiOptions): Server {
           return a.length === b.length && timingSafeEqual(a, b)
         }
         return isLoopbackRequest(req)
+      }
+
+      if (segments[0] === 'api' && segments[1] === 'v1' && segments[2] === 'auth') {
+        const authPrincipal = await authenticate(request, identity)
+        if (
+          await handleAuthRoutes({
+            request,
+            response,
+            segments,
+            principal: authPrincipal,
+            identity,
+            store,
+            sendJson,
+            sendProblem,
+            readJsonBody
+          })
+        ) {
+          return
+        }
       }
 
       if (request.method === 'GET' && url.pathname === '/api/v1/bootstrap/status') {
