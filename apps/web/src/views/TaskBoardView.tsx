@@ -44,6 +44,7 @@ export function TaskBoardView(props: TaskBoardViewProps) {
   const [assistNextSteps, setAssistNextSteps] = useState('')
   const [ownerFilter, setOwnerFilter] = useState<'all' | 'human' | 'agent' | 'unassigned'>('all')
   const [viewMode, setViewMode] = useState<'board' | 'list'>('board')
+  const [allColumns, setAllColumns] = useState(false)
   const [hideClosed, setHideClosed] = useState(false)
   const [searchQuery, setSearchQuery] = useState('')
   const [dragOverCol, setDragOverCol] = useState<string | null>(null)
@@ -334,6 +335,21 @@ export function TaskBoardView(props: TaskBoardViewProps) {
               List
             </button>
           </div>
+          {!props.simpleMode && viewMode === 'board' && (
+            <button
+              type="button"
+              onClick={() => setAllColumns((v) => !v)}
+              className="px-2.5 py-1 rounded-[6px] border text-xs cursor-pointer"
+              style={{
+                backgroundColor: allColumns ? 'var(--accent)' : 'var(--surface-1)',
+                borderColor: allColumns ? 'var(--accent)' : 'var(--border)',
+                color: allColumns ? '#fff' : 'var(--text-secondary)'
+              }}
+              title="Switch between clean 4-column screen-fit board and all 7 granular workflow columns"
+            >
+              {allColumns ? 'All 7 Columns' : '4-Col Fit'}
+            </button>
+          )}
           <button
             type="button"
             onClick={() => setHideClosed((v) => !v)}
@@ -439,16 +455,52 @@ export function TaskBoardView(props: TaskBoardViewProps) {
           </table>
         </div>
       ) : (
-      <div className={props.simpleMode ? 'grid grid-cols-1 md:grid-cols-3 gap-4 pb-4 items-start' : 'flex gap-3.5 overflow-x-auto pb-4 items-start'}>
-        {(props.simpleMode ? (['backlog', 'in_progress', 'done'] as const) : COLUMNS).map((col) => {
+      <div
+        className={
+          props.simpleMode
+            ? 'grid grid-cols-1 md:grid-cols-3 gap-4 pb-4 items-start'
+            : allColumns
+              ? 'flex gap-3.5 overflow-x-auto pb-4 items-start'
+              : 'grid grid-cols-1 md:grid-cols-2 xl:grid-cols-4 gap-3.5 pb-4 items-start'
+        }
+      >
+        {(props.simpleMode
+          ? (['backlog', 'in_progress', 'done'] as const)
+          : allColumns
+            ? COLUMNS
+            : (['backlog', 'in_progress', 'awaiting_review', 'done'] as const)
+        ).map((col) => {
           const items = props.simpleMode
             ? filteredTasks.filter((task) => {
                 if (col === 'backlog') return task.status === 'backlog' || task.status === 'assigned'
-                if (col === 'in_progress') return task.status === 'in_progress' || task.status === 'awaiting_review' || task.status === 'blocked'
+                if (col === 'in_progress') return task.status === 'in_progress' || task.status === 'awaiting_review' || task.status === 'needs_assistance' || task.status === 'blocked'
                 return task.status === 'done'
               })
-            : filteredTasks.filter((task) => task.status === col)
-          const simpleColTitle = col === 'backlog' ? '📋 To Do' : col === 'in_progress' ? '⚡ Doing' : '✅ Done'
+            : allColumns
+              ? filteredTasks.filter((task) => task.status === col)
+              : filteredTasks.filter((task) => {
+                  if (col === 'backlog') return task.status === 'backlog' || task.status === 'assigned'
+                  if (col === 'in_progress') return task.status === 'in_progress'
+                  if (col === 'awaiting_review') {
+                    return task.status === 'awaiting_review' || task.status === 'needs_assistance' || task.status === 'blocked'
+                  }
+                  return task.status === 'done'
+                })
+          const colTitle = props.simpleMode
+            ? col === 'backlog'
+              ? '📋 To Do'
+              : col === 'in_progress'
+                ? '⚡ Doing'
+                : '✅ Done'
+            : allColumns
+              ? col.replace('_', ' ')
+              : col === 'backlog'
+                ? '📋 To Do / Backlog'
+                : col === 'in_progress'
+                  ? '⚡ In Progress'
+                  : col === 'awaiting_review'
+                    ? '👀 Review & Blocked'
+                    : '✅ Done'
           const isDropTarget = dragOverCol === col
           return (
             <div
@@ -471,7 +523,7 @@ export function TaskBoardView(props: TaskBoardViewProps) {
                   void transition(taskId, col)
                 }
               }}
-              className={`${props.simpleMode ? 'min-w-0' : 'w-[272px] shrink-0'} max-h-[72vh] flex flex-col rounded-[10px] border p-3 space-y-2.5 transition-colors overflow-hidden`}
+              className={`${props.simpleMode || !allColumns ? 'min-w-0' : 'w-[272px] shrink-0'} max-h-[72vh] flex flex-col rounded-[10px] border p-3 space-y-2.5 transition-colors overflow-hidden`}
               style={{
                 backgroundColor: 'var(--surface-1)',
                 borderColor: isDropTarget ? 'var(--accent)' : 'var(--border)',
@@ -479,7 +531,7 @@ export function TaskBoardView(props: TaskBoardViewProps) {
               }}
             >
               <div className="flex items-center justify-between text-xs font-semibold uppercase tracking-wider shrink-0" style={{ color: 'var(--text-secondary)' }}>
-                <span>{props.simpleMode ? simpleColTitle : col.replace('_', ' ')}</span>
+                <span>{colTitle}</span>
                 <span className="px-1.5 py-0.5 rounded-full text-[10px]" style={{ backgroundColor: 'var(--surface-2)' }}>{items.length}</span>
               </div>
 
