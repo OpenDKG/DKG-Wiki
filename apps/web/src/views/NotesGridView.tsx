@@ -3,6 +3,7 @@ import { useEffect, useMemo, useState, type FormEvent } from 'react'
 import { formatErrorSentence, type ApiClient } from '../api/client'
 import type { EnrichedNoteItem, NodeEnvelope, NoteSortMode, VerificationStatus } from '../api/types'
 import { PinIcon } from '../components/Icons'
+import { setOpenDkgDragData } from '../lib/dnd'
 
 interface NotesGridViewProps {
   api: ApiClient
@@ -305,6 +306,13 @@ export function NotesGridView(props: NotesGridViewProps) {
         onDragStart={(e) => {
           setDraggedPinnedId(pinned ? note.id : null)
           e.dataTransfer.setData('text/opendkg-node-id', note.id)
+          setOpenDkgDragData(e, {
+            sourceKind: 'note',
+            id: note.id,
+            title: note.title || note.key,
+            body: note.body || '',
+            tags: mergedTags
+          })
         }}
         onDragEnd={() => setDraggedPinnedId(null)}
         onDragOver={(e) => {
@@ -490,6 +498,50 @@ export function NotesGridView(props: NotesGridViewProps) {
             >
               Inspect
             </button>
+            <button
+              type="button"
+              disabled={busy}
+              onClick={async () => {
+                setBusy(true)
+                try {
+                  await props.api.updateNode(note.id, note.version, { status: 'archived' })
+                  setNotice(`Archived note "${note.title || note.key}".`)
+                  await loadNotes()
+                  await props.onNotesChanged()
+                } catch (err) {
+                  setError(formatErrorSentence(err))
+                } finally {
+                  setBusy(false)
+                }
+              }}
+              className="cursor-pointer"
+              style={{ color: 'var(--text-secondary)' }}
+              title="Archive this note"
+            >
+              Archive
+            </button>
+            <button
+              type="button"
+              disabled={busy}
+              onClick={async () => {
+                setBusy(true)
+                try {
+                  await props.api.deleteNode(note.id, note.version)
+                  setNotice(`Deleted note "${note.title || note.key}".`)
+                  await loadNotes()
+                  await props.onNotesChanged()
+                } catch (err) {
+                  setError(formatErrorSentence(err))
+                } finally {
+                  setBusy(false)
+                }
+              }}
+              className="cursor-pointer"
+              style={{ color: 'var(--danger)' }}
+              title="Delete this note"
+            >
+              Delete
+            </button>
           </div>
         </div>
       </article>
@@ -497,7 +549,7 @@ export function NotesGridView(props: NotesGridViewProps) {
   }
 
   return (
-    <section className="max-w-[1100px] mx-auto p-6 space-y-5">
+    <section className="w-full p-5 space-y-5">
       <div className="flex flex-wrap items-center justify-between gap-3">
         <div>
           <h1 className="text-xl font-semibold">Smart Notes</h1>

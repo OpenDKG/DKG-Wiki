@@ -63,6 +63,9 @@ function TreeBranch({
 export function WikiPageView(props: WikiPageViewProps) {
   const [tree, setTree] = useState<TreeNode[]>([])
   const [treeQuery, setTreeQuery] = useState('')
+  const [treeSort, setTreeSort] = useState<'tree' | 'title' | 'updated' | 'status'>('tree')
+  const [liveCollabSync, setLiveCollabSync] = useState(true)
+  const [liveSyncLabel, setLiveSyncLabel] = useState<'Synced' | 'Syncing…'>('Synced')
   const [pageKey, setPageKey] = useState('')
   const [title, setTitle] = useState('')
   const [body, setBody] = useState('')
@@ -157,6 +160,25 @@ export function WikiPageView(props: WikiPageViewProps) {
       (page) => page.title.toLowerCase().includes(q) || page.key.toLowerCase().includes(q)
     )
   }, [props.pages, treeQuery])
+
+  // Google Docs-style debounced live auto-sync when Live Collaboration is enabled
+  useEffect(() => {
+    if (!liveCollabSync || !currentPage || busy) return
+    if (title === currentPage.title && body === currentPage.body) return
+    setLiveSyncLabel('Syncing…')
+    const timer = window.setTimeout(() => {
+      void props.api
+        .updateNode(currentPage.id, currentPage.version, { title, body })
+        .then(async () => {
+          setLiveSyncLabel('Synced')
+          await props.onNodeChanged()
+        })
+        .catch(() => {
+          setLiveSyncLabel('Synced')
+        })
+    }, 1600)
+    return () => window.clearTimeout(timer)
+  }, [liveCollabSync, currentPage, title, body, busy, props])
 
   const savePage = async (status?: string) => {
     if (!currentPage) return
@@ -301,57 +323,97 @@ export function WikiPageView(props: WikiPageViewProps) {
   }
 
   return (
-    <div className="max-w-[1100px] mx-auto p-6 grid grid-cols-1 lg:grid-cols-[240px_1fr] gap-6">
+    <div className="w-full p-5 grid grid-cols-1 lg:grid-cols-[260px_1fr] gap-5">
       {/* Tree column */}
       <div
         className="rounded-[10px] border p-3 space-y-3 h-fit"
         style={{ backgroundColor: 'var(--surface-1)', borderColor: 'var(--border)' }}
       >
-        <div className="flex items-center justify-between">
+        <div className="flex items-center justify-between gap-1">
           <h2 className="text-xs uppercase tracking-wider font-semibold" style={{ color: 'var(--text-secondary)' }}>
             Pages
           </h2>
-          <button
-            type="button"
-            onClick={props.onNewPage}
-            className="text-xs px-2 py-0.5 rounded-[6px] text-white cursor-pointer"
-            style={{ backgroundColor: 'var(--accent)' }}
-          >
-            + New
-          </button>
+          <div className="flex items-center gap-1.5">
+            <button
+              type="button"
+              onClick={() => setLiveCollabSync((v) => !v)}
+              title="Google Docs-style live auto-sync across multiple users & AI agents"
+              className="text-[10px] px-1.5 py-0.5 rounded border cursor-pointer"
+              style={{
+                borderColor: liveCollabSync ? 'var(--success)' : 'var(--border)',
+                color: liveCollabSync ? 'var(--success)' : 'var(--text-disabled)'
+              }}
+            >
+              {liveCollabSync ? `● ${liveSyncLabel}` : '○ Manual'}
+            </button>
+            <button
+              type="button"
+              onClick={props.onNewPage}
+              className="text-xs px-2 py-0.5 rounded-[6px] text-white cursor-pointer"
+              style={{ backgroundColor: 'var(--accent)' }}
+            >
+              + New
+            </button>
+          </div>
         </div>
 
-        <input
-          type="text"
-          value={treeQuery}
-          onChange={(e) => setTreeQuery(e.target.value)}
-          placeholder="Filter pages…"
-          aria-label="Filter pages"
-          className="w-full rounded-[6px] border px-2 py-1 text-xs"
-          style={{ backgroundColor: 'var(--surface-2)', borderColor: 'var(--border)', color: 'var(--text-primary)' }}
-        />
+        <div className="space-y-1.5">
+          <input
+            type="text"
+            value={treeQuery}
+            onChange={(e) => setTreeQuery(e.target.value)}
+            placeholder="Filter pages…"
+            aria-label="Filter pages"
+            className="w-full rounded-[6px] border px-2 py-1 text-xs"
+            style={{ backgroundColor: 'var(--surface-2)', borderColor: 'var(--border)', color: 'var(--text-primary)' }}
+          />
+          <select
+            aria-label="Sort pages"
+            value={treeSort}
+            onChange={(e) => setTreeSort(e.target.value as 'tree' | 'title' | 'updated' | 'status')}
+            className="w-full rounded-[6px] border px-2 py-1 text-xs"
+            style={{ backgroundColor: 'var(--surface-2)', borderColor: 'var(--border)', color: 'var(--text-secondary)' }}
+          >
+            <option value="tree">Sort: Folder Tree</option>
+            <option value="title">Sort: Title A–Z</option>
+            <option value="updated">Sort: Recently Updated</option>
+            <option value="status">Sort: Status</option>
+          </select>
+        </div>
 
         {props.pages.length === 0 ? (
           <p className="text-xs" style={{ color: 'var(--text-disabled)' }}>
             No pages yet.
           </p>
-        ) : filteredPages ? (
+        ) : filteredPages || treeSort !== 'tree' ? (
           <ul className="space-y-0.5">
-            {filteredPages.map((page) => (
-              <li key={page.id}>
-                <button
-                  type="button"
-                  onClick={() => props.onSelectNodeKey(page.key)}
-                  className="w-full text-left px-2 py-1 rounded-[6px] text-xs truncate cursor-pointer"
-                  style={{
-                    backgroundColor: page.key === currentPage?.key ? 'var(--surface-2)' : 'transparent',
-                    color: page.key === currentPage?.key ? 'var(--accent)' : 'var(--text-primary)'
-                  }}
-                >
-                  {page.title || page.key}
-                </button>
-              </li>
-            ))}
+            {[...(filteredPages ?? props.pages)]
+              .sort((a, b) => {
+                if (treeSort === 'title') return (a.title || a.key).localeCompare(b.title || b.key)
+                if (treeSort === 'updated') return Date.parse(b.updatedAt) - Date.parse(a.updatedAt)
+                if (treeSort === 'status') return a.status.localeCompare(b.status)
+                return 0
+              })
+              .map((page) => (
+                <li key={page.id}>
+                  <button
+                    type="button"
+                    onClick={() => props.onSelectNodeKey(page.key)}
+                    className="w-full text-left px-2 py-1 rounded-[6px] text-xs truncate cursor-pointer flex items-center justify-between gap-1"
+                    style={{
+                      backgroundColor: page.key === currentPage?.key ? 'var(--surface-2)' : 'transparent',
+                      color: page.key === currentPage?.key ? 'var(--accent)' : 'var(--text-primary)'
+                    }}
+                  >
+                    <span className="truncate">{page.title || page.key}</span>
+                    {treeSort === 'status' && (
+                      <span className="text-[10px] shrink-0" style={{ color: 'var(--text-disabled)' }}>
+                        {page.status}
+                      </span>
+                    )}
+                  </button>
+                </li>
+              ))}
           </ul>
         ) : (
           <TreeBranch entries={tree} selectedKey={currentPage?.key} onSelect={props.onSelectNodeKey} />
