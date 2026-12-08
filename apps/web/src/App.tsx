@@ -427,8 +427,6 @@ export function App() {
         onOpenPalette={() => setPaletteOpen(true)}
         onToggleTheme={() => setTheme((prev) => (prev === 'dark' ? 'light' : 'dark'))}
         onToggleShortcuts={() => setShortcutsOpen((prev) => !prev)}
-        sidekickChatOpen={sidekickChatOpen}
-        onToggleSidekickChat={() => setSidekickChatOpen((prev) => !prev)}
         onSignOut={() => {
           localStorage.removeItem(TOKEN_STORAGE_KEY)
           setToken(null)
@@ -447,6 +445,8 @@ export function App() {
           selectedModuleId={selectedModuleId}
           route={route}
           inboxUnread={inbox.length}
+          sidekickChatOpen={sidekickChatOpen}
+          onToggleSidekickChat={() => setSidekickChatOpen((prev) => !prev)}
           onSelectWorkspace={(wsId) => {
             setSelectedWorkspaceId(wsId)
             setSelectedModuleId(null)

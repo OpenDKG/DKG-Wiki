@@ -26,6 +26,8 @@ interface SidebarProps {
   selectedModuleId: string | null
   route: AppRoute
   inboxUnread: number
+  sidekickChatOpen?: boolean
+  onToggleSidekickChat?: () => void
   onSelectWorkspace: (workspaceId: string) => void
   onSelectProject: (projectId: string) => void
   onSelectModule: (moduleId: string | null) => void
@@ -113,14 +115,6 @@ export function Sidebar(props: SidebarProps) {
       badge: props.inboxUnread,
       icon: <InboxIcon size={15} />,
       onClick: () => props.onNavigate({ view: 'inbox' })
-    },
-    {
-      id: 'groups',
-      label: 'Groups',
-      description: 'Full-screen team & AI agent group rooms synced with DKG Sidekick E2EE Groups, with 1-click Task/Wiki promotion.',
-      active: props.route.view === 'groups',
-      icon: <NotesIcon size={15} />,
-      onClick: () => props.onNavigate({ view: 'groups' })
     },
     {
       id: 'github',
@@ -302,6 +296,65 @@ export function Sidebar(props: SidebarProps) {
           )}
         </div>
       )}
+
+      {/* Dedicated Bottom-Left Dock: Sidekick Chat & Full-Screen Groups */}
+      <div
+        className="mt-auto sticky bottom-0 p-2 border-t space-y-1.5"
+        style={{ backgroundColor: 'var(--surface-1)', borderColor: 'var(--border)' }}
+      >
+        {!collapsed && (
+          <div className="px-1 text-[10px] uppercase tracking-wider font-semibold" style={{ color: 'var(--text-disabled)' }}>
+            Live Communication
+          </div>
+        )}
+        {props.onToggleSidekickChat && (
+          <button
+            type="button"
+            onClick={props.onToggleSidekickChat}
+            aria-label="Sidekick Chat"
+            aria-pressed={props.sidekickChatOpen}
+            title="Sidekick Assistant Chat — bound to Wiki search, tasks, notes, whiteboard & DKG Sidekick"
+            className="w-full flex items-center justify-between gap-2 px-2.5 py-1.5 rounded-[8px] border-2 text-xs font-semibold cursor-pointer transition-colors"
+            style={{
+              backgroundColor: props.sidekickChatOpen ? '#7c3aed' : 'rgba(139, 92, 246, 0.12)',
+              borderColor: '#8b5cf6',
+              color: props.sidekickChatOpen ? '#ffffff' : '#c4b5fd'
+            }}
+          >
+            <span className="flex items-center gap-2 min-w-0">
+              <span
+                aria-hidden="true"
+                className="w-2 h-2 rounded-full shrink-0"
+                style={{ backgroundColor: props.sidekickChatOpen ? '#34d399' : '#a78bfa' }}
+              />
+              {!collapsed && <span className="truncate">Sidekick Chat</span>}
+            </span>
+          </button>
+        )}
+
+        <button
+          type="button"
+          onClick={() => props.onNavigate({ view: 'groups' })}
+          aria-label="Groups"
+          aria-current={props.route.view === 'groups' ? 'page' : undefined}
+          title="Groups — Full-screen team & AI agent rooms synced with DKG Sidekick E2EE Groups"
+          className="w-full flex items-center justify-between gap-2 px-2.5 py-1.5 rounded-[8px] border-2 text-xs font-semibold cursor-pointer transition-colors"
+          style={{
+            backgroundColor: props.route.view === 'groups' ? '#0891b2' : 'rgba(6, 182, 212, 0.12)',
+            borderColor: '#06b6d4',
+            color: props.route.view === 'groups' ? '#ffffff' : '#67e8f9'
+          }}
+        >
+          <span className="flex items-center gap-2 min-w-0">
+            <span
+              aria-hidden="true"
+              className="w-2 h-2 rounded-full shrink-0"
+              style={{ backgroundColor: props.route.view === 'groups' ? '#ffffff' : '#22d3ee' }}
+            />
+            {!collapsed && <span className="truncate">Groups</span>}
+          </span>
+        </button>
+      </div>
     </aside>
   )
 }
