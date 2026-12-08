@@ -239,7 +239,7 @@ export function TaskBoardView(props: TaskBoardViewProps) {
         <div>
           <h1 className="text-xl font-semibold">Task Board</h1>
           <p className="text-xs" style={{ color: 'var(--text-secondary)' }}>
-            Claim a lease or drag cards across columns; transitions enforce artifact and reviewer checks.
+            Drag tasks between columns, click ✓ Done when finished, or assign work to teammates and AI.
           </p>
         </div>
 

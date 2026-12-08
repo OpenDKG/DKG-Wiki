@@ -124,6 +124,52 @@ export function ModuleHomeView(props: ModuleHomeViewProps) {
 
   return (
     <section className="w-full p-5 space-y-6">
+      {/* Start Here — 4 obvious everyday actions */}
+      <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3">
+        {[
+          {
+            icon: '📝',
+            title: 'Write a Note',
+            desc: 'Quick idea, checklist, or reminder',
+            onClick: () => props.onNavigate({ view: 'notes' })
+          },
+          {
+            icon: '📄',
+            title: 'Create a Page',
+            desc: 'Write a guide, plan, or team doc',
+            onClick: props.onNewPage
+          },
+          {
+            icon: '✅',
+            title: 'Manage Tasks',
+            desc: 'Drag tasks across columns or mark done',
+            onClick: () => props.onNavigate({ view: 'board' })
+          },
+          {
+            icon: '🤖',
+            title: 'AI Workflows',
+            desc: 'Chat with Chief to plan & automate',
+            onClick: () => props.onNavigate({ view: 'workflows' })
+          }
+        ].map((card) => (
+          <button
+            key={card.title}
+            type="button"
+            onClick={card.onClick}
+            className="rounded-[10px] border p-4 text-left space-y-1 cursor-pointer transition-colors hover:opacity-90"
+            style={{ backgroundColor: 'var(--surface-1)', borderColor: 'var(--border)' }}
+          >
+            <div className="text-sm font-semibold">
+              <span className="mr-1.5">{card.icon}</span>
+              {card.title}
+            </div>
+            <div className="text-xs" style={{ color: 'var(--text-secondary)' }}>
+              {card.desc}
+            </div>
+          </button>
+        ))}
+      </div>
+
       <div className="flex items-center justify-between gap-3">
         <div>
           <h1 className="text-xl font-semibold">

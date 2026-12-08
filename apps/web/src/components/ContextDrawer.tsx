@@ -273,7 +273,9 @@ export function ContextDrawer(props: ContextDrawerProps) {
         ])
       ).filter(Boolean)
       if (peerIds.length === 0) {
-        setError('No federation peers configured for this workspace.')
+        setError(
+          'Saved locally on this computer (Local Mode). No external team servers or DKG peers are connected yet — you can connect them anytime in Settings.'
+        )
         return
       }
       await Promise.all(

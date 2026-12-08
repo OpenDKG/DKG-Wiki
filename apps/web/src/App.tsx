@@ -49,12 +49,17 @@ const GroupsView = lazy(() =>
 
 const TOKEN_STORAGE_KEY = 'opendkg_token'
 const THEME_STORAGE_KEY = 'opendkg_theme'
+const UI_MODE_STORAGE_KEY = 'opendkg_simple_mode'
 
 export function App() {
   const [token, setToken] = useState<string | null>(() => localStorage.getItem(TOKEN_STORAGE_KEY))
   const [theme, setTheme] = useState<'dark' | 'light'>(() => {
     const saved = localStorage.getItem(THEME_STORAGE_KEY)
     return saved === 'light' ? 'light' : 'dark'
+  })
+  const [simpleMode, setSimpleMode] = useState<boolean>(() => {
+    const saved = localStorage.getItem(UI_MODE_STORAGE_KEY)
+    return saved === null ? true : saved === '1'
   })
 
   const [session, setSession] = useState<SessionInfo | null>(null)
@@ -529,6 +534,14 @@ export function App() {
         principalName={session.principal.displayName}
         principalKind={session.principal.kind}
         theme={theme}
+        simpleMode={simpleMode}
+        onToggleSimpleMode={() => {
+          setSimpleMode((prev) => {
+            const next = !prev
+            localStorage.setItem(UI_MODE_STORAGE_KEY, next ? '1' : '0')
+            return next
+          })
+        }}
         streamStatus={streamStatus}
         streamGapNotice={streamGapNotice}
         activeCollaborators={members.map((m) => ({
@@ -563,6 +576,7 @@ export function App() {
       <div className="flex-1 flex min-h-0 overflow-hidden">
         <Sidebar
           collapsed={sidebarCollapsed}
+          simpleMode={simpleMode}
           workspaces={workspaces}
           projects={projects}
           modules={modules}

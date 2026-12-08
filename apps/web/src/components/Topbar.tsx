@@ -9,6 +9,8 @@ interface TopbarProps {
   principalName: string
   principalKind: string
   theme: 'dark' | 'light'
+  simpleMode?: boolean
+  onToggleSimpleMode?: () => void
   streamStatus: StreamStatus
   streamGapNotice: string | null
   activeCollaborators?: Array<{ id: string; name: string; kind: string; active: boolean }>
@@ -167,6 +169,26 @@ export function Topbar(props: TopbarProps) {
           />
           <span>{statusInfo.label}</span>
         </div>
+
+        {props.onToggleSimpleMode && (
+          <button
+            type="button"
+            onClick={props.onToggleSimpleMode}
+            title={
+              props.simpleMode
+                ? 'Simple Mode is ON (hides technical developer tools). Click for Advanced Mode.'
+                : 'Advanced Mode is ON (showing all developer & DKG tools). Click for Simple Mode.'
+            }
+            className="px-2.5 py-1 rounded-[6px] border text-xs font-medium cursor-pointer whitespace-nowrap"
+            style={{
+              backgroundColor: props.simpleMode ? 'rgba(16, 185, 129, 0.14)' : 'var(--surface-2)',
+              borderColor: props.simpleMode ? 'var(--success)' : 'var(--border)',
+              color: props.simpleMode ? 'var(--success)' : 'var(--text-secondary)'
+            }}
+          >
+            {props.simpleMode ? '✨ Simple' : '⚙ Advanced'}
+          </button>
+        )}
 
         <button
           type="button"

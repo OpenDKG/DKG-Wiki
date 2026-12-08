@@ -149,7 +149,7 @@ export function InboxView(props: InboxViewProps) {
         <div>
           <h1 className="text-xl font-semibold">Handoff &amp; Approval Inbox</h1>
           <p className="text-xs mt-0.5" style={{ color: 'var(--text-secondary)' }}>
-            Structured handoffs and Curator approval gates from teammates and AI agents. Unacknowledged items older than 24 hours are highlighted.
+            Messages, tasks, and approval requests waiting for you from teammates and AI.
           </p>
         </div>
         <div className="flex flex-wrap items-center gap-1.5">
