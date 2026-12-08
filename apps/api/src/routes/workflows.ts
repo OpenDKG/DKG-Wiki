@@ -1020,15 +1020,16 @@ export async function handleWorkflowRoutes(ctx: WorkflowRouteContext): Promise<b
       }
     ].slice(-40)
 
-    const prevWf = (wfNode.meta.workflow ?? {}) as Record<string, unknown>
+    const freshWfNode = (await store.get(wfNode.id)) ?? wfNode
+    const prevWf = (freshWfNode.meta.workflow ?? {}) as Record<string, unknown>
     const prevRuns = Array.isArray(prevWf.runs) ? (prevWf.runs as WorkflowRunRecord[]) : []
     const updated = await store.update({
-      id: wfNode.id,
-      expectedVersion: wfNode.version,
+      id: freshWfNode.id,
+      expectedVersion: freshWfNode.version,
       authorPrincipalId: principal.id,
       patch: {
         meta: {
-          ...wfNode.meta,
+          ...freshWfNode.meta,
           kind: 'opendkg_workflow',
           workflow: {
             ...prevWf,
@@ -1369,15 +1370,16 @@ export async function handleWorkflowRoutes(ctx: WorkflowRouteContext): Promise<b
       collectedItems
     }
 
-    const prevWf = (wfNode.meta.workflow ?? {}) as Record<string, unknown>
+    const freshWfNode = (await store.get(wfNode.id)) ?? wfNode
+    const prevWf = (freshWfNode.meta.workflow ?? {}) as Record<string, unknown>
     const prevRuns = Array.isArray(prevWf.runs) ? (prevWf.runs as WorkflowRunRecord[]) : []
     await store.update({
-      id: wfNode.id,
-      expectedVersion: wfNode.version,
+      id: freshWfNode.id,
+      expectedVersion: freshWfNode.version,
       authorPrincipalId: principal.id,
       patch: {
         meta: {
-          ...wfNode.meta,
+          ...freshWfNode.meta,
           kind: 'opendkg_workflow',
           workflow: {
             ...prevWf,

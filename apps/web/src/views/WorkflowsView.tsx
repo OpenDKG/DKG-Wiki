@@ -281,6 +281,8 @@ export function WorkflowsView(props: WorkflowsViewProps) {
   const [chiefRefineInput, setChiefRefineInput] = useState('')
   const [pendingUserMsg, setPendingUserMsg] = useState<string | null>(null)
   const [thinkingSeconds, setThinkingSeconds] = useState(0)
+  const [runningPipeline, setRunningPipeline] = useState(false)
+  const [runningSeconds, setRunningSeconds] = useState(0)
   const [chiefChatOpen, setChiefChatOpen] = useState(true)
   const [chiefHarnesses, setChiefHarnesses] = useState<AiHarnessItem[]>([])
   const [chiefHarnessId, setChiefHarnessId] = useState<string>('')
@@ -363,6 +365,19 @@ export function WorkflowsView(props: WorkflowsViewProps) {
     }, 1000)
     return () => window.clearInterval(id)
   }, [pendingUserMsg])
+
+  useEffect(() => {
+    if (!runningPipeline) {
+      setRunningSeconds(0)
+      return
+    }
+    const start = Date.now()
+    setRunningSeconds(1)
+    const id = window.setInterval(() => {
+      setRunningSeconds(Math.max(1, Math.round((Date.now() - start) / 1000)))
+    }, 1000)
+    return () => window.clearInterval(id)
+  }, [runningPipeline])
 
   useEffect(() => {
     if (!chiefChatOpen) return
@@ -587,9 +602,9 @@ export function WorkflowsView(props: WorkflowsViewProps) {
     [setRfEdges, pushUndoSnapshot]
   )
 
-  const saveCurrentWorkflow = async (): Promise<WorkflowRecordDto | null> => {
+  const saveCurrentWorkflow = async (manageBusy = true): Promise<WorkflowRecordDto | null> => {
     if (!activeWf) return null
-    setBusy(true)
+    if (manageBusy) setBusy(true)
     setError(null)
     try {
       const nodesDto: WorkflowGraphNodeDto[] = rfNodes.map((n) => {
@@ -621,17 +636,20 @@ export function WorkflowsView(props: WorkflowsViewProps) {
       setError(formatErrorSentence(err))
       return null
     } finally {
-      setBusy(false)
+      if (manageBusy) setBusy(false)
     }
   }
 
   const runCurrentWorkflow = async (forceApproved?: boolean) => {
-    if (!activeWf) return
+    if (!activeWf || runningPipeline) return
     setBusy(true)
+    setRunningPipeline(true)
+    setRightTab('trace')
+    setRightPanelOpen(true)
     setError(null)
     setNotice(null)
     try {
-      const saved = await saveCurrentWorkflow()
+      const saved = await saveCurrentWorkflow(false)
       const wfToUse = saved ?? activeWf
       const approved = props.principalKind === 'human' && forceApproved === true
       const res = await props.api.runWorkflow(wfToUse.id, {
@@ -645,13 +663,14 @@ export function WorkflowsView(props: WorkflowsViewProps) {
       const count = res.run.collectedItems?.length ?? 0
       setNotice(
         res.run.status === 'awaiting_approval'
-          ? `Fetched ${count} live result(s) and paused at Human Gate — see Results panel on the right.`
-          : `Pipeline completed (${res.run.steps.length} steps, ${count} live result(s) saved to Wiki).`
+          ? `Pipeline paused at Human Gate (${count} live item(s)) — review generated output on the right.`
+          : `Pipeline completed (${res.run.steps.length} steps, report saved to Wiki).`
       )
       await props.onWorkspaceChanged()
     } catch (err) {
       setError(formatErrorSentence(err))
     } finally {
+      setRunningPipeline(false)
       setBusy(false)
     }
   }
@@ -799,12 +818,12 @@ export function WorkflowsView(props: WorkflowsViewProps) {
               </button>
               <button
                 type="button"
-                disabled={busy}
+                disabled={busy || runningPipeline}
                 onClick={() => void runCurrentWorkflow(false)}
-                className="px-3.5 py-1 rounded-[6px] text-xs font-semibold text-white cursor-pointer"
+                className="px-3.5 py-1 rounded-[6px] text-xs font-semibold text-white cursor-pointer disabled:opacity-60"
                 style={{ backgroundColor: 'var(--accent)' }}
               >
-                ▶ Run Pipeline
+                {runningPipeline ? `⏳ Running… (${runningSeconds}s)` : '▶ Run Pipeline'}
               </button>
               <button
                 type="button"
@@ -1474,7 +1493,20 @@ export function WorkflowsView(props: WorkflowsViewProps) {
                   </div>
                 )
               ) : rightTab === 'trace' ? (
-                latestRun ? (
+                runningPipeline ? (
+                  <div
+                    className="rounded-[10px] border p-4 space-y-2 animate-pulse"
+                    style={{ backgroundColor: 'var(--surface-2)', borderColor: 'var(--accent)' }}
+                  >
+                    <div className="flex items-center gap-2 font-semibold text-sm" style={{ color: 'var(--accent)' }}>
+                      <span>⏳ Running Pipeline… ({runningSeconds}s)</span>
+                    </div>
+                    <p className="text-xs leading-relaxed" style={{ color: 'var(--text-secondary)' }}>
+                      Executing steps, fetching live sources, and generating AI output via{' '}
+                      <span className="font-mono">{chiefModel || activeChiefHarness?.name || 'Local Harness'}</span>. Results will appear here automatically.
+                    </p>
+                  </div>
+                ) : latestRun ? (
                   <div className="space-y-3">
                     <div className="rounded-[8px] border p-3 space-y-1.5" style={{ backgroundColor: 'var(--surface-2)', borderColor: 'var(--border)' }}>
                       <div className="flex items-center justify-between font-semibold text-sm">
