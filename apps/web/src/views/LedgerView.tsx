@@ -42,6 +42,8 @@ export function LedgerView(props: LedgerViewProps) {
   const [groupBy, setGroupBy] = useState<'principal' | 'module'>('principal')
   const [filterPrincipal, setFilterPrincipal] = useState('')
   const [filterKind, setFilterKind] = useState<'all' | 'human' | 'agent'>('all')
+  const [timelineGroup, setTimelineGroup] = useState<'by_user' | 'by_day' | 'flat'>('by_user')
+  const [sortDir, setSortDir] = useState<'newest' | 'oldest'>('newest')
   const [filterModule, setFilterModule] = useState('')
   const [filterType, setFilterType] = useState('')
   const [heatmap, setHeatmap] = useState<HeatmapCell[]>([])
@@ -304,7 +306,7 @@ export function LedgerView(props: LedgerViewProps) {
   }
 
   return (
-    <section className="max-w-[1100px] mx-auto p-6 space-y-6">
+    <section className="w-full p-5 space-y-5">
       <div className="flex flex-wrap items-center justify-between gap-3">
         <div>
           <h1 className="text-xl font-semibold">Activity Ledger</h1>
@@ -405,6 +407,29 @@ export function LedgerView(props: LedgerViewProps) {
             <option value="ledger.rollback_group">ledger.rollback_group</option>
             <option value="github.webhook_received">github.webhook_received</option>
             <option value="dkg.program_executed">dkg.program_executed</option>
+          </select>
+
+          <select
+            value={timelineGroup}
+            onChange={(e) => setTimelineGroup(e.target.value as 'by_user' | 'by_day' | 'flat')}
+            aria-label="Group timeline"
+            className="rounded-[6px] border px-2 py-1"
+            style={{ backgroundColor: 'var(--surface-2)', borderColor: 'var(--border)', color: 'var(--text-primary)' }}
+          >
+            <option value="by_user">Group: By User / Agent</option>
+            <option value="by_day">Group: By Day</option>
+            <option value="flat">Group: Flat Timeline</option>
+          </select>
+
+          <select
+            value={sortDir}
+            onChange={(e) => setSortDir(e.target.value as 'newest' | 'oldest')}
+            aria-label="Sort timeline"
+            className="rounded-[6px] border px-2 py-1"
+            style={{ backgroundColor: 'var(--surface-2)', borderColor: 'var(--border)', color: 'var(--text-primary)' }}
+          >
+            <option value="newest">Newest first</option>
+            <option value="oldest">Oldest first</option>
           </select>
         </div>
       </div>
@@ -539,10 +564,137 @@ export function LedgerView(props: LedgerViewProps) {
 
       {/* Timeline */}
       {(() => {
-        const visibleEvents =
+        const humanAction = (type: string): string => {
+          switch (type) {
+            case 'node.created':
+              return 'Created'
+            case 'node.updated':
+              return 'Edited'
+            case 'node.deleted':
+              return 'Deleted'
+            case 'node.reverted':
+              return 'Rolled back'
+            case 'node.linked':
+              return 'Linked'
+            case 'workflow.executed':
+              return 'Ran workflow'
+            case 'chief.dispatched':
+              return 'Chief dispatched'
+            case 'ledger.rollback_group':
+              return 'Group rollback'
+            default:
+              return type.replace(/[._]/g, ' ')
+          }
+        }
+
+        const visibleEvents = (
           filterKind === 'all'
-            ? events
+            ? [...events]
             : events.filter((evt) => (memberById.get(evt.principalId)?.kind ?? 'human') === filterKind)
+        ).sort((a, b) =>
+          sortDir === 'oldest'
+            ? Date.parse(a.createdAt) - Date.parse(b.createdAt)
+            : Date.parse(b.createdAt) - Date.parse(a.createdAt)
+        )
+
+        const renderEventRow = (evt: LedgerEventRow) => {
+          const payloadVersion = typeof evt.payload.version === 'number' ? evt.payload.version : null
+          const canRollback = Boolean(
+            evt.nodeId && payloadVersion !== null && payloadVersion > 1 && evt.type === 'node.updated'
+          )
+          const targetVersion = payloadVersion !== null ? payloadVersion - 1 : 0
+          const nodeLabel = evt.nodeTitle || evt.nodeKey || evt.nodeId || ''
+          const isSelected = Boolean(evt.nodeId && selectedTargets[evt.nodeId]?.eventId === evt.id)
+
+          return (
+            <li key={evt.id} className="py-2.5 flex flex-wrap items-center justify-between gap-2 text-xs">
+              <div className="flex items-start gap-2.5">
+                {canRollback && evt.nodeId && (
+                  <input
+                    type="checkbox"
+                    checked={isSelected}
+                    onChange={() =>
+                      toggleTargetSelection({
+                        eventId: evt.id,
+                        nodeId: evt.nodeId!,
+                        nodeTitle: nodeLabel,
+                        targetVersion
+                      })
+                    }
+                    aria-label={`Select ${nodeLabel} v${targetVersion}`}
+                    className="mt-1 cursor-pointer"
+                  />
+                )}
+                <div className="space-y-0.5">
+                  <div className="flex flex-wrap items-center gap-1.5">
+                    <span
+                      className="px-1.5 py-0.5 rounded text-[10px] font-semibold uppercase"
+                      style={{ backgroundColor: 'var(--surface-2)', color: 'var(--accent)' }}
+                    >
+                      {humanAction(evt.type)}
+                    </span>
+                    <span className="font-mono font-semibold">{evt.type}</span>
+                    {evt.nodeTitle && <span>· {evt.nodeTitle}</span>}
+                    {payloadVersion !== null && (
+                      <span style={{ color: 'var(--text-secondary)' }}>(v{payloadVersion})</span>
+                    )}
+                    {evt.type === 'ledger.rollback_group' && typeof evt.payload.reason === 'string' && evt.payload.reason && (
+                      <span style={{ color: 'var(--text-secondary)' }}>— {evt.payload.reason}</span>
+                    )}
+                  </div>
+                  <div style={{ color: 'var(--text-disabled)' }}>
+                    #{evt.seq} · {memberById.get(evt.principalId)?.displayName ?? evt.principalId.slice(0, 10)} · {new Date(evt.createdAt).toLocaleString()}
+                  </div>
+                </div>
+              </div>
+
+              {canRollback && (
+                <button
+                  type="button"
+                  onClick={() =>
+                    setConfirmRollback({
+                      nodeId: evt.nodeId!,
+                      nodeTitle: nodeLabel,
+                      targetVersion
+                    })
+                  }
+                  className="px-2.5 py-1 rounded-[6px] border text-xs cursor-pointer"
+                  style={{ borderColor: 'var(--border)', color: 'var(--text-primary)' }}
+                >
+                  Rollback to v{targetVersion}
+                </button>
+              )}
+            </li>
+          )
+        }
+
+        const grouped = (() => {
+          if (timelineGroup === 'flat') return null
+          const map = new Map<string, { label: string; subtitle: string; items: LedgerEventRow[] }>()
+          for (const evt of visibleEvents) {
+            if (timelineGroup === 'by_user') {
+              const m = memberById.get(evt.principalId)
+              const key = evt.principalId || 'unknown'
+              const existing = map.get(key)
+              if (existing) {
+                existing.items.push(evt)
+              } else {
+                map.set(key, {
+                  label: m ? `${m.kind === 'agent' ? '🤖 ' : '👤 '}${m.displayName}` : evt.principalId.slice(0, 12),
+                  subtitle: m ? `${m.kind} · ${m.role}` : 'contributor',
+                  items: [evt]
+                })
+              }
+            } else {
+              const dayKey = new Date(evt.createdAt).toLocaleDateString()
+              const existing = map.get(dayKey)
+              if (existing) existing.items.push(evt)
+              else map.set(dayKey, { label: dayKey, subtitle: 'Daily activity', items: [evt] })
+            }
+          }
+          return Array.from(map.entries())
+        })()
+
         return (
           <div className="rounded-[10px] border p-4 space-y-3" style={{ backgroundColor: 'var(--surface-1)', borderColor: 'var(--border)' }}>
             <div className="flex flex-wrap items-center justify-between gap-2">
@@ -574,76 +726,39 @@ export function LedgerView(props: LedgerViewProps) {
               )}
             </div>
 
-            <ul className="divide-y" style={{ borderColor: 'var(--border)' }}>
-              {visibleEvents.map((evt) => {
-            const payloadVersion = typeof evt.payload.version === 'number' ? evt.payload.version : null
-            const canRollback = Boolean(
-              evt.nodeId && payloadVersion !== null && payloadVersion > 1 && evt.type === 'node.updated'
-            )
-            const targetVersion = payloadVersion !== null ? payloadVersion - 1 : 0
-            const nodeLabel = evt.nodeTitle || evt.nodeKey || evt.nodeId || ''
-            const isSelected = Boolean(evt.nodeId && selectedTargets[evt.nodeId]?.eventId === evt.id)
-
-            return (
-              <li key={evt.id} className="py-2.5 flex flex-wrap items-center justify-between gap-2 text-xs">
-                <div className="flex items-start gap-2.5">
-                  {canRollback && evt.nodeId && (
-                    <input
-                      type="checkbox"
-                      checked={isSelected}
-                      onChange={() =>
-                        toggleTargetSelection({
-                          eventId: evt.id,
-                          nodeId: evt.nodeId!,
-                          nodeTitle: nodeLabel,
-                          targetVersion
-                        })
-                      }
-                      aria-label={`Select ${nodeLabel} v${targetVersion}`}
-                      className="mt-1 cursor-pointer"
-                    />
-                  )}
-                  <div className="space-y-0.5">
-                    <div>
-                      <span className="font-mono font-semibold">{evt.type}</span>
-                      {evt.nodeTitle && <span className="ml-2">· {evt.nodeTitle}</span>}
-                      {payloadVersion !== null && (
-                        <span className="ml-2" style={{ color: 'var(--text-secondary)' }}>
-                          (v{payloadVersion})
-                        </span>
-                      )}
-                      {evt.type === 'ledger.rollback_group' && typeof evt.payload.reason === 'string' && evt.payload.reason && (
-                        <span className="ml-2" style={{ color: 'var(--text-secondary)' }}>
-                          — {evt.payload.reason}
-                        </span>
-                      )}
-                    </div>
-                    <div style={{ color: 'var(--text-disabled)' }}>
-                      #{evt.seq} · {memberById.get(evt.principalId)?.displayName ?? evt.principalId.slice(0, 10)} · {new Date(evt.createdAt).toLocaleString()}
-                    </div>
-                  </div>
-                </div>
-
-                {canRollback && (
-                  <button
-                    type="button"
-                    onClick={() =>
-                      setConfirmRollback({
-                        nodeId: evt.nodeId!,
-                        nodeTitle: nodeLabel,
-                        targetVersion
-                      })
-                    }
-                    className="px-2.5 py-1 rounded-[6px] border text-xs cursor-pointer"
-                    style={{ borderColor: 'var(--border)', color: 'var(--text-primary)' }}
+            {grouped ? (
+              <div className="space-y-3">
+                {grouped.map(([groupKey, group]) => (
+                  <div
+                    key={groupKey}
+                    className="rounded-[8px] border p-3 space-y-2"
+                    style={{ backgroundColor: 'var(--surface-2)', borderColor: 'var(--border)' }}
                   >
-                    Rollback to v{targetVersion}
-                  </button>
-                )}
-              </li>
-            )
-          })}
-            </ul>
+                    <div className="flex items-center justify-between gap-2">
+                      <div className="flex items-center gap-2">
+                        <span className="text-sm font-semibold">{group.label}</span>
+                        <span className="text-[11px]" style={{ color: 'var(--text-disabled)' }}>
+                          {group.subtitle}
+                        </span>
+                      </div>
+                      <span
+                        className="px-2 py-0.5 rounded-full text-[11px] font-semibold"
+                        style={{ backgroundColor: 'var(--surface-1)', color: 'var(--accent)' }}
+                      >
+                        {group.items.length} event{group.items.length === 1 ? '' : 's'}
+                      </span>
+                    </div>
+                    <ul className="divide-y" style={{ borderColor: 'var(--border)' }}>
+                      {group.items.map(renderEventRow)}
+                    </ul>
+                  </div>
+                ))}
+              </div>
+            ) : (
+              <ul className="divide-y" style={{ borderColor: 'var(--border)' }}>
+                {visibleEvents.map(renderEventRow)}
+              </ul>
+            )}
           </div>
         )
       })()}

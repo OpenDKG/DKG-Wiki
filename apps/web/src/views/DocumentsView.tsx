@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 import { useCallback, useEffect, useMemo, useState, type FormEvent } from 'react'
 import { formatErrorSentence, type ApiClient } from '../api/client'
+import { setOpenDkgDragData } from '../lib/dnd'
 import type {
   DocumentExtractionRow,
   DocumentPreviewResponse,
@@ -32,6 +33,9 @@ function formatBytes(bytes: number): string {
 
 export function DocumentsView(props: DocumentsViewProps) {
   const [documents, setDocuments] = useState<DocumentRow[]>([])
+  const [workspaceDocs, setWorkspaceDocs] = useState<NodeEnvelope[]>([])
+  const [docCategoryTab, setDocCategoryTab] = useState<'all' | 'plans' | 'handoffs' | 'research' | 'files'>('all')
+  const [docSort, setDocSort] = useState<'newest' | 'title' | 'category'>('newest')
   const [folders, setFolders] = useState<string[]>([])
   const [selectedFolder, setSelectedFolder] = useState<string>('')
   const [filterModuleId, setFilterModuleId] = useState<string>(props.moduleId ?? '')
@@ -89,6 +93,21 @@ export function DocumentsView(props: DocumentsViewProps) {
       })
       setDocuments(res.items)
       setFolders(res.folders)
+      if (typeof props.api.listNodes === 'function') {
+        const nodeRes = await props.api.listNodes(props.workspaceId, { limit: 150 }).catch(() => ({ items: [] }))
+        const classified = nodeRes.items.filter(
+          (n) =>
+            n.deletedAt === null &&
+            (n.type === 'handoff' ||
+              n.meta?.docCategory === 'plans' ||
+              n.meta?.docCategory === 'handoffs' ||
+              n.meta?.docCategory === 'research' ||
+              n.key.startsWith('plans/') ||
+              n.key.startsWith('handoffs/') ||
+              n.key.startsWith('research/'))
+        )
+        setWorkspaceDocs(classified)
+      }
     } catch (err) {
       setError(formatErrorSentence(err))
     } finally {
@@ -520,23 +539,158 @@ export function DocumentsView(props: DocumentsViewProps) {
   }
 
   return (
-    <div className="p-6 max-w-7xl mx-auto space-y-5">
+    <div className="w-full p-5 space-y-5">
       <div className="flex flex-wrap items-center justify-between gap-3">
         <div>
-          <h1 className="text-xl font-semibold">Documents & Files</h1>
+          <h1 className="text-xl font-semibold">Documents &amp; Files</h1>
           <p className="text-xs" style={{ color: 'var(--text-secondary)' }}>
-            Object-stored binaries, versioned previews, RBAC-scoped search, and human-gated extraction.
+            Unified library for Plans, Handoffs, Research Reports, and versioned file uploads.
           </p>
         </div>
-        <button
-          type="button"
-          onClick={() => setUploadOpen((v) => !v)}
-          className="px-3 py-1.5 rounded-[6px] text-xs font-medium text-white cursor-pointer"
-          style={{ backgroundColor: 'var(--accent)' }}
-        >
-          {uploadOpen ? 'Close upload' : 'Upload document'}
-        </button>
+        <div className="flex flex-wrap items-center gap-2">
+          <select
+            aria-label="Sort documents"
+            value={docSort}
+            onChange={(e) => setDocSort(e.target.value as 'newest' | 'title' | 'category')}
+            className="rounded-[6px] border px-2 py-1.5 text-xs"
+            style={{ backgroundColor: 'var(--surface-2)', borderColor: 'var(--border)', color: 'var(--text-primary)' }}
+          >
+            <option value="newest">Sort: Newest</option>
+            <option value="title">Sort: Title A–Z</option>
+            <option value="category">Sort: Category</option>
+          </select>
+          <button
+            type="button"
+            onClick={() => setUploadOpen((v) => !v)}
+            className="px-3 py-1.5 rounded-[6px] text-xs font-medium text-white cursor-pointer"
+            style={{ backgroundColor: 'var(--accent)' }}
+          >
+            {uploadOpen ? 'Close upload' : 'Upload document'}
+          </button>
+        </div>
       </div>
+
+      {/* Category Filter Tabs (All, Plans, Handoffs, Research, Uploads / Files) */}
+      <div className="flex flex-wrap items-center gap-1.5">
+        {(
+          [
+            ['all', `All (${documents.length + workspaceDocs.length})`],
+            ['plans', `Plans (${workspaceDocs.filter((n) => n.meta?.docCategory === 'plans' || n.key.startsWith('plans/')).length})`],
+            ['handoffs', `Handoffs (${workspaceDocs.filter((n) => n.type === 'handoff' || n.meta?.docCategory === 'handoffs' || n.key.startsWith('handoffs/')).length})`],
+            ['research', `Research (${workspaceDocs.filter((n) => n.meta?.docCategory === 'research' || n.key.startsWith('research/')).length})`],
+            ['files', `Uploaded Files (${documents.length})`]
+          ] as const
+        ).map(([id, label]) => (
+          <button
+            key={id}
+            type="button"
+            onClick={() => setDocCategoryTab(id)}
+            className="px-3 py-1 rounded-[6px] border text-xs font-medium cursor-pointer"
+            style={{
+              backgroundColor: docCategoryTab === id ? 'var(--accent)' : 'var(--surface-1)',
+              borderColor: docCategoryTab === id ? 'var(--accent)' : 'var(--border)',
+              color: docCategoryTab === id ? '#fff' : 'var(--text-secondary)'
+            }}
+          >
+            {label}
+          </button>
+        ))}
+      </div>
+
+      {docCategoryTab !== 'files' && (() => {
+        const catFor = (n: NodeEnvelope): 'plans' | 'handoffs' | 'research' => {
+          if (n.type === 'handoff' || n.meta?.docCategory === 'handoffs' || n.key.startsWith('handoffs/')) return 'handoffs'
+          if (n.meta?.docCategory === 'research' || n.key.startsWith('research/')) return 'research'
+          return 'plans'
+        }
+        const visible = workspaceDocs
+          .filter((n) => docCategoryTab === 'all' || catFor(n) === docCategoryTab)
+          .sort((a, b) => {
+            if (docSort === 'title') return (a.title || a.key).localeCompare(b.title || b.key)
+            if (docSort === 'category') return catFor(a).localeCompare(catFor(b))
+            return Date.parse(b.updatedAt) - Date.parse(a.updatedAt)
+          })
+        if (visible.length === 0) return null
+        return (
+          <div
+            className="rounded-[10px] border p-4 space-y-2.5"
+            style={{ backgroundColor: 'var(--surface-1)', borderColor: 'var(--border)' }}
+          >
+            <div className="text-xs font-semibold uppercase tracking-wider" style={{ color: 'var(--text-secondary)' }}>
+              Structured Plans, Handoffs &amp; Research ({visible.length})
+            </div>
+            <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-2.5">
+              {visible.map((item) => {
+                const cat = catFor(item)
+                return (
+                  <div
+                    key={item.id}
+                    draggable
+                    onDragStart={(ev) =>
+                      setOpenDkgDragData(ev, {
+                        sourceKind: 'document',
+                        id: item.id,
+                        title: item.title || item.key,
+                        body: item.body || '',
+                        docCategory: cat
+                      })
+                    }
+                    className="rounded-[8px] border p-3 space-y-1.5 text-xs cursor-grab active:cursor-grabbing flex flex-col justify-between"
+                    style={{ backgroundColor: 'var(--surface-2)', borderColor: 'var(--border)' }}
+                  >
+                    <div className="space-y-1">
+                      <div className="flex items-center justify-between gap-2">
+                        <span
+                          className="px-1.5 py-0.5 rounded text-[10px] uppercase font-semibold"
+                          style={{ backgroundColor: 'var(--surface-1)', color: 'var(--accent)' }}
+                        >
+                          {cat}
+                        </span>
+                        <span className="text-[10px]" style={{ color: 'var(--text-disabled)' }}>
+                          {new Date(item.updatedAt).toLocaleDateString()}
+                        </span>
+                      </div>
+                      <div className="font-semibold line-clamp-2">{item.title || item.key}</div>
+                      {item.body && (
+                        <div className="text-[11px] line-clamp-2" style={{ color: 'var(--text-secondary)' }}>
+                          {item.body.replace(/^#+\s*/gm, '')}
+                        </div>
+                      )}
+                    </div>
+                    <div className="flex items-center justify-between gap-2 pt-1.5 border-t" style={{ borderColor: 'var(--border)' }}>
+                      <button
+                        type="button"
+                        onClick={() => props.onOpenNode(item)}
+                        className="text-xs font-medium underline cursor-pointer"
+                        style={{ color: 'var(--accent)' }}
+                      >
+                        Open
+                      </button>
+                      <button
+                        type="button"
+                        onClick={async () => {
+                          try {
+                            await props.api.deleteNode(item.id, item.version)
+                            setNotice(`Deleted "${item.title}".`)
+                            await loadList()
+                            await props.onPromoted()
+                          } catch (err) {
+                            setError(formatErrorSentence(err))
+                          }
+                        }}
+                        className="text-[11px] cursor-pointer"
+                        style={{ color: 'var(--danger)' }}
+                      >
+                        Delete
+                      </button>
+                    </div>
+                  </div>
+                )
+              })}
+            </div>
+          </div>
+        )
+      })()}
 
       {error && (
         <div

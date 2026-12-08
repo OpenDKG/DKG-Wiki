@@ -2,6 +2,7 @@
 import { useState, type FormEvent } from 'react'
 import { formatErrorSentence, type ApiClient } from '../api/client'
 import type { MemberRow, NodeEnvelope } from '../api/types'
+import { setOpenDkgDragData, slugifyKey } from '../lib/dnd'
 
 interface InboxViewProps {
   api: ApiClient
@@ -20,6 +21,7 @@ export function InboxView(props: InboxViewProps) {
   const [blocker, setBlocker] = useState('')
   const [nextStep, setNextStep] = useState('')
   const [inboxFilter, setInboxFilter] = useState<'all' | 'pending' | 'agent' | 'human'>('all')
+  const [inboxSort, setInboxSort] = useState<'newest' | 'oldest' | 'sender' | 'status'>('newest')
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState<string | null>(null)
   const [notice, setNotice] = useState<string | null>(null)
@@ -48,12 +50,47 @@ export function InboxView(props: InboxViewProps) {
   }
 
   const memberById = new Map(props.members.map((m) => [m.principalId, m]))
-  const filteredHandoffs = props.handoffs.filter((h) => {
-    if (inboxFilter === 'pending') return h.status === 'sent'
-    if (inboxFilter === 'agent') return memberById.get(h.createdBy)?.kind === 'agent'
-    if (inboxFilter === 'human') return (memberById.get(h.createdBy)?.kind ?? 'human') === 'human'
-    return true
-  })
+  const filteredHandoffs = props.handoffs
+    .filter((h) => {
+      if (inboxFilter === 'pending') return h.status === 'sent'
+      if (inboxFilter === 'agent') return memberById.get(h.createdBy)?.kind === 'agent'
+      if (inboxFilter === 'human') return (memberById.get(h.createdBy)?.kind ?? 'human') === 'human'
+      return true
+    })
+    .sort((a, b) => {
+      if (inboxSort === 'oldest') return Date.parse(a.createdAt) - Date.parse(b.createdAt)
+      if (inboxSort === 'sender') {
+        const sa = memberById.get(a.createdBy)?.displayName ?? a.createdBy
+        const sb = memberById.get(b.createdBy)?.displayName ?? b.createdBy
+        return sa.localeCompare(sb)
+      }
+      if (inboxSort === 'status') return a.status.localeCompare(b.status)
+      return Date.parse(b.createdAt) - Date.parse(a.createdAt)
+    })
+
+  const saveHandoffToDocuments = async (handoff: NodeEnvelope) => {
+    setBusy(true)
+    setError(null)
+    try {
+      await props.api.createNode({
+        type: 'page',
+        workspaceId: props.workspaceId,
+        projectId: props.projectId,
+        moduleId: props.moduleId,
+        key: `handoffs/${slugifyKey(handoff.title, 'handoff')}`,
+        title: handoff.title,
+        body: handoff.body || `# ${handoff.title}\n\nSaved from Inbox Handoff (${handoff.id}).`,
+        status: 'draft',
+        meta: { docCategory: 'handoffs', sourceHandoffId: handoff.id }
+      })
+      setNotice(`Saved "${handoff.title}" to Documents → Handoffs.`)
+      await props.onChanged()
+    } catch (err) {
+      setError(formatErrorSentence(err))
+    } finally {
+      setBusy(false)
+    }
+  }
 
   const sendHandoff = async (event: FormEvent) => {
     event.preventDefault()
@@ -107,7 +144,7 @@ export function InboxView(props: InboxViewProps) {
   }
 
   return (
-    <section className="max-w-[1100px] mx-auto p-6 space-y-6">
+    <section className="w-full p-5 space-y-5">
       <div className="flex flex-wrap items-center justify-between gap-3">
         <div>
           <h1 className="text-xl font-semibold">Handoff &amp; Approval Inbox</h1>
@@ -138,6 +175,18 @@ export function InboxView(props: InboxViewProps) {
               {label}
             </button>
           ))}
+          <select
+            aria-label="Sort inbox"
+            value={inboxSort}
+            onChange={(e) => setInboxSort(e.target.value as 'newest' | 'oldest' | 'sender' | 'status')}
+            className="rounded-[6px] border px-2 py-1 text-xs"
+            style={{ backgroundColor: 'var(--surface-2)', borderColor: 'var(--border)', color: 'var(--text-primary)' }}
+          >
+            <option value="newest">Sort: Newest</option>
+            <option value="oldest">Sort: Oldest</option>
+            <option value="sender">Sort: Sender</option>
+            <option value="status">Sort: Status</option>
+          </select>
         </div>
       </div>
 
@@ -177,7 +226,18 @@ export function InboxView(props: InboxViewProps) {
             return (
               <div
                 key={handoff.id}
-                className="rounded-[10px] border p-4 space-y-2.5"
+                draggable
+                onDragStart={(ev) =>
+                  setOpenDkgDragData(ev, {
+                    sourceKind: 'handoff',
+                    id: handoff.id,
+                    title: handoff.title,
+                    body: handoff.body || handoff.title,
+                    docCategory: 'handoffs'
+                  })
+                }
+                title="Drag this handoff into the Draft Tray or onto Documents / Task Board in the sidebar"
+                className="rounded-[10px] border p-4 space-y-2.5 cursor-grab active:cursor-grabbing"
                 style={{
                   backgroundColor: 'var(--surface-1)',
                   borderColor: overdue ? 'var(--warning)' : 'var(--border)'
@@ -265,6 +325,36 @@ export function InboxView(props: InboxViewProps) {
                     style={{ borderColor: 'var(--border)', color: 'var(--text-secondary)' }}
                   >
                     Open thread
+                  </button>
+                  <button
+                    type="button"
+                    disabled={busy}
+                    onClick={() => void saveHandoffToDocuments(handoff)}
+                    title="Save this handoff into the Documents → Handoffs library"
+                    className="px-2.5 py-1 rounded-[6px] border text-xs cursor-pointer"
+                    style={{ borderColor: 'var(--border)', color: 'var(--accent)' }}
+                  >
+                    📄 Save to Documents
+                  </button>
+                  <button
+                    type="button"
+                    disabled={busy}
+                    onClick={async () => {
+                      setBusy(true)
+                      try {
+                        await props.api.deleteNode(handoff.id, handoff.version)
+                        setNotice(`Deleted handoff "${handoff.title}".`)
+                        await props.onChanged()
+                      } catch (err) {
+                        setError(formatErrorSentence(err))
+                      } finally {
+                        setBusy(false)
+                      }
+                    }}
+                    className="px-2.5 py-1 rounded-[6px] border text-xs cursor-pointer"
+                    style={{ borderColor: 'var(--danger)', color: 'var(--danger)' }}
+                  >
+                    Delete
                   </button>
                 </div>
               </div>
