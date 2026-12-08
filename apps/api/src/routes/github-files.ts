@@ -7,6 +7,12 @@ import type { Action } from '@opendkg/identity'
 
 const execFileAsync = promisify(execFile)
 
+export type AgentGithubMode = 'read_stage' | 'branch_pr' | 'direct_push'
+
+export interface GithubAgentPolicyState {
+  mode: AgentGithubMode
+}
+
 export interface GithubFileRouteContext {
   readonly request: IncomingMessage
   readonly response: ServerResponse
@@ -14,6 +20,7 @@ export interface GithubFileRouteContext {
   readonly segments: readonly string[]
   readonly principal: PrincipalRow | null
   readonly store: NodeStore
+  readonly agentPolicy?: GithubAgentPolicyState
   readonly fetchFn?: typeof fetch
   readonly denied: (action: Action, workspaceId: string, moduleId?: string | null) => Promise<boolean>
   readonly sendJson: (response: ServerResponse, status: number, body: unknown) => void
@@ -97,13 +104,14 @@ export async function handleGithubFileRoutes(ctx: GithubFileRouteContext): Promi
   if (segments[0] !== 'api' || segments[1] !== 'v1' || segments[2] !== 'github') return false
 
   const isConnection = segments.length === 4 && segments[3] === 'connection' && request.method === 'GET'
+  const isConnectionPatch = segments.length === 4 && segments[3] === 'connection' && request.method === 'PATCH'
   const isFilesGet = segments.length === 4 && segments[3] === 'files' && request.method === 'GET'
   const isFilesImport =
     segments.length === 5 && segments[3] === 'files' && segments[4] === 'import' && request.method === 'POST'
   const isFilesPush =
     segments.length === 5 && segments[3] === 'files' && segments[4] === 'push' && request.method === 'POST'
 
-  if (!isConnection && !isFilesGet && !isFilesImport && !isFilesPush) return false
+  if (!isConnection && !isConnectionPatch && !isFilesGet && !isFilesImport && !isFilesPush) return false
 
   if (!principal) {
     sendProblem(response, 401, 'unauthenticated', 'A bearer token is required')
@@ -112,6 +120,26 @@ export async function handleGithubFileRoutes(ctx: GithubFileRouteContext): Promi
 
   const fetchImpl = ctx.fetchFn ?? fetch
   const auth = await resolveGithubAuth()
+  const policy: GithubAgentPolicyState = ctx.agentPolicy ?? { mode: 'read_stage' }
+
+  // PATCH /api/v1/github/connection (Human-only opt-in for Agent GitHub Mode)
+  if (isConnectionPatch) {
+    if (principal.kind !== 'human') {
+      sendProblem(response, 403, 'human_approval_required', 'Only a human may change Agent GitHub Mode')
+      return true
+    }
+    const body = asObject(await ctx.readJsonBody(request))
+    if (body.agentGithubMode === 'read_stage' || body.agentGithubMode === 'branch_pr' || body.agentGithubMode === 'direct_push') {
+      policy.mode = body.agentGithubMode
+    }
+    sendJson(response, 200, {
+      authenticated: Boolean(auth.token),
+      mode: auth.mode,
+      agentGithubMode: policy.mode,
+      canPush: Boolean(auth.token)
+    })
+    return true
+  }
 
   // GET /api/v1/github/connection
   if (isConnection) {
@@ -133,7 +161,8 @@ export async function handleGithubFileRoutes(ctx: GithubFileRouteContext): Promi
     sendJson(response, 200, {
       authenticated: Boolean(auth.token),
       mode: auth.mode,
-      canPush: Boolean(auth.token) && principal.kind === 'human',
+      agentGithubMode: policy.mode,
+      canPush: Boolean(auth.token) && (principal.kind === 'human' || policy.mode !== 'read_stage'),
       login
     })
     return true
@@ -279,14 +308,14 @@ export async function handleGithubFileRoutes(ctx: GithubFileRouteContext): Promi
     return true
   }
 
-  // POST /api/v1/github/files/push (Human-gated push back to GitHub repo via Contents API)
+  // POST /api/v1/github/files/push (Human direct push OR Agent opt-in Branch+PR / Direct Push)
   if (isFilesPush) {
-    if (principal.kind !== 'human') {
+    if (principal.kind !== 'human' && policy.mode === 'read_stage') {
       sendProblem(
         response,
         403,
         'human_approval_required',
-        'Only a human principal may push commits directly to GitHub; agents should stage edits in Wiki for human review'
+        'Agent GitHub Mode is set to "Read & Stage Only". Enable "Branch & PR" or "Direct Push" in GitHub tab to allow agents to push.'
       )
       return true
     }
@@ -304,7 +333,7 @@ export async function handleGithubFileRoutes(ctx: GithubFileRouteContext): Promi
     const workspaceId = typeof body.workspaceId === 'string' ? body.workspaceId : ''
     const parsed = parseRepoFullName(typeof body.repo === 'string' ? body.repo : '')
     const filePath = sanitizeRepoPath(typeof body.path === 'string' ? body.path : '')
-    const branch = typeof body.branch === 'string' && body.branch.trim() ? body.branch.trim() : 'main'
+    const baseBranch = typeof body.branch === 'string' && body.branch.trim() ? body.branch.trim() : 'main'
     const message = typeof body.message === 'string' && body.message.trim() ? body.message.trim() : `docs: update ${filePath}`
     const content = typeof body.content === 'string' ? body.content : ''
     const sha = typeof body.sha === 'string' && body.sha.trim() ? body.sha.trim() : undefined
@@ -314,6 +343,42 @@ export async function handleGithubFileRoutes(ctx: GithubFileRouteContext): Promi
       return true
     }
     if (workspaceId && (await ctx.denied('write', workspaceId, null))) return true
+
+    let targetBranch = baseBranch
+    let prUrl: string | null = null
+    const useBranchPr = principal.kind !== 'human' && policy.mode === 'branch_pr'
+
+    if (useBranchPr) {
+      // Create a safe feature branch from baseBranch before committing
+      const refRes = await fetchImpl(
+        `https://api.github.com/repos/${parsed.owner}/${parsed.repo}/git/ref/heads/${encodeURIComponent(baseBranch)}`,
+        { method: 'GET', headers: ghHeaders(auth.token) }
+      )
+      if (!refRes.ok) {
+        sendProblem(response, 502, 'github_branch_failed', `Could not resolve base branch ${baseBranch}`)
+        return true
+      }
+      const refData = (await refRes.json()) as { object?: { sha?: string } }
+      const baseSha = refData.object?.sha
+      if (!baseSha) {
+        sendProblem(response, 502, 'github_branch_failed', 'Missing base commit SHA')
+        return true
+      }
+      const slug = filePath.replace(/[^a-zA-Z0-9]+/g, '-').toLowerCase().slice(0, 24) || 'update'
+      targetBranch = `agent/${slug}-${Date.now().toString(36).slice(-4)}`
+      const createRefRes = await fetchImpl(
+        `https://api.github.com/repos/${parsed.owner}/${parsed.repo}/git/refs`,
+        {
+          method: 'POST',
+          headers: { ...ghHeaders(auth.token), 'content-type': 'application/json' },
+          body: JSON.stringify({ ref: `refs/heads/${targetBranch}`, sha: baseSha })
+        }
+      )
+      if (!createRefRes.ok) {
+        sendProblem(response, 502, 'github_branch_failed', `Failed to create branch ${targetBranch}`)
+        return true
+      }
+    }
 
     const encodedPath = filePath.split('/').map(encodeURIComponent).join('/')
     const targetUrl = `https://api.github.com/repos/${parsed.owner}/${parsed.repo}/contents/${encodedPath}`
@@ -326,7 +391,7 @@ export async function handleGithubFileRoutes(ctx: GithubFileRouteContext): Promi
       body: JSON.stringify({
         message,
         content: Buffer.from(content, 'utf8').toString('base64'),
-        branch,
+        branch: targetBranch,
         ...(sha ? { sha } : {})
       })
     })
@@ -347,6 +412,23 @@ export async function handleGithubFileRoutes(ctx: GithubFileRouteContext): Promi
       commit?: { sha?: string; html_url?: string }
     }
 
+    if (useBranchPr) {
+      const prRes = await fetchImpl(`https://api.github.com/repos/${parsed.owner}/${parsed.repo}/pulls`, {
+        method: 'POST',
+        headers: { ...ghHeaders(auth.token), 'content-type': 'application/json' },
+        body: JSON.stringify({
+          title: message,
+          head: targetBranch,
+          base: baseBranch,
+          body: `Automated PR opened via OpenDKG Workspace for \`${filePath}\`.`
+        })
+      })
+      if (prRes.ok) {
+        const prData = (await prRes.json()) as { html_url?: string }
+        prUrl = prData.html_url ?? null
+      }
+    }
+
     if (workspaceId) {
       await store
         .recordEvent({
@@ -357,7 +439,8 @@ export async function handleGithubFileRoutes(ctx: GithubFileRouteContext): Promi
           payload: {
             repo: `${parsed.owner}/${parsed.repo}`,
             path: filePath,
-            branch,
+            branch: targetBranch,
+            prUrl,
             commitSha: data.commit?.sha ?? null
           }
         })
@@ -368,7 +451,8 @@ export async function handleGithubFileRoutes(ctx: GithubFileRouteContext): Promi
       ok: true,
       repo: `${parsed.owner}/${parsed.repo}`,
       path: filePath,
-      branch,
+      branch: targetBranch,
+      prUrl,
       newFileSha: data.content?.sha ?? null,
       commitSha: data.commit?.sha ?? null,
       commitUrl: data.commit?.html_url ?? null

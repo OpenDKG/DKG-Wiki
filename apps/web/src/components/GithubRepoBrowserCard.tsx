@@ -117,6 +117,21 @@ export function GithubRepoBrowserCard(props: GithubRepoBrowserCardProps) {
     }
   }
 
+  const updateAgentMode = async (mode: 'read_stage' | 'branch_pr' | 'direct_push') => {
+    if (typeof props.api.setAgentGithubMode !== 'function') return
+    setBusy(true)
+    setError(null)
+    try {
+      const updated = await props.api.setAgentGithubMode(mode)
+      setConn((prev) => ({ ...(prev ?? updated), ...updated }))
+      setNotice(`Agent GitHub Mode set to "${mode.replace('_', ' ')}".`)
+    } catch (err) {
+      setError(formatErrorSentence(err))
+    } finally {
+      setBusy(false)
+    }
+  }
+
   const parentPath = currentPath.includes('/') ? currentPath.slice(0, currentPath.lastIndexOf('/')) : ''
 
   return (
@@ -132,17 +147,47 @@ export function GithubRepoBrowserCard(props: GithubRepoBrowserCardProps) {
           </p>
         </div>
         {conn && (
-          <span
-            className="px-2 py-0.5 rounded-full border text-[11px] font-medium"
-            style={{
-              borderColor: conn.authenticated ? 'var(--success)' : 'var(--border)',
-              color: conn.authenticated ? 'var(--success)' : 'var(--text-secondary)'
-            }}
-          >
-            {conn.authenticated
-              ? `Connected (${conn.mode}${conn.login ? ` · @${conn.login}` : ''})`
-              : 'Public Read-Only'}
-          </span>
+          <div className="flex flex-wrap items-center gap-1.5">
+            <span
+              className="px-2 py-0.5 rounded-full border text-[11px] font-medium"
+              style={{
+                borderColor: conn.authenticated ? 'var(--success)' : 'var(--border)',
+                color: conn.authenticated ? 'var(--success)' : 'var(--text-secondary)'
+              }}
+            >
+              {conn.authenticated
+                ? `Connected (${conn.mode}${conn.login ? ` · @${conn.login}` : ''})`
+                : 'Public Read-Only'}
+            </span>
+            <div className="flex items-center gap-1 text-[10px]" title="Control how AI agents connected via MCP may push to GitHub under your account">
+              {(
+                [
+                  ['read_stage', 'Read & Stage', 'Default safe mode: agents read repos & stage edits in Wiki; humans click Push.'],
+                  ['branch_pr', 'Agent PR', 'Agents create a feature branch (agent/...) and open a Pull Request for your review.'],
+                  ['direct_push', 'Direct Push', 'Trusted local solo mode: agents may push commits directly under your GitHub login.']
+                ] as const
+              ).map(([m, lbl, tip]) => {
+                const active = (conn.agentGithubMode ?? 'read_stage') === m
+                return (
+                  <button
+                    key={m}
+                    type="button"
+                    disabled={busy}
+                    title={tip}
+                    onClick={() => void updateAgentMode(m)}
+                    className="px-1.5 py-0.5 rounded border cursor-pointer"
+                    style={{
+                      backgroundColor: active ? 'var(--accent)' : 'var(--surface-2)',
+                      borderColor: active ? 'var(--accent)' : 'var(--border)',
+                      color: active ? '#fff' : 'var(--text-secondary)'
+                    }}
+                  >
+                    {lbl}
+                  </button>
+                )
+              })}
+            </div>
+          </div>
         )}
       </div>
 
