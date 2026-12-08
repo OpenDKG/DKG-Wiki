@@ -1534,6 +1534,33 @@ export class ApiClient {
     return this.request('/api/v1/github/connection')
   }
 
+  setAgentGithubMode(
+    agentGithubMode: 'read_stage' | 'branch_pr' | 'direct_push'
+  ): Promise<GithubConnectionDto> {
+    return this.request('/api/v1/github/connection', {
+      method: 'PATCH',
+      body: JSON.stringify({ agentGithubMode })
+    })
+  }
+
+  chiefDispatch(input: {
+    workspaceId: string
+    projectId: string
+    moduleId?: string | null
+    goal: string
+  }): Promise<{
+    ok: boolean
+    goal: string
+    researchNode: { id: string; key: string; title: string }
+    workflow: WorkflowRecordDto
+    tasks: Array<{ id: string; title: string; assignee: string | null; assigneeName: string | null }>
+  }> {
+    return this.request('/api/v1/workflows/chief-dispatch', {
+      method: 'POST',
+      body: JSON.stringify(input)
+    })
+  }
+
   getGithubRepoPath(repo: string, path = '', ref = ''): Promise<GithubFilesResponseDto> {
     const q = new URLSearchParams({ repo })
     if (path) q.set('path', path)
@@ -1576,6 +1603,7 @@ export class ApiClient {
 export interface GithubConnectionDto {
   authenticated: boolean
   mode: 'env-token' | 'gh-cli' | 'public-only'
+  agentGithubMode?: 'read_stage' | 'branch_pr' | 'direct_push'
   canPush: boolean
   login: string | null
 }

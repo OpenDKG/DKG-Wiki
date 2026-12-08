@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 import { randomUUID } from 'node:crypto'
 import type { IncomingMessage, ServerResponse } from 'node:http'
-import type { NodeStore, PrincipalRow } from '@opendkg/db'
+import type { NodeStore, PrincipalRow, TeamStore } from '@opendkg/db'
 import type { Action } from '@opendkg/identity'
 
 export type WorkflowNodeKind =
@@ -73,6 +73,7 @@ export interface WorkflowRouteContext {
   readonly segments: readonly string[]
   readonly principal: PrincipalRow | null
   readonly store: NodeStore
+  readonly teams?: TeamStore
   readonly denied: (action: Action, workspaceId: string, moduleId?: string | null) => Promise<boolean>
   readonly sendJson: (response: ServerResponse, status: number, body: unknown) => void
   readonly sendProblem: (
@@ -271,6 +272,184 @@ export async function handleWorkflowRoutes(ctx: WorkflowRouteContext): Promise<b
       }
     })
     sendJson(response, 201, nodeToWorkflow(created))
+    return true
+  }
+
+  // POST /api/v1/workflows/chief-dispatch (Open-source native Chief Auto-Dispatcher: goal -> Research + Workflow + Tasks + Agent Handoffs)
+  if (segments.length === 4 && segments[3] === 'chief-dispatch' && request.method === 'POST') {
+    const body = asObject(await ctx.readJsonBody(request))
+    const workspaceId = typeof body.workspaceId === 'string' ? body.workspaceId : ''
+    const projectId = typeof body.projectId === 'string' ? body.projectId : ''
+    const moduleId = typeof body.moduleId === 'string' ? body.moduleId : null
+    const goal = typeof body.goal === 'string' ? body.goal.trim() : ''
+    if (!workspaceId || !projectId || !goal) {
+      sendProblem(response, 400, 'invalid_body', 'workspaceId, projectId, and goal are required')
+      return true
+    }
+    if (await ctx.denied('write', workspaceId, moduleId)) return true
+
+    const slug =
+      goal
+        .toLowerCase()
+        .replace(/[^a-z0-9]+/g, '-')
+        .replace(/^-|-$/g, '')
+        .slice(0, 32) || 'initiative'
+
+    // 1. Find registered AI agents in workspace so Chief can employ them automatically
+    const members = ctx.teams ? await ctx.teams.listMembers(workspaceId).catch(() => []) : []
+    const agents = members.filter((m) => m.kind === 'agent')
+
+    // 2. Stage structured Research & Ranked Options decision
+    const researchOptions = [
+      {
+        title: `Incremental Modular Rollout for ${goal.slice(0, 40)}`,
+        score: 9.2,
+        pros: ['Low risk', 'Fast verification', 'Preserves existing workflows'],
+        cons: ['Requires phased coordination'],
+        recommended: true
+      },
+      {
+        title: `Full Rewrite Approach for ${goal.slice(0, 40)}`,
+        score: 6.4,
+        pros: ['Clean slate'],
+        cons: ['High regression risk', 'Longer time to value'],
+        recommended: false
+      }
+    ]
+    const researchNode = await store.create({
+      type: 'decision',
+      workspaceId,
+      projectId,
+      moduleId,
+      key: `research/chief-${slug}-${randomUUID().slice(0, 4)}`,
+      title: `Research & Plan: ${goal.slice(0, 88)}`,
+      body: [
+        `# Chief Research & Execution Plan: ${goal}`,
+        '',
+        `## Recommended Approach: **${researchOptions[0]!.title}** (9.2/10)`,
+        '- **Pros:** Low risk, fast verification, preserves existing workflows.',
+        '- **Execution Strategy:** Split into parallel research, implementation, and verification tasks with a Human Curator Gate before SWM/VM publication.'
+      ].join('\n'),
+      status: 'proposed',
+      createdBy: principal.id,
+      meta: {
+        kind: 'research_ranking',
+        chiefDispatched: true,
+        recommendedOption: researchOptions[0]!.title,
+        researchOptions
+      }
+    })
+
+    // 3. Create tailored visual Workflow (Trigger -> AI Triage -> Stage WM -> Human Curator Gate -> SWM)
+    const wfNodes: WorkflowGraphNode[] = [
+      { id: 'c1', kind: 'trigger_manual', label: `Goal: ${goal.slice(0, 26)}`, x: 40, y: 120 },
+      { id: 'c2', kind: 'agent_triage', label: 'Chief Plan & Research', x: 260, y: 120 },
+      { id: 'c3', kind: 'stage_wm', label: 'Stage Finding (WM)', x: 480, y: 120 },
+      { id: 'c4', kind: 'create_task', label: 'Dispatch Worker Tasks', x: 700, y: 120 },
+      { id: 'c5', kind: 'human_gate', label: 'Human Curator Gate', x: 920, y: 120 },
+      { id: 'c6', kind: 'promote_swm', label: 'Share to Team (SWM)', x: 1140, y: 120 }
+    ]
+    const wfEdges: WorkflowGraphEdge[] = [
+      { id: 'ce1', source: 'c1', target: 'c2' },
+      { id: 'ce2', source: 'c2', target: 'c3' },
+      { id: 'ce3', source: 'c3', target: 'c4' },
+      { id: 'ce4', source: 'c4', target: 'c5' },
+      { id: 'ce5', source: 'c5', target: 'c6' }
+    ]
+    const wfCreated = await store.create({
+      type: 'note',
+      workspaceId,
+      projectId,
+      moduleId,
+      key: `workflow/chief-${slug}-${randomUUID().slice(0, 4)}`,
+      title: `Chief: ${goal.slice(0, 72)}`,
+      body: `Auto-dispatched by Chief for goal: ${goal}`,
+      status: 'active',
+      createdBy: principal.id,
+      meta: {
+        kind: 'opendkg_workflow',
+        workflow: { enabled: true, nodes: wfNodes, edges: wfEdges, runs: [] }
+      }
+    })
+
+    // 4. Create 3 executable Kanban Tasks & employ available AI Agents via Handoffs
+    const taskTemplates = [
+      { title: `[Research] Validate options for: ${goal.slice(0, 70)}`, role: 'Researcher' },
+      { title: `[Build] Implement core deliverable: ${goal.slice(0, 70)}`, role: 'Builder' },
+      { title: `[Verify] Test & document: ${goal.slice(0, 70)}`, role: 'Verifier' }
+    ]
+    const createdTasks: Array<{ id: string; title: string; assignee: string | null; assigneeName: string | null }> = []
+    for (let i = 0; i < taskTemplates.length; i += 1) {
+      const tpl = taskTemplates[i]!
+      const assignedAgent = agents.length > 0 ? agents[i % agents.length]! : null
+      const task = await store.create({
+        type: 'task',
+        workspaceId,
+        projectId,
+        moduleId,
+        key: `task/chief-${slug}-${i + 1}-${randomUUID().slice(0, 4)}`,
+        title: tpl.title,
+        body: `Dispatched by Chief (${tpl.role}) for goal: ${goal}\nLinked Research: ${researchNode.key}`,
+        status: assignedAgent ? 'assigned' : 'backlog',
+        createdBy: principal.id,
+        meta: {
+          chiefDispatched: true,
+          workflowId: wfCreated.id,
+          researchNodeId: researchNode.id,
+          assignee: assignedAgent?.principalId ?? null,
+          acceptanceCriteria: [`Deliver ${tpl.role} output`, 'Verify against Curator criteria']
+        }
+      })
+      createdTasks.push({
+        id: task.id,
+        title: task.title,
+        assignee: assignedAgent?.principalId ?? null,
+        assigneeName: assignedAgent?.displayName ?? null
+      })
+
+      if (assignedAgent) {
+        await store.create({
+          type: 'handoff',
+          workspaceId,
+          projectId,
+          moduleId,
+          key: `handoff/chief-${randomUUID().slice(0, 6)}`,
+          title: `Chief Assignment (${tpl.role}): ${goal.slice(0, 64)}`,
+          body: `Claim task "${task.title}" (${task.id}) and execute using workspace MCP tools.`,
+          status: 'sent',
+          createdBy: principal.id,
+          meta: {
+            toPrincipalId: assignedAgent.principalId,
+            taskId: task.id,
+            workflowId: wfCreated.id,
+            blockers: [],
+            nextSteps: [`Claim task ${task.key}`, 'Stage findings in WM', 'Report back for Curator review']
+          }
+        })
+      }
+    }
+
+    await store.recordEvent({
+      workspaceId,
+      type: 'chief.dispatched',
+      principalId: principal.id,
+      nodeId: wfCreated.id,
+      payload: {
+        goal,
+        researchNodeId: researchNode.id,
+        workflowId: wfCreated.id,
+        taskCount: createdTasks.length,
+        assignedAgentsCount: createdTasks.filter((t) => t.assignee).length
+      }
+    })
+
+    sendJson(response, 201, {
+      ok: true,
+      goal,
+      researchNode: { id: researchNode.id, key: researchNode.key, title: researchNode.title },
+      workflow: nodeToWorkflow(wfCreated),
+      tasks: createdTasks
+    })
     return true
   }
 

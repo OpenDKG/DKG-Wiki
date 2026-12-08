@@ -142,6 +142,7 @@ export function WorkflowsView(props: WorkflowsViewProps) {
   const [rfEdges, setRfEdges, onEdgesChange] = useEdgesState<Edge>([])
   const [rightTab, setRightTab] = useState<'trace' | 'n8n'>('trace')
   const [runInput, setRunInput] = useState('')
+  const [chiefGoal, setChiefGoal] = useState('')
   const [humanApproved, setHumanApproved] = useState(false)
   const [latestRun, setLatestRun] = useState<WorkflowRunDto | null>(null)
   const [n8nExportJson, setN8nExportJson] = useState<string>('')
@@ -291,6 +292,35 @@ export function WorkflowsView(props: WorkflowsViewProps) {
     }
   }
 
+  const handleChiefDispatch = async () => {
+    if (!chiefGoal.trim() || !props.projectId) return
+    setBusy(true)
+    setError(null)
+    setNotice(null)
+    try {
+      const res = await props.api.chiefDispatch({
+        workspaceId: props.workspaceId,
+        projectId: props.projectId,
+        moduleId: props.moduleId,
+        goal: chiefGoal.trim()
+      })
+      setWorkflows((prev) => [res.workflow, ...prev])
+      selectWorkflow(res.workflow)
+      setChiefGoal('')
+      const assigned = res.tasks.filter((t) => t.assigneeName).map((t) => t.assigneeName)
+      setNotice(
+        `Chief dispatched "${res.goal}": created Research (${res.researchNode.key}), visual Workflow, and ${res.tasks.length} Tasks${
+          assigned.length > 0 ? ` (assigned to ${[...new Set(assigned)].join(', ')})` : ''
+        }.`
+      )
+      await props.onWorkspaceChanged()
+    } catch (err) {
+      setError(formatErrorSentence(err))
+    } finally {
+      setBusy(false)
+    }
+  }
+
   const handleExportN8n = async () => {
     if (!activeWf) return
     setBusy(true)
@@ -373,6 +403,40 @@ export function WorkflowsView(props: WorkflowsViewProps) {
             </>
           )}
         </div>
+      </div>
+
+      {/* Chief Auto-Dispatcher (Open-Source Local-First Supervisor) */}
+      <div
+        className="px-4 py-2 border-b flex flex-wrap items-center gap-2 shrink-0"
+        style={{ backgroundColor: 'var(--surface-2)', borderColor: 'var(--border)' }}
+      >
+        <span
+          className="px-2 py-0.5 rounded border text-[10px] font-semibold uppercase tracking-wider shrink-0"
+          style={{ borderColor: 'var(--accent)', color: 'var(--accent)', backgroundColor: 'var(--surface-1)' }}
+          title="Give Chief one goal: it automatically creates Research with ranked options, builds a visual WM -> Curator Gate -> SWM workflow, creates Kanban tasks, and dispatches handoffs to available AI agents."
+        >
+          Chief Auto-Dispatcher
+        </span>
+        <input
+          type="text"
+          value={chiefGoal}
+          onChange={(e) => setChiefGoal(e.target.value)}
+          onKeyDown={(e) => {
+            if (e.key === 'Enter') void handleChiefDispatch()
+          }}
+          placeholder="Describe a project goal — Chief will create Research, Plan, Workflow, Tasks & assign AI agents…"
+          className="flex-1 min-w-[240px] rounded-[6px] border px-2.5 py-1 text-xs"
+          style={{ backgroundColor: 'var(--surface-1)', borderColor: 'var(--border)', color: 'var(--text-primary)' }}
+        />
+        <button
+          type="button"
+          disabled={busy || !chiefGoal.trim() || !props.projectId}
+          onClick={() => void handleChiefDispatch()}
+          className="px-3 py-1 rounded-[6px] text-xs font-medium text-white cursor-pointer disabled:opacity-50"
+          style={{ backgroundColor: 'var(--accent)' }}
+        >
+          Dispatch to Chief
+        </button>
       </div>
 
       {error && (

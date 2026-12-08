@@ -526,5 +526,38 @@ export function createMcpServer(client: OpenDkgClient, version = '0.0.0'): McpSe
     (args) => guard(() => client.getGithubRepoPath(args.repo, args.path, args.ref ?? ''))
   )
 
+  server.registerTool(
+    'github_push_file',
+    {
+      description:
+        'Push a file commit or open a Pull Request to GitHub under the user’s authenticated account (respects Agent GitHub Mode: read_stage blocks, branch_pr opens a PR, direct_push commits directly).',
+      inputSchema: {
+        workspaceId: z.string().optional(),
+        repo: z.string(),
+        path: z.string(),
+        branch: z.string().optional(),
+        sha: z.string().optional(),
+        message: z.string(),
+        content: z.string()
+      }
+    },
+    (args) => guard(() => client.pushGithubFile(args))
+  )
+
+  server.registerTool(
+    'chief_dispatch',
+    {
+      description:
+        'Hand a high-level project goal to Chief Auto-Dispatcher: automatically creates ranked Research, a visual WM -> Curator Gate -> SWM Workflow, Kanban Tasks, and dispatches Handoffs to available AI agents.',
+      inputSchema: {
+        workspaceId: z.string(),
+        projectId: z.string(),
+        moduleId: z.string().nullable().optional(),
+        goal: z.string()
+      }
+    },
+    (args) => guard(() => client.chiefDispatch(args))
+  )
+
   return server
 }

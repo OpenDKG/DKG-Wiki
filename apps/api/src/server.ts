@@ -47,7 +47,7 @@ import { handleAgentsExtra } from './routes/agents-extra.js'
 import { handleAnalyticsRoutes } from './routes/analytics.js'
 import { handleAnnotationRoutes } from './routes/annotations.js'
 import { handleDocumentRoutes } from './routes/documents.js'
-import { handleGithubFileRoutes } from './routes/github-files.js'
+import { handleGithubFileRoutes, type GithubAgentPolicyState } from './routes/github-files.js'
 import { handleGroupRoutes } from './routes/groups.js'
 import { DEFAULT_SIDEKICK_URL, handleSidekickRoutes, type SidekickBridgeState } from './routes/sidekick.js'
 import { handleWorkflowRoutes } from './routes/workflows.js'
@@ -200,6 +200,9 @@ export function createApiServer(options: ApiOptions): Server {
   const sidekickBridgeState: SidekickBridgeState = {
     url: process.env.OPENDKG_SIDEKICK_URL?.trim() || DEFAULT_SIDEKICK_URL,
     token: null
+  }
+  const githubAgentPolicy: GithubAgentPolicyState = {
+    mode: 'read_stage'
   }
   const relayController = createRelayController({
     dataDir: options.relayDataDir,
@@ -514,6 +517,7 @@ export function createApiServer(options: ApiOptions): Server {
           segments,
           principal,
           store,
+          teams,
           denied,
           sendJson: (res, status, body) => sendJson(res, status, body),
           sendProblem: (res, status, code, title, detail) => sendProblem(res, status, code, title, detail),
@@ -568,6 +572,7 @@ export function createApiServer(options: ApiOptions): Server {
           segments,
           principal,
           store,
+          agentPolicy: githubAgentPolicy,
           denied,
           sendJson: (res, status, body) => sendJson(res, status, body),
           sendProblem: (res, status, code, title, detail) => sendProblem(res, status, code, title, detail),

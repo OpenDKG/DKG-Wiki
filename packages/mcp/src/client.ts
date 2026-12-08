@@ -290,4 +290,25 @@ export class OpenDkgClient {
     if (ref) q.set('ref', ref)
     return this.request('GET', `/github/files?${q.toString()}`)
   }
+
+  pushGithubFile(input: {
+    workspaceId?: string
+    repo: string
+    path: string
+    branch?: string
+    sha?: string
+    message: string
+    content: string
+  }) {
+    return this.request('POST', '/github/files/push', input)
+  }
+
+  chiefDispatch(input: {
+    workspaceId: string
+    projectId: string
+    moduleId?: string | null
+    goal: string
+  }) {
+    return this.request('POST', '/workflows/chief-dispatch', input)
+  }
 }
