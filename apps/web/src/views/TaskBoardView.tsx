@@ -601,141 +601,182 @@ export function TaskBoardView(props: TaskBoardViewProps) {
                         )
                       })()}
 
-                      <div className="flex flex-wrap gap-1">
-                        {!task.leaseOwner && task.status !== 'done' && (
-                          <button
-                            type="button"
-                            disabled={busy}
-                            onClick={() => void claim(task.id)}
-                            className="px-2 py-0.5 rounded border cursor-pointer"
-                            style={{ borderColor: 'var(--accent)', color: 'var(--accent)' }}
-                          >
-                            Claim
-                          </button>
+                      <div className="flex flex-wrap gap-1.5">
+                        {props.simpleMode ? (
+                          <>
+                            {!task.leaseOwner && task.status !== 'done' && (
+                              <button
+                                type="button"
+                                disabled={busy}
+                                aria-label="Claim"
+                                onClick={() => void claim(task.id)}
+                                className="px-2.5 py-1 rounded border font-medium cursor-pointer"
+                                style={{ borderColor: 'var(--accent)', color: 'var(--accent)' }}
+                              >
+                                ▶ Start
+                              </button>
+                            )}
+                            {task.status !== 'done' && (
+                              <button
+                                type="button"
+                                disabled={busy}
+                                onClick={() => void transition(task.id, 'done')}
+                                title="Mark task as completed"
+                                className="px-2.5 py-1 rounded border font-medium cursor-pointer"
+                                style={{ borderColor: 'var(--success)', color: 'var(--success)' }}
+                              >
+                                ✓ Done
+                              </button>
+                            )}
+                            <button
+                              type="button"
+                              disabled={busy}
+                              onClick={() => void deleteTask(task)}
+                              title="Delete this task"
+                              className="px-2 py-1 rounded border cursor-pointer"
+                              style={{ borderColor: 'var(--danger)', color: 'var(--danger)' }}
+                            >
+                              Delete
+                            </button>
+                          </>
+                        ) : (
+                          <>
+                            {!task.leaseOwner && task.status !== 'done' && (
+                              <button
+                                type="button"
+                                disabled={busy}
+                                onClick={() => void claim(task.id)}
+                                className="px-2 py-0.5 rounded border cursor-pointer"
+                                style={{ borderColor: 'var(--accent)', color: 'var(--accent)' }}
+                              >
+                                Claim
+                              </button>
+                            )}
+                            {task.leaseOwner === props.principalId && (
+                              <button
+                                type="button"
+                                disabled={busy}
+                                onClick={() => void release(task.id)}
+                                className="px-2 py-0.5 rounded border cursor-pointer"
+                                style={{ borderColor: 'var(--border)' }}
+                              >
+                                Release
+                              </button>
+                            )}
+                            {task.status === 'in_progress' && (
+                              <button
+                                type="button"
+                                disabled={busy}
+                                onClick={() => void transition(task.id, 'awaiting_review')}
+                                className="px-2 py-0.5 rounded border cursor-pointer"
+                                style={{ borderColor: 'var(--border)' }}
+                              >
+                                Review
+                              </button>
+                            )}
+                            {task.status === 'in_progress' && (
+                              <button
+                                type="button"
+                                disabled={busy}
+                                onClick={() => {
+                                  setAssistingTaskId(assistingTaskId === task.id ? null : task.id)
+                                  setDelegatingTaskId(null)
+                                  setBlockingTaskId(null)
+                                }}
+                                className="px-2 py-0.5 rounded border cursor-pointer"
+                                style={{ borderColor: 'var(--border)', color: 'var(--warning)' }}
+                              >
+                                Need help
+                              </button>
+                            )}
+                            {task.status === 'awaiting_review' && (
+                              <button
+                                type="button"
+                                disabled={busy}
+                                onClick={() => void transition(task.id, 'done')}
+                                className="px-2 py-0.5 rounded border cursor-pointer"
+                                style={{ borderColor: 'var(--success)', color: 'var(--success)' }}
+                              >
+                                Mark done
+                              </button>
+                            )}
+                            {task.status !== 'done' && (
+                              <button
+                                type="button"
+                                disabled={busy}
+                                onClick={() => {
+                                  setDelegatingTaskId(delegatingTaskId === task.id ? null : task.id)
+                                  setAssistingTaskId(null)
+                                  setBlockingTaskId(null)
+                                }}
+                                className="px-2 py-0.5 rounded border cursor-pointer"
+                                style={{ borderColor: 'var(--border)' }}
+                              >
+                                Delegate
+                              </button>
+                            )}
+                            {task.status !== 'done' && task.status !== 'blocked' && (
+                              <button
+                                type="button"
+                                onClick={() => setBlockingTaskId(task.id)}
+                                className="px-2 py-0.5 rounded border cursor-pointer"
+                                style={{ borderColor: 'var(--border)', color: 'var(--warning)' }}
+                              >
+                                Block
+                              </button>
+                            )}
+                            <button
+                              type="button"
+                              disabled={busy}
+                              onClick={() => void sendTaskToSidekick(task)}
+                              title="Send this task to your floating DKG Sidekick desktop companion"
+                              className="px-2 py-0.5 rounded border cursor-pointer"
+                              style={{ borderColor: 'var(--border)', color: 'var(--accent)' }}
+                            >
+                              → Sidekick
+                            </button>
+                            {task.status !== 'done' && (
+                              <button
+                                type="button"
+                                disabled={busy}
+                                onClick={() => void transition(task.id, 'done')}
+                                title="Mark task as completed"
+                                className="px-2 py-0.5 rounded border cursor-pointer"
+                                style={{ borderColor: 'var(--success)', color: 'var(--success)' }}
+                              >
+                                ✓ Done
+                              </button>
+                            )}
+                            <button
+                              type="button"
+                              disabled={busy}
+                              onClick={() => void archiveTask(task)}
+                              title="Archive this task"
+                              className="px-2 py-0.5 rounded border cursor-pointer"
+                              style={{ borderColor: 'var(--border)', color: 'var(--text-secondary)' }}
+                            >
+                              Archive
+                            </button>
+                            <button
+                              type="button"
+                              disabled={busy}
+                              onClick={() => void deleteTask(task)}
+                              title="Delete this task"
+                              className="px-2 py-0.5 rounded border cursor-pointer"
+                              style={{ borderColor: 'var(--danger)', color: 'var(--danger)' }}
+                            >
+                              Delete
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => props.onOpenDrawer(task, 'chat')}
+                              className="px-2 py-0.5 rounded border cursor-pointer"
+                              style={{ borderColor: 'var(--border)', color: 'var(--text-secondary)' }}
+                            >
+                              Chat
+                            </button>
+                          </>
                         )}
-                        {task.leaseOwner === props.principalId && (
-                          <button
-                            type="button"
-                            disabled={busy}
-                            onClick={() => void release(task.id)}
-                            className="px-2 py-0.5 rounded border cursor-pointer"
-                            style={{ borderColor: 'var(--border)' }}
-                          >
-                            Release
-                          </button>
-                        )}
-                        {task.status === 'in_progress' && (
-                          <button
-                            type="button"
-                            disabled={busy}
-                            onClick={() => void transition(task.id, 'awaiting_review')}
-                            className="px-2 py-0.5 rounded border cursor-pointer"
-                            style={{ borderColor: 'var(--border)' }}
-                          >
-                            Review
-                          </button>
-                        )}
-                        {task.status === 'in_progress' && (
-                          <button
-                            type="button"
-                            disabled={busy}
-                            onClick={() => {
-                              setAssistingTaskId(assistingTaskId === task.id ? null : task.id)
-                              setDelegatingTaskId(null)
-                              setBlockingTaskId(null)
-                            }}
-                            className="px-2 py-0.5 rounded border cursor-pointer"
-                            style={{ borderColor: 'var(--border)', color: 'var(--warning)' }}
-                          >
-                            Need help
-                          </button>
-                        )}
-                        {task.status === 'awaiting_review' && (
-                          <button
-                            type="button"
-                            disabled={busy}
-                            onClick={() => void transition(task.id, 'done')}
-                            className="px-2 py-0.5 rounded border cursor-pointer"
-                            style={{ borderColor: 'var(--success)', color: 'var(--success)' }}
-                          >
-                            Mark done
-                          </button>
-                        )}
-                        {task.status !== 'done' && (
-                          <button
-                            type="button"
-                            disabled={busy}
-                            onClick={() => {
-                              setDelegatingTaskId(delegatingTaskId === task.id ? null : task.id)
-                              setAssistingTaskId(null)
-                              setBlockingTaskId(null)
-                            }}
-                            className="px-2 py-0.5 rounded border cursor-pointer"
-                            style={{ borderColor: 'var(--border)' }}
-                          >
-                            Delegate
-                          </button>
-                        )}
-                        {task.status !== 'done' && task.status !== 'blocked' && (
-                          <button
-                            type="button"
-                            onClick={() => setBlockingTaskId(task.id)}
-                            className="px-2 py-0.5 rounded border cursor-pointer"
-                            style={{ borderColor: 'var(--border)', color: 'var(--warning)' }}
-                          >
-                            Block
-                          </button>
-                        )}
-                        <button
-                          type="button"
-                          disabled={busy}
-                          onClick={() => void sendTaskToSidekick(task)}
-                          title="Send this task to your floating DKG Sidekick desktop companion"
-                          className="px-2 py-0.5 rounded border cursor-pointer"
-                          style={{ borderColor: 'var(--border)', color: 'var(--accent)' }}
-                        >
-                          → Sidekick
-                        </button>
-                        {task.status !== 'done' && (
-                          <button
-                            type="button"
-                            disabled={busy}
-                            onClick={() => void transition(task.id, 'done')}
-                            title="Mark task as completed"
-                            className="px-2 py-0.5 rounded border cursor-pointer"
-                            style={{ borderColor: 'var(--success)', color: 'var(--success)' }}
-                          >
-                            ✓ Done
-                          </button>
-                        )}
-                        <button
-                          type="button"
-                          disabled={busy}
-                          onClick={() => void archiveTask(task)}
-                          title="Archive this task"
-                          className="px-2 py-0.5 rounded border cursor-pointer"
-                          style={{ borderColor: 'var(--border)', color: 'var(--text-secondary)' }}
-                        >
-                          Archive
-                        </button>
-                        <button
-                          type="button"
-                          disabled={busy}
-                          onClick={() => void deleteTask(task)}
-                          title="Delete this task"
-                          className="px-2 py-0.5 rounded border cursor-pointer"
-                          style={{ borderColor: 'var(--danger)', color: 'var(--danger)' }}
-                        >
-                          Delete
-                        </button>
-                        <button
-                          type="button"
-                          onClick={() => props.onOpenDrawer(task, 'chat')}
-                          className="px-2 py-0.5 rounded border cursor-pointer"
-                          style={{ borderColor: 'var(--border)', color: 'var(--text-secondary)' }}
-                        >
-                          Chat
-                        </button>
                       </div>
 
                       {delegatingTaskId === task.id && (

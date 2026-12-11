@@ -340,36 +340,40 @@ export function NotesGridView(props: NotesGridViewProps) {
           <div className="flex items-start justify-between gap-2">
             <div className="space-y-1 min-w-0">
               <div className="flex items-center gap-1.5">
-                <input
-                  type="checkbox"
-                  aria-label={`Select ${note.title || note.key}`}
-                  checked={selectedNoteIds.includes(note.id)}
-                  onChange={() => toggleSelectNote(note.id)}
-                  className="cursor-pointer"
-                />
+                {!props.simpleMode && (
+                  <input
+                    type="checkbox"
+                    aria-label={`Select ${note.title || note.key}`}
+                    checked={selectedNoteIds.includes(note.id)}
+                    onChange={() => toggleSelectNote(note.id)}
+                    className="cursor-pointer"
+                  />
+                )}
                 <h3 className="text-sm font-semibold truncate">{note.title || note.key}</h3>
               </div>
-              <div className="flex flex-wrap items-center gap-1.5 text-[10px]" style={{ color: 'var(--text-disabled)' }}>
-                <span
-                  className="px-1.5 py-0.2 rounded border"
-                  style={{
-                    borderColor: note.dkgRef ? 'var(--success)' : 'var(--border)',
-                    color: note.dkgRef ? 'var(--success)' : 'var(--text-secondary)'
-                  }}
-                >
-                  {note.dkgRef ? 'Verified' : note.verificationStatus ?? 'Saved'}
-                </span>
-                {note.sourceType === 'dkg-mini' ? (
+              {!props.simpleMode && (
+                <div className="flex flex-wrap items-center gap-1.5 text-[10px]" style={{ color: 'var(--text-disabled)' }}>
                   <span
-                    className="px-1.5 py-0.5 rounded-full border font-semibold"
-                    style={{ borderColor: 'var(--accent)', color: 'var(--accent)', backgroundColor: 'var(--surface-2)' }}
+                    className="px-1.5 py-0.2 rounded border"
+                    style={{
+                      borderColor: note.dkgRef ? 'var(--success)' : 'var(--border)',
+                      color: note.dkgRef ? 'var(--success)' : 'var(--text-secondary)'
+                    }}
                   >
-                    DKG Sidekick
+                    {note.dkgRef ? 'Verified' : note.verificationStatus ?? 'Saved'}
                   </span>
-                ) : (
-                  note.sourceType && note.sourceType !== 'manual' && <span>· {note.sourceType}</span>
-                )}
-              </div>
+                  {note.sourceType === 'dkg-mini' ? (
+                    <span
+                      className="px-1.5 py-0.5 rounded-full border font-semibold"
+                      style={{ borderColor: 'var(--accent)', color: 'var(--accent)', backgroundColor: 'var(--surface-2)' }}
+                    >
+                      DKG Sidekick
+                    </span>
+                  ) : (
+                    note.sourceType && note.sourceType !== 'manual' && <span>· {note.sourceType}</span>
+                  )}
+                </div>
+              )}
             </div>
             <div className="flex items-center gap-1 shrink-0">
               {pinned && pinnedIdx !== undefined && pinnedNotes.length > 1 && (
@@ -410,7 +414,7 @@ export function NotesGridView(props: NotesGridViewProps) {
               </button>
             </div>
           </div>
-          {note.structuredMeta?.tldr && (
+          {!props.simpleMode && note.structuredMeta?.tldr && (
             <p className="text-[11px] italic" style={{ color: 'var(--text-disabled)' }}>
               {note.structuredMeta.tldr}
             </p>
@@ -420,14 +424,14 @@ export function NotesGridView(props: NotesGridViewProps) {
               {note.body}
             </p>
           )}
-          {keyFacts.length > 0 && (
+          {!props.simpleMode && keyFacts.length > 0 && (
             <ul className="space-y-0.5 pl-4 list-disc text-[11px]" style={{ color: 'var(--text-secondary)' }}>
               {keyFacts.map((fact, idx) => (
                 <li key={idx}>{fact}</li>
               ))}
             </ul>
           )}
-          {actionItems.length > 0 && (
+          {!props.simpleMode && actionItems.length > 0 && (
             <ul className="space-y-0.5 text-[11px]" style={{ color: 'var(--text-secondary)' }}>
               {actionItems.map((item, idx) => (
                 <li key={idx} className="font-mono">
@@ -439,7 +443,7 @@ export function NotesGridView(props: NotesGridViewProps) {
         </div>
 
         <div className="flex flex-col gap-1.5 pt-2 border-t text-[11px] min-w-0" style={{ borderColor: 'var(--border)' }}>
-          {mergedTags.length > 0 && (
+          {!props.simpleMode && mergedTags.length > 0 && (
             <div className="flex flex-wrap gap-1 min-w-0">
               {mergedTags.map((tag) => (
                 <span
@@ -453,16 +457,18 @@ export function NotesGridView(props: NotesGridViewProps) {
             </div>
           )}
           <div className="flex flex-wrap items-center gap-x-2.5 gap-y-1 min-w-0">
-            <button
-              type="button"
-              disabled={busy}
-              onClick={() => props.onOpenDrawer(note, 'chat')}
-              className="cursor-pointer font-medium"
-              style={{ color: 'var(--accent)' }}
-              title="Open AI & Agent contextual chat for this note"
-            >
-              Agent Chat
-            </button>
+            {!props.simpleMode && (
+              <button
+                type="button"
+                disabled={busy}
+                onClick={() => props.onOpenDrawer(note, 'chat')}
+                className="cursor-pointer font-medium"
+                style={{ color: 'var(--accent)' }}
+                title="Open AI & Agent contextual chat for this note"
+              >
+                Agent Chat
+              </button>
+            )}
             <button
               type="button"
               disabled={busy}
@@ -581,21 +587,21 @@ export function NotesGridView(props: NotesGridViewProps) {
             className="rounded-[6px] border px-2.5 py-1 text-xs"
             style={{ backgroundColor: 'var(--surface-2)', borderColor: 'var(--border)', color: 'var(--text-primary)' }}
           />
-          <select
-            aria-label="Sort notes"
-            value={sortMode}
-            onChange={(e) => setSortMode(e.target.value as NoteSortMode)}
-            className="rounded-[6px] border px-2 py-1 text-xs"
-            style={{ backgroundColor: 'var(--surface-2)', borderColor: 'var(--border)', color: 'var(--text-primary)' }}
-          >
-            <option value="pinned">Pinned & manual order</option>
-            <option value="relevance">Relevance</option>
-            <option value="updated">Recently updated</option>
-            <option value="created">Recently created</option>
-            <option value="cited">Recently cited</option>
-          </select>
           {!props.simpleMode && (
             <>
+              <select
+                aria-label="Sort notes"
+                value={sortMode}
+                onChange={(e) => setSortMode(e.target.value as NoteSortMode)}
+                className="rounded-[6px] border px-2 py-1 text-xs"
+                style={{ backgroundColor: 'var(--surface-2)', borderColor: 'var(--border)', color: 'var(--text-primary)' }}
+              >
+                <option value="pinned">Pinned & manual order</option>
+                <option value="relevance">Relevance</option>
+                <option value="updated">Recently updated</option>
+                <option value="created">Recently created</option>
+                <option value="cited">Recently cited</option>
+              </select>
               <select
                 aria-label="Filter by color"
                 value={activeColor}
@@ -647,35 +653,35 @@ export function NotesGridView(props: NotesGridViewProps) {
                 <option value="indexed">Indexed</option>
                 <option value="dkg_verified">DKG verified</option>
               </select>
+              <button
+                type="button"
+                onClick={() => setPinnedOnly((v) => !v)}
+                className="px-2.5 py-1 rounded-[6px] border text-xs cursor-pointer"
+                style={{
+                  backgroundColor: pinnedOnly ? 'var(--surface-2)' : 'transparent',
+                  borderColor: pinnedOnly ? 'var(--accent)' : 'var(--border)',
+                  color: pinnedOnly ? 'var(--accent)' : 'var(--text-secondary)'
+                }}
+              >
+                Pinned only
+              </button>
+              {allTags.map((tag) => (
+                <button
+                  key={tag}
+                  type="button"
+                  onClick={() => setActiveTag((prev) => (prev === tag ? '' : tag))}
+                  className="px-2.5 py-1 rounded-[6px] border text-xs cursor-pointer"
+                  style={{
+                    backgroundColor: activeTag === tag ? 'var(--surface-2)' : 'transparent',
+                    borderColor: activeTag === tag ? 'var(--accent)' : 'var(--border)',
+                    color: activeTag === tag ? 'var(--accent)' : 'var(--text-secondary)'
+                  }}
+                >
+                  #{tag}
+                </button>
+              ))}
             </>
           )}
-          <button
-            type="button"
-            onClick={() => setPinnedOnly((v) => !v)}
-            className="px-2.5 py-1 rounded-[6px] border text-xs cursor-pointer"
-            style={{
-              backgroundColor: pinnedOnly ? 'var(--surface-2)' : 'transparent',
-              borderColor: pinnedOnly ? 'var(--accent)' : 'var(--border)',
-              color: pinnedOnly ? 'var(--accent)' : 'var(--text-secondary)'
-            }}
-          >
-            Pinned only
-          </button>
-          {allTags.map((tag) => (
-            <button
-              key={tag}
-              type="button"
-              onClick={() => setActiveTag((prev) => (prev === tag ? '' : tag))}
-              className="px-2.5 py-1 rounded-[6px] border text-xs cursor-pointer"
-              style={{
-                backgroundColor: activeTag === tag ? 'var(--surface-2)' : 'transparent',
-                borderColor: activeTag === tag ? 'var(--accent)' : 'var(--border)',
-                color: activeTag === tag ? 'var(--accent)' : 'var(--text-secondary)'
-              }}
-            >
-              #{tag}
-            </button>
-          ))}
         </div>
       </div>
 
@@ -704,14 +710,16 @@ export function NotesGridView(props: NotesGridViewProps) {
         />
         <div className="flex flex-wrap items-center justify-between gap-2 pt-2 border-t" style={{ borderColor: 'var(--border)' }}>
           <div className="flex gap-2">
-            <input
-              type="text"
-              value={tagsInput}
-              onChange={(e) => setTagsInput(e.target.value)}
-              placeholder="Tags (comma-separated)…"
-              className="rounded-[6px] border px-2.5 py-1 text-xs"
-              style={{ backgroundColor: 'var(--surface-2)', borderColor: 'var(--border)', color: 'var(--text-primary)' }}
-            />
+            {!props.simpleMode && (
+              <input
+                type="text"
+                value={tagsInput}
+                onChange={(e) => setTagsInput(e.target.value)}
+                placeholder="Tags (comma-separated)…"
+                className="rounded-[6px] border px-2.5 py-1 text-xs"
+                style={{ backgroundColor: 'var(--surface-2)', borderColor: 'var(--border)', color: 'var(--text-primary)' }}
+              />
+            )}
             <select
               aria-label="Note color"
               value={colorToken}
@@ -719,11 +727,11 @@ export function NotesGridView(props: NotesGridViewProps) {
               className="rounded-[6px] border px-2 py-1 text-xs"
               style={{ backgroundColor: 'var(--surface-2)', borderColor: 'var(--border)', color: 'var(--text-primary)' }}
             >
-              <option value="">Default color</option>
-              <option value="amber">Amber</option>
-              <option value="blue">Blue</option>
-              <option value="emerald">Green</option>
-              <option value="rose">Rose</option>
+              <option value="">{props.simpleMode ? 'Color: Default' : 'Default color'}</option>
+              <option value="amber">{props.simpleMode ? '🟡 Yellow' : 'Amber'}</option>
+              <option value="blue">{props.simpleMode ? '🔵 Blue' : 'Blue'}</option>
+              <option value="emerald">{props.simpleMode ? '🟢 Green' : 'Green'}</option>
+              <option value="rose">{props.simpleMode ? '🩷 Pink' : 'Rose'}</option>
             </select>
           </div>
           <button
