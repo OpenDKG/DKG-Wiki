@@ -671,6 +671,7 @@ export function App() {
 
           {route.view === 'page' && (
             <WikiPageView
+              simpleMode={simpleMode}
               api={api}
               workspaceId={selectedWorkspaceId}
               projectId={selectedProjectId}

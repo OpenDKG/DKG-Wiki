@@ -757,6 +757,161 @@ export function WorkflowsView(props: WorkflowsViewProps) {
   const selectedNode = selectedNodeId ? rfNodes.find((n) => n.id === selectedNodeId) : null
   const selectedData = selectedNode ? (selectedNode.data as RichStepNodeData) : null
 
+  if (props.simpleMode) {
+    const quickIdeas = [
+      'Plan my tasks for this week',
+      'Summarize my recent notes into a Page',
+      'Create a step-by-step launch checklist',
+      'Write a short team progress update'
+    ]
+    return (
+      <section className="w-full max-w-4xl mx-auto p-6 space-y-6" data-testid="workflows-view">
+        <div className="space-y-1">
+          <h1 className="text-2xl font-bold tracking-tight">🤖 AI Helper</h1>
+          <p className="text-sm" style={{ color: 'var(--text-secondary)' }}>
+            Tell AI what you need help with in plain words, or pick a ready-made helper below.
+          </p>
+        </div>
+
+        <div
+          className="rounded-xl border p-5 space-y-3"
+          style={{ backgroundColor: 'var(--surface-1)', borderColor: 'var(--border)' }}
+        >
+          <label htmlFor="simple-ai-goal" className="block text-sm font-semibold">
+            What should AI do for you?
+          </label>
+          <div className="flex flex-col sm:flex-row gap-2">
+            <input
+              id="simple-ai-goal"
+              type="text"
+              value={chiefGoal}
+              onChange={(e) => setChiefGoal(e.target.value)}
+              onKeyDown={(e) => {
+                if (e.key === 'Enter' && chiefGoal.trim() && !busy) {
+                  e.preventDefault()
+                  void handleChiefDispatch()
+                }
+              }}
+              placeholder="Type anything… e.g. Plan our project and create tasks"
+              className="flex-1 rounded-lg border px-3.5 py-2.5 text-sm"
+              style={{ backgroundColor: 'var(--surface-2)', borderColor: 'var(--border)', color: 'var(--text-primary)' }}
+            />
+            <button
+              type="button"
+              disabled={busy || !chiefGoal.trim()}
+              onClick={() => void handleChiefDispatch()}
+              className="px-5 py-2.5 rounded-lg text-sm font-semibold text-white cursor-pointer disabled:opacity-50 shrink-0"
+              style={{ backgroundColor: 'var(--accent)' }}
+            >
+              {busy ? 'Working…' : 'Ask AI →'}
+            </button>
+          </div>
+          <div className="flex flex-wrap gap-1.5 pt-1">
+            {quickIdeas.map((idea) => (
+              <button
+                key={idea}
+                type="button"
+                onClick={() => setChiefGoal(idea)}
+                className="px-2.5 py-1 rounded-full border text-xs cursor-pointer hover:opacity-85"
+                style={{ backgroundColor: 'var(--surface-2)', borderColor: 'var(--border)', color: 'var(--text-secondary)' }}
+              >
+                ✨ {idea}
+              </button>
+            ))}
+          </div>
+        </div>
+
+        {error && (
+          <div role="alert" className="rounded-lg border px-4 py-3 text-sm" style={{ borderColor: 'var(--danger)', color: 'var(--danger)' }}>
+            {error}
+          </div>
+        )}
+        {notice && (
+          <div role="status" className="rounded-lg border px-4 py-3 text-sm" style={{ borderColor: 'var(--success)', color: 'var(--success)' }}>
+            {notice}
+          </div>
+        )}
+
+        <div className="space-y-3">
+          <h2 className="text-sm font-semibold uppercase tracking-wider" style={{ color: 'var(--text-secondary)' }}>
+            Ready-Made Helpers
+          </h2>
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+            {workflows.map((wf) => (
+              <div
+                key={wf.id}
+                className="rounded-xl border p-4 flex flex-col justify-between gap-3"
+                style={{ backgroundColor: 'var(--surface-1)', borderColor: 'var(--border)' }}
+              >
+                <div className="space-y-1">
+                  <div className="text-sm font-semibold">{wf.title}</div>
+                  <p className="text-xs" style={{ color: 'var(--text-secondary)' }}>
+                    {wf.description || 'Automated helper ready to run in one click.'}
+                  </p>
+                </div>
+                <div className="flex items-center justify-between gap-2">
+                  <span className="text-[11px]" style={{ color: 'var(--text-disabled)' }}>
+                    {wf.nodes.length} steps
+                  </span>
+                  <button
+                    type="button"
+                    disabled={busy || runningPipeline}
+                    onClick={async () => {
+                      setActiveWf(wf)
+                      setBusy(true)
+                      setError(null)
+                      setNotice(null)
+                      try {
+                        const res = await props.api.runWorkflow(wf.id, {
+                          input: wf.title,
+                          humanApproved: props.principalKind === 'human'
+                        })
+                        setNotice(`Done! "${wf.title}" finished (${res.run.steps.length} steps).`)
+                        await props.onWorkspaceChanged()
+                      } catch (err) {
+                        setError(formatErrorSentence(err))
+                      } finally {
+                        setBusy(false)
+                      }
+                    }}
+                    className="px-3 py-1.5 rounded-lg text-xs font-semibold text-white cursor-pointer disabled:opacity-50"
+                    style={{ backgroundColor: 'var(--success)' }}
+                  >
+                    ▶ Run Helper
+                  </button>
+                </div>
+              </div>
+            ))}
+            {workflows.length === 0 &&
+              STARTER_TEMPLATES.slice(0, 4).map((tpl) => (
+                <div
+                  key={tpl.id}
+                  className="rounded-xl border p-4 flex flex-col justify-between gap-3"
+                  style={{ backgroundColor: 'var(--surface-1)', borderColor: 'var(--border)' }}
+                >
+                  <div className="space-y-1">
+                    <div className="text-sm font-semibold">{tpl.title}</div>
+                    <p className="text-xs" style={{ color: 'var(--text-secondary)' }}>
+                      {tpl.description}
+                    </p>
+                  </div>
+                  <button
+                    type="button"
+                    disabled={busy}
+                    onClick={() => void createFromTemplate(tpl)}
+                    className="self-end px-3 py-1.5 rounded-lg text-xs font-semibold text-white cursor-pointer disabled:opacity-50"
+                    style={{ backgroundColor: 'var(--accent)' }}
+                  >
+                    + Add Helper
+                  </button>
+                </div>
+              ))}
+          </div>
+        </div>
+      </section>
+    )
+  }
+
   return (
     <div className="h-full flex flex-col min-h-0 overflow-hidden" data-testid="workflows-view">
       {/* Clean Single Header Bar */}

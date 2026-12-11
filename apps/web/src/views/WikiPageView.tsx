@@ -6,6 +6,7 @@ import { BlockMarkdownEditor, type TextSelectionInfo } from '../components/Block
 import { computeLineDiff } from '../lib/diff'
 
 interface WikiPageViewProps {
+  simpleMode?: boolean
   api: ApiClient
   workspaceId: string
   projectId: string
@@ -466,79 +467,100 @@ export function WikiPageView(props: WikiPageViewProps) {
 
           {/* Toolbar */}
           <div className="flex flex-wrap items-center justify-between gap-2 pb-3 border-b" style={{ borderColor: 'var(--border)' }}>
-            <div className="flex items-center gap-2 text-xs" style={{ color: 'var(--text-secondary)' }}>
-              <input
-                type="text"
-                value={pageKey}
-                onChange={(e) => setPageKey(e.target.value)}
-                aria-label="Page key"
-                disabled={
-                  proposeMode ||
-                  busy ||
-                  (props.principalKind !== 'human' &&
-                    ['published', 'approved', 'archived'].includes(currentPage.status))
-                }
-                className="font-mono rounded-[6px] border px-2 py-0.5 text-xs min-w-[160px]"
-                style={{
-                  backgroundColor: 'var(--surface-2)',
-                  borderColor: 'var(--border)',
-                  color: 'var(--text-primary)'
-                }}
-              />
-              <span className="px-2 py-0.5 rounded border" style={{ borderColor: 'var(--border)' }}>
-                {currentPage.status} · v{currentPage.version}
-              </span>
-            </div>
+            {!props.simpleMode ? (
+              <div className="flex items-center gap-2 text-xs" style={{ color: 'var(--text-secondary)' }}>
+                <input
+                  type="text"
+                  value={pageKey}
+                  onChange={(e) => setPageKey(e.target.value)}
+                  aria-label="Page key"
+                  disabled={
+                    proposeMode ||
+                    busy ||
+                    (props.principalKind !== 'human' &&
+                      ['published', 'approved', 'archived'].includes(currentPage.status))
+                  }
+                  className="font-mono rounded-[6px] border px-2 py-0.5 text-xs min-w-[160px]"
+                  style={{
+                    backgroundColor: 'var(--surface-2)',
+                    borderColor: 'var(--border)',
+                    color: 'var(--text-primary)'
+                  }}
+                />
+                <span className="px-2 py-0.5 rounded border" style={{ borderColor: 'var(--border)' }}>
+                  {currentPage.status} · v{currentPage.version}
+                </span>
+              </div>
+            ) : (
+              <div className="text-xs font-medium" style={{ color: 'var(--text-secondary)' }}>
+                📄 Editing page
+              </div>
+            )}
 
             <div className="flex flex-wrap items-center gap-1.5">
-              <button
-                type="button"
-                onClick={() => setProposeMode((prev) => !prev)}
-                className="px-2.5 py-1 rounded-[6px] border text-xs cursor-pointer"
-                style={{ borderColor: 'var(--border)', color: 'var(--text-primary)' }}
-              >
-                {proposeMode ? 'Cancel proposal' : 'Propose change'}
-              </button>
-              <button
-                type="button"
-                onClick={() => props.onOpenDrawer(currentPage, 'chat')}
-                className="px-2.5 py-1 rounded-[6px] border text-xs cursor-pointer"
-                style={{ borderColor: 'var(--border)', color: 'var(--text-secondary)' }}
-              >
-                Chat
-              </button>
-              <button
-                type="button"
-                onClick={() => props.onOpenDrawer(currentPage, 'history')}
-                className="px-2.5 py-1 rounded-[6px] border text-xs cursor-pointer"
-                style={{ borderColor: 'var(--border)', color: 'var(--text-secondary)' }}
-              >
-                History
-              </button>
-              <button
-                type="button"
-                onClick={() => props.onOpenDrawer(currentPage, 'links')}
-                className="px-2.5 py-1 rounded-[6px] border text-xs cursor-pointer"
-                style={{ borderColor: 'var(--border)', color: 'var(--text-secondary)' }}
-              >
-                Links
-              </button>
-              <button
-                type="button"
-                onClick={() => props.onOpenDrawer(currentPage, 'provenance')}
-                className="px-2.5 py-1 rounded-[6px] border text-xs cursor-pointer"
-                style={{ borderColor: 'var(--border)', color: 'var(--text-secondary)' }}
-              >
-                Provenance
-              </button>
-              {props.onExploreGraph && (
+              {!props.simpleMode && (
+                <>
+                  <button
+                    type="button"
+                    onClick={() => setProposeMode((prev) => !prev)}
+                    className="px-2.5 py-1 rounded-[6px] border text-xs cursor-pointer"
+                    style={{ borderColor: 'var(--border)', color: 'var(--text-primary)' }}
+                  >
+                    {proposeMode ? 'Cancel proposal' : 'Propose change'}
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => props.onOpenDrawer(currentPage, 'chat')}
+                    className="px-2.5 py-1 rounded-[6px] border text-xs cursor-pointer"
+                    style={{ borderColor: 'var(--border)', color: 'var(--text-secondary)' }}
+                  >
+                    Chat
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => props.onOpenDrawer(currentPage, 'history')}
+                    className="px-2.5 py-1 rounded-[6px] border text-xs cursor-pointer"
+                    style={{ borderColor: 'var(--border)', color: 'var(--text-secondary)' }}
+                  >
+                    History
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => props.onOpenDrawer(currentPage, 'links')}
+                    className="px-2.5 py-1 rounded-[6px] border text-xs cursor-pointer"
+                    style={{ borderColor: 'var(--border)', color: 'var(--text-secondary)' }}
+                  >
+                    Links
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => props.onOpenDrawer(currentPage, 'provenance')}
+                    className="px-2.5 py-1 rounded-[6px] border text-xs cursor-pointer"
+                    style={{ borderColor: 'var(--border)', color: 'var(--text-secondary)' }}
+                  >
+                    Provenance
+                  </button>
+                  {props.onExploreGraph && (
+                    <button
+                      type="button"
+                      onClick={() => props.onExploreGraph!(currentPage.id)}
+                      className="px-2.5 py-1 rounded-[6px] border text-xs cursor-pointer"
+                      style={{ borderColor: 'var(--border)', color: 'var(--accent)' }}
+                    >
+                      Subgraph
+                    </button>
+                  )}
+                </>
+              )}
+              {props.simpleMode && (
                 <button
                   type="button"
-                  onClick={() => props.onExploreGraph!(currentPage.id)}
+                  aria-label="Provenance"
+                  onClick={() => props.onOpenDrawer(currentPage, 'provenance')}
                   className="px-2.5 py-1 rounded-[6px] border text-xs cursor-pointer"
-                  style={{ borderColor: 'var(--border)', color: 'var(--accent)' }}
+                  style={{ borderColor: 'var(--border)', color: 'var(--text-secondary)' }}
                 >
-                  Subgraph
+                  Info
                 </button>
               )}
               <button
@@ -709,7 +731,9 @@ export function WikiPageView(props: WikiPageViewProps) {
             </div>
           )}
 
-          {/* Inline Annotations */}
+          {/* Inline Annotations & Backlinks (Advanced Mode only) */}
+          {!props.simpleMode && (
+          <>
           <div className="pt-3 border-t space-y-3" style={{ borderColor: 'var(--border)' }}>
             <div className="flex flex-wrap items-center justify-between gap-2">
               <h3 className="text-xs uppercase tracking-wider font-semibold" style={{ color: 'var(--text-secondary)' }}>
@@ -920,6 +944,8 @@ export function WikiPageView(props: WikiPageViewProps) {
               </ul>
             )}
           </div>
+          </>
+          )}
         </div>
       )}
     </div>

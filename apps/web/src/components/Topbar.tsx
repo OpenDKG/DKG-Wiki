@@ -166,20 +166,22 @@ export function Topbar(props: TopbarProps) {
           </div>
         )}
 
-        <div
-          className="hidden md:flex items-center gap-1.5 px-2 py-1 rounded-[6px] border text-xs"
-          style={{ borderColor: 'var(--border)', color: 'var(--text-secondary)' }}
-          title="Realtime workspace connection status"
-        >
-          <span
-            className="w-2 h-2 rounded-full inline-block"
-            style={{ backgroundColor: statusInfo.color }}
-            aria-hidden="true"
-          />
-          <span>{statusInfo.label}</span>
-        </div>
+        {!props.simpleMode && (
+          <div
+            className="hidden md:flex items-center gap-1.5 px-2 py-1 rounded-[6px] border text-xs"
+            style={{ borderColor: 'var(--border)', color: 'var(--text-secondary)' }}
+            title="Realtime workspace connection status"
+          >
+            <span
+              className="w-2 h-2 rounded-full inline-block"
+              style={{ backgroundColor: statusInfo.color }}
+              aria-hidden="true"
+            />
+            <span>{statusInfo.label}</span>
+          </div>
+        )}
 
-        {props.onToggleDraftTray && (
+        {!props.simpleMode && props.onToggleDraftTray && (
           <button
             type="button"
             onClick={props.onToggleDraftTray}
