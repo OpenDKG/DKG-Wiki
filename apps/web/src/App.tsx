@@ -817,6 +817,7 @@ export function App() {
           {route.view === 'inbox' && (
             <InboxView
               api={api}
+              simpleMode={simpleMode}
               workspaceId={selectedWorkspaceId}
               projectId={selectedProjectId}
               moduleId={selectedModuleId}
@@ -840,6 +841,7 @@ export function App() {
           {route.view === 'graph' && (
             <DkgGraphView
               api={api}
+              simpleMode={simpleMode}
               workspaceId={selectedWorkspaceId}
               projectId={selectedProjectId}
               moduleId={selectedModuleId}
@@ -859,6 +861,7 @@ export function App() {
           {route.view === 'ledger' && (
             <LedgerView
               api={api}
+              simpleMode={simpleMode}
               workspaceId={selectedWorkspaceId}
               members={members}
               modules={modules}

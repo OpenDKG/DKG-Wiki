@@ -240,14 +240,14 @@ export function Sidebar(props: SidebarProps) {
       <nav className="p-2 space-y-2.5">
         {(
           [
-            { title: 'Workspace', ids: ['home', 'page', 'notes', 'board', 'whiteboard'] },
-            { title: 'AI & Automation', ids: ['workflows', 'notebook', 'documents'] },
+            { title: props.simpleMode ? 'My Stuff' : 'Workspace', ids: ['home', 'page', 'notes', 'board', 'whiteboard'] },
+            { title: props.simpleMode ? 'AI & Files' : 'AI & Automation', ids: ['workflows', 'notebook', 'documents'] },
             {
-              title: 'Knowledge & Team',
-              ids: props.simpleMode ? ['inbox', 'settings'] : ['graph', 'inbox', 'github', 'ledger', 'settings']
+              title: props.simpleMode ? 'Team & History' : 'Knowledge & Team',
+              ids: ['graph', 'inbox', 'github', 'ledger', 'settings']
             },
             {
-              title: 'Finance',
+              title: props.simpleMode ? 'Money' : 'Finance',
               ids: props.isAdminOrOwner === false ? ['finance_public'] : ['finance_team', 'finance_public']
             }
           ] as const
@@ -336,9 +336,12 @@ export function Sidebar(props: SidebarProps) {
                                     board: 'Tasks',
                                     whiteboard: 'Drawing Board',
                                     workflows: 'AI Helper',
-                                    notebook: 'Research',
+                                    notebook: 'Study & Chat',
                                     documents: 'Files & Plans',
-                                    inbox: 'Inbox',
+                                    graph: 'Idea Map',
+                                    inbox: 'Messages',
+                                    github: 'Code & PRs',
+                                    ledger: 'History',
                                     finance_team: 'Team Money',
                                     finance_public: 'Public Grants',
                                     settings: 'Settings'
@@ -363,35 +366,6 @@ export function Sidebar(props: SidebarProps) {
           )
         })}
       </nav>
-
-      {!collapsed && props.simpleMode && (
-        <div className="px-2.5 pt-2 border-t" style={{ borderColor: 'var(--border)' }}>
-          <CollapsibleSection title="Advanced Tools" count={3} defaultOpen={false}>
-            <div className="space-y-0.5">
-              {(['graph', 'github', 'ledger'] as const)
-                .map((id) => navItems.find((item) => item.id === id))
-                .filter((x): x is (typeof navItems)[number] => Boolean(x))
-                .map((item) => (
-                  <button
-                    key={item.id}
-                    type="button"
-                    onClick={item.onClick}
-                    aria-label={item.label}
-                    title={item.description}
-                    className="w-full flex items-center gap-2.5 px-2.5 py-1.5 rounded-[6px] text-xs cursor-pointer text-left"
-                    style={{
-                      backgroundColor: item.active ? 'var(--surface-2)' : 'transparent',
-                      color: item.active ? 'var(--text-primary)' : 'var(--text-secondary)'
-                    }}
-                  >
-                    <span className="shrink-0">{item.icon}</span>
-                    <span className="truncate">{item.label}</span>
-                  </button>
-                ))}
-            </div>
-          </CollapsibleSection>
-        </div>
-      )}
 
       {!collapsed && !props.simpleMode && (
         <div className="p-2.5 border-t mt-2" style={{ borderColor: 'var(--border)' }}>

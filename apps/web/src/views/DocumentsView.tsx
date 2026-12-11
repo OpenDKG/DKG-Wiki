@@ -545,7 +545,7 @@ export function DocumentsView(props: DocumentsViewProps) {
         <div>
           <h1 className="text-xl font-semibold">Documents &amp; Files</h1>
           <p className="text-xs" style={{ color: 'var(--text-secondary)' }}>
-            Unified library for Plans, Handoffs, Research Reports, and versioned file uploads.
+            All your Plans, Requests, Research, and uploaded files in one place.
           </p>
         </div>
         <div className="flex flex-wrap items-center gap-2">

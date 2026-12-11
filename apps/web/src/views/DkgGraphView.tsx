@@ -31,6 +31,7 @@ import { DonutBreakdownChart } from '../components/charts/DonutBreakdownChart'
 
 interface DkgGraphViewProps {
   api: ApiClient
+  simpleMode?: boolean
   workspaceId: string
   projectId: string
   moduleId: string | null
@@ -511,9 +512,13 @@ export function DkgGraphView(props: DkgGraphViewProps) {
       {/* Compact Header */}
       <div className="flex flex-wrap items-center justify-between gap-2">
         <div>
-          <h1 className="text-lg font-semibold leading-tight">DKG Visual Graph &amp; Activity Analytics</h1>
+          <h1 className="text-lg font-semibold leading-tight">
+            {props.simpleMode ? 'Idea Map — See How Everything Connects' : 'DKG Visual Graph & Activity Analytics'}
+          </h1>
           <p className="text-[11px]" style={{ color: 'var(--text-secondary)' }}>
-            Interactive knowledge graph, contributor timelines, live sync telemetry, and WASM verification. Hover any metric or node for details.
+            {props.simpleMode
+              ? 'Click any card to see what it connects to, who worked on it, and jump right in.'
+              : 'Interactive knowledge graph, contributor timelines, live sync telemetry, and WASM verification. Hover any metric or node for details.'}
           </p>
         </div>
 

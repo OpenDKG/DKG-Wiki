@@ -357,7 +357,7 @@ export function NotesGridView(props: NotesGridViewProps) {
                     color: note.dkgRef ? 'var(--success)' : 'var(--text-secondary)'
                   }}
                 >
-                  {note.dkgRef ? 'Verified' : note.verificationStatus ?? 'WM draft'}
+                  {note.dkgRef ? 'Verified' : note.verificationStatus ?? 'Saved'}
                 </span>
                 {note.sourceType === 'dkg-mini' ? (
                   <span
@@ -499,7 +499,7 @@ export function NotesGridView(props: NotesGridViewProps) {
               className="cursor-pointer"
               style={{ color: 'var(--text-disabled)' }}
             >
-              Inspect
+              Details
             </button>
             <button
               type="button"

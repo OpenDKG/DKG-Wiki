@@ -18,6 +18,7 @@ import { computeLineDiff, type DiffLine } from '../lib/diff'
 
 interface LedgerViewProps {
   api: ApiClient
+  simpleMode?: boolean
   workspaceId: string
   members: MemberRow[]
   modules: ModuleRow[]
@@ -310,9 +311,11 @@ export function LedgerView(props: LedgerViewProps) {
     <section className="w-full p-5 space-y-5">
       <div className="flex flex-wrap items-center justify-between gap-3">
         <div>
-          <h1 className="text-xl font-semibold">Activity Ledger</h1>
+          <h1 className="text-xl font-semibold">{props.simpleMode ? 'Team History' : 'Activity Ledger'}</h1>
           <p className="text-xs mt-0.5" style={{ color: 'var(--text-secondary)' }}>
-            Append-only activity timeline, contributor heatmap, and version rollback.
+            {props.simpleMode
+              ? 'See who did what, track team activity, and undo mistakes in one click.'
+              : 'Append-only activity timeline, contributor heatmap, and version rollback.'}
           </p>
         </div>
 

@@ -6,6 +6,7 @@ import { setOpenDkgDragData, slugifyKey } from '../lib/dnd'
 
 interface InboxViewProps {
   api: ApiClient
+  simpleMode?: boolean
   workspaceId: string
   projectId: string
   moduleId: string | null
@@ -147,9 +148,11 @@ export function InboxView(props: InboxViewProps) {
     <section className="w-full p-5 space-y-5">
       <div className="flex flex-wrap items-center justify-between gap-3">
         <div>
-          <h1 className="text-xl font-semibold">Handoff &amp; Approval Inbox</h1>
+          <h1 className="text-xl font-semibold">{props.simpleMode ? 'Messages & Requests' : 'Handoff & Approval Inbox'}</h1>
           <p className="text-xs mt-0.5" style={{ color: 'var(--text-secondary)' }}>
-            Messages, tasks, and approval requests waiting for you from teammates and AI.
+            {props.simpleMode
+              ? 'Messages, tasks, and approvals waiting for you from your team and AI helpers.'
+              : 'Messages, tasks, and approval requests waiting for you from teammates and AI.'}
           </p>
         </div>
         <div className="flex flex-wrap items-center gap-1.5">
