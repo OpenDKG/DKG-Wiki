@@ -469,9 +469,9 @@ export function NotesGridView(props: NotesGridViewProps) {
               onClick={() => void promoteNoteTo(note, 'page')}
               className="cursor-pointer"
               style={{ color: 'var(--text-secondary)' }}
-              title="Promote note into a Wiki page"
+              title="Turn this note into a Page"
             >
-              → Wiki
+              {props.simpleMode ? '→ Page' : '→ Wiki'}
             </button>
             <button
               type="button"
@@ -483,46 +483,50 @@ export function NotesGridView(props: NotesGridViewProps) {
             >
               → Task
             </button>
-            <button
-              type="button"
-              disabled={busy}
-              onClick={() => void sendNoteToSidekick(note)}
-              className="cursor-pointer"
-              style={{ color: 'var(--accent)' }}
-              title="Send this note back to your floating DKG Sidekick desktop companion"
-            >
-              → Sidekick
-            </button>
-            <button
-              type="button"
-              onClick={() => props.onOpenDrawer(note, 'provenance')}
-              className="cursor-pointer"
-              style={{ color: 'var(--text-disabled)' }}
-            >
-              Details
-            </button>
-            <button
-              type="button"
-              disabled={busy}
-              onClick={async () => {
-                setBusy(true)
-                try {
-                  await props.api.updateNode(note.id, note.version, { status: 'archived' })
-                  setNotice(`Archived note "${note.title || note.key}".`)
-                  await loadNotes()
-                  await props.onNotesChanged()
-                } catch (err) {
-                  setError(formatErrorSentence(err))
-                } finally {
-                  setBusy(false)
-                }
-              }}
-              className="cursor-pointer"
-              style={{ color: 'var(--text-secondary)' }}
-              title="Archive this note"
-            >
-              Archive
-            </button>
+            {!props.simpleMode && (
+              <>
+                <button
+                  type="button"
+                  disabled={busy}
+                  onClick={() => void sendNoteToSidekick(note)}
+                  className="cursor-pointer"
+                  style={{ color: 'var(--accent)' }}
+                  title="Send this note back to your floating DKG Sidekick desktop companion"
+                >
+                  → Sidekick
+                </button>
+                <button
+                  type="button"
+                  onClick={() => props.onOpenDrawer(note, 'provenance')}
+                  className="cursor-pointer"
+                  style={{ color: 'var(--text-disabled)' }}
+                >
+                  Details
+                </button>
+                <button
+                  type="button"
+                  disabled={busy}
+                  onClick={async () => {
+                    setBusy(true)
+                    try {
+                      await props.api.updateNode(note.id, note.version, { status: 'archived' })
+                      setNotice(`Archived note "${note.title || note.key}".`)
+                      await loadNotes()
+                      await props.onNotesChanged()
+                    } catch (err) {
+                      setError(formatErrorSentence(err))
+                    } finally {
+                      setBusy(false)
+                    }
+                  }}
+                  className="cursor-pointer"
+                  style={{ color: 'var(--text-secondary)' }}
+                  title="Archive this note"
+                >
+                  Archive
+                </button>
+              </>
+            )}
             <button
               type="button"
               disabled={busy}
@@ -555,9 +559,11 @@ export function NotesGridView(props: NotesGridViewProps) {
     <section className="w-full p-5 space-y-5">
       <div className="flex flex-wrap items-center justify-between gap-3">
         <div>
-          <h1 className="text-xl font-semibold">Smart Notes</h1>
+          <h1 className="text-xl font-semibold">{props.simpleMode ? '📝 My Notes' : 'Smart Notes'}</h1>
           <p className="text-xs" style={{ color: 'var(--text-secondary)' }}>
-            Quick thoughts, DKG Sidekick captures, pinned cards, and tagged references. Select multiple notes for bulk triage or drop them onto Whiteboards.
+            {props.simpleMode
+              ? 'Write down quick ideas, lists, or reminders. Turn any note into a Task or Page in one click.'
+              : 'Quick thoughts, DKG Sidekick captures, pinned cards, and tagged references. Select multiple notes for bulk triage or drop them onto Whiteboards.'}
           </p>
         </div>
 

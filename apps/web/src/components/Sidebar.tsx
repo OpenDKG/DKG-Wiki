@@ -193,7 +193,7 @@ export function Sidebar(props: SidebarProps) {
         borderColor: 'var(--border)'
       }}
     >
-      {!collapsed && (
+      {!collapsed && (!props.simpleMode || props.workspaces.length > 1) && (
         <div className="p-3 border-b space-y-2" style={{ borderColor: 'var(--border)' }}>
           <div>
             <label htmlFor="ws-select" className="block text-[11px] uppercase tracking-wider mb-1" style={{ color: 'var(--text-disabled)' }}>
@@ -214,7 +214,7 @@ export function Sidebar(props: SidebarProps) {
             </select>
           </div>
 
-          {props.projects.length > 0 && (
+          {!props.simpleMode && props.projects.length > 0 && (
             <div>
               <label htmlFor="project-select" className="block text-[11px] uppercase tracking-wider mb-1" style={{ color: 'var(--text-disabled)' }}>
                 Project
@@ -238,133 +238,231 @@ export function Sidebar(props: SidebarProps) {
       )}
 
       <nav className="p-2 space-y-2.5">
-        {(
-          [
-            { title: props.simpleMode ? 'My Stuff' : 'Workspace', ids: ['home', 'page', 'notes', 'board', 'whiteboard'] },
-            { title: props.simpleMode ? 'AI & Files' : 'AI & Automation', ids: ['workflows', 'notebook', 'documents'] },
-            {
-              title: props.simpleMode ? 'Team & History' : 'Knowledge & Team',
-              ids: ['graph', 'inbox', 'github', 'ledger', 'settings']
-            },
-            {
-              title: props.simpleMode ? 'Money' : 'Finance',
-              ids: props.isAdminOrOwner === false ? ['finance_public'] : ['finance_team', 'finance_public']
+        {props.simpleMode ? (
+          (() => {
+            const simpleLabels: Record<string, { emoji: string; label: string }> = {
+              overview: { emoji: '🏠', label: 'Home' },
+              notes: { emoji: '📝', label: 'Notes' },
+              board: { emoji: '✅', label: 'Tasks' },
+              page: { emoji: '📄', label: 'Pages' },
+              workflows: { emoji: '🤖', label: 'AI Helper' },
+              whiteboard: { emoji: '🎨', label: 'Drawing Board' },
+              documents: { emoji: '📂', label: 'Files & Plans' },
+              notebook: { emoji: '📚', label: 'Study & Chat' },
+              inbox: { emoji: '📬', label: 'Messages' },
+              finance_team: { emoji: '🔒', label: 'Team Money' },
+              finance_public: { emoji: '🌍', label: 'Public Grants' },
+              graph: { emoji: '🗺️', label: 'Idea Map' },
+              github: { emoji: '💻', label: 'Code & PRs' },
+              ledger: { emoji: '🕒', label: 'History' },
+              settings: { emoji: '⚙️', label: 'Settings' }
             }
-          ] as const
-        ).map((group) => {
-          const groupItems = group.ids
-            .map((id) => navItems.find((item) => item.id === id))
-            .filter((x): x is (typeof navItems)[number] => Boolean(x))
-          return (
-            <div key={group.title} className="space-y-0.5">
-              {!collapsed && (
-                <div
-                  className="px-2.5 pb-0.5 text-[10px] uppercase tracking-wider font-semibold"
-                  style={{ color: 'var(--text-disabled)' }}
-                >
-                  {group.title}
-                </div>
-              )}
-              {groupItems.map((item) => {
-                const isDroppable = Boolean(props.onDropItemOnTab) && DROPPABLE_TABS.has(item.id)
-                const isOver = dragTargetTab === item.id
-                return (
-                  <button
-                    key={item.id}
-                    type="button"
-                    onClick={item.onClick}
-                    aria-label={item.label}
-                    title={
-                      isDroppable
-                        ? `${item.description} (Drop any Note, Group message, or Handoff here!)`
-                        : collapsed
-                          ? `${item.label} — ${item.description}`
-                          : item.description
-                    }
-                    aria-current={item.active ? 'page' : undefined}
-                    onDragOver={
-                      isDroppable
-                        ? (ev) => {
-                            if (hasOpenDkgDragData(ev)) {
-                              ev.preventDefault()
-                              ev.dataTransfer.dropEffect = 'copy'
-                              setDragTargetTab(item.id)
-                            }
-                          }
-                        : undefined
-                    }
-                    onDragLeave={isDroppable ? () => setDragTargetTab((cur) => (cur === item.id ? null : cur)) : undefined}
-                    onDrop={
-                      isDroppable
-                        ? (ev) => {
+            const mainIds = ['overview', 'notes', 'board', 'page', 'whiteboard', 'workflows']
+            const moreIds = [
+              'documents',
+              'notebook',
+              'inbox',
+              ...(props.isAdminOrOwner === false ? ['finance_public'] : ['finance_team', 'finance_public']),
+              'graph',
+              'github',
+              'ledger',
+              'settings'
+            ]
+            const mainItems = mainIds
+              .map((id) => navItems.find((item) => item.id === id))
+              .filter((x): x is (typeof navItems)[number] => Boolean(x))
+            const moreItems = moreIds
+              .map((id) => navItems.find((item) => item.id === id))
+              .filter((x): x is (typeof navItems)[number] => Boolean(x))
+            const moreActive = moreItems.some((i) => i.active)
+
+            const renderSimpleButton = (item: (typeof navItems)[number], big = false) => {
+              const info = simpleLabels[item.id] ?? { emoji: '•', label: item.label }
+              const isDroppable = Boolean(props.onDropItemOnTab) && DROPPABLE_TABS.has(item.id)
+              const isOver = dragTargetTab === item.id
+              return (
+                <button
+                  key={item.id}
+                  type="button"
+                  onClick={item.onClick}
+                  aria-label={item.label}
+                  title={info.label}
+                  aria-current={item.active ? 'page' : undefined}
+                  onDragOver={
+                    isDroppable
+                      ? (ev) => {
+                          if (hasOpenDkgDragData(ev)) {
                             ev.preventDefault()
-                            setDragTargetTab(null)
-                            const payload = readOpenDkgDragData(ev)
-                            if (payload) {
-                              props.onDropItemOnTab?.(
-                                item.id as 'board' | 'page' | 'documents' | 'notes' | 'notebook',
-                                payload
-                              )
-                            }
+                            ev.dataTransfer.dropEffect = 'copy'
+                            setDragTargetTab(item.id)
                           }
-                        : undefined
-                    }
-                    className="w-full flex items-center justify-between gap-2 px-2.5 py-1.5 rounded-[6px] text-sm cursor-pointer text-left transition-colors"
-                    style={{
-                      backgroundColor: isOver
-                        ? 'rgba(99, 102, 241, 0.18)'
-                        : item.active
-                          ? 'var(--surface-2)'
-                          : 'transparent',
-                      color: isOver || item.active ? 'var(--text-primary)' : 'var(--text-secondary)',
-                      borderLeft: item.active ? '2px solid var(--accent)' : '2px solid transparent',
-                      outline: isOver ? '1.5px dashed var(--accent)' : undefined
-                    }}
+                        }
+                      : undefined
+                  }
+                  onDragLeave={isDroppable ? () => setDragTargetTab((cur) => (cur === item.id ? null : cur)) : undefined}
+                  onDrop={
+                    isDroppable
+                      ? (ev) => {
+                          ev.preventDefault()
+                          setDragTargetTab(null)
+                          const payload = readOpenDkgDragData(ev)
+                          if (payload) {
+                            props.onDropItemOnTab?.(
+                              item.id as 'board' | 'page' | 'documents' | 'notes' | 'notebook',
+                              payload
+                            )
+                          }
+                        }
+                      : undefined
+                  }
+                  className={`w-full flex items-center justify-between gap-2 px-3 ${big ? 'py-2.5 text-[15px] font-medium' : 'py-1.5 text-sm'} rounded-[8px] cursor-pointer text-left transition-colors`}
+                  style={{
+                    backgroundColor: isOver
+                      ? 'rgba(99, 102, 241, 0.18)'
+                      : item.active
+                        ? 'var(--surface-2)'
+                        : 'transparent',
+                    color: isOver || item.active ? 'var(--text-primary)' : 'var(--text-secondary)',
+                    borderLeft: item.active ? '3px solid var(--accent)' : '3px solid transparent',
+                    outline: isOver ? '1.5px dashed var(--accent)' : undefined
+                  }}
+                >
+                  <span className="flex items-center gap-2.5 min-w-0">
+                    <span className="shrink-0 text-base leading-none">{info.emoji}</span>
+                    {!collapsed && <span className="truncate">{isOver ? `Drop → ${info.label}` : info.label}</span>}
+                  </span>
+                  {!collapsed && item.badge !== undefined && item.badge > 0 && (
+                    <span
+                      className="px-1.5 py-0.5 rounded-full text-[11px] font-medium"
+                      style={{ backgroundColor: 'var(--accent)', color: '#fff' }}
+                    >
+                      {item.badge}
+                    </span>
+                  )}
+                </button>
+              )
+            }
+
+            return (
+              <>
+                <div className="space-y-1">{mainItems.map((item) => renderSimpleButton(item, true))}</div>
+                {!collapsed ? (
+                  <div className="pt-2 border-t" style={{ borderColor: 'var(--border)' }}>
+                    <CollapsibleSection title="More Tools" count={moreItems.length} defaultOpen={true}>
+                      <div className="space-y-0.5 mt-1 opacity-85">{moreItems.map((item) => renderSimpleButton(item, false))}</div>
+                    </CollapsibleSection>
+                  </div>
+                ) : (
+                  <div className="pt-2 border-t space-y-0.5" style={{ borderColor: 'var(--border)' }}>
+                    {moreItems.map((item) => renderSimpleButton(item, false))}
+                  </div>
+                )}
+              </>
+            )
+          })()
+        ) : (
+          (
+            [
+              { title: 'Workspace', ids: ['overview', 'page', 'notes', 'board', 'whiteboard'] },
+              { title: 'AI & Automation', ids: ['workflows', 'notebook', 'documents'] },
+              {
+                title: 'Knowledge & Team',
+                ids: ['graph', 'inbox', 'github', 'ledger', 'settings']
+              },
+              {
+                title: 'Finance',
+                ids: props.isAdminOrOwner === false ? ['finance_public'] : ['finance_team', 'finance_public']
+              }
+            ] as const
+          ).map((group) => {
+            const groupItems = group.ids
+              .map((id) => navItems.find((item) => item.id === id))
+              .filter((x): x is (typeof navItems)[number] => Boolean(x))
+            return (
+              <div key={group.title} className="space-y-0.5">
+                {!collapsed && (
+                  <div
+                    className="px-2.5 pb-0.5 text-[10px] uppercase tracking-wider font-semibold"
+                    style={{ color: 'var(--text-disabled)' }}
                   >
-                    <span className="flex items-center gap-2.5 min-w-0">
-                      <span className="shrink-0">{item.icon}</span>
-                      {!collapsed && (
-                        <span className="truncate">
-                          {isOver
-                            ? `Drop → ${item.label}`
-                            : props.simpleMode
-                              ? (
-                                  {
-                                    home: 'Home',
-                                    page: 'Pages',
-                                    notes: 'Notes',
-                                    board: 'Tasks',
-                                    whiteboard: 'Drawing Board',
-                                    workflows: 'AI Helper',
-                                    notebook: 'Study & Chat',
-                                    documents: 'Files & Plans',
-                                    graph: 'Idea Map',
-                                    inbox: 'Messages',
-                                    github: 'Code & PRs',
-                                    ledger: 'History',
-                                    finance_team: 'Team Money',
-                                    finance_public: 'Public Grants',
-                                    settings: 'Settings'
-                                  } as Record<string, string>
-                                )[item.id] ?? item.label
-                              : item.label}
+                    {group.title}
+                  </div>
+                )}
+                {groupItems.map((item) => {
+                  const isDroppable = Boolean(props.onDropItemOnTab) && DROPPABLE_TABS.has(item.id)
+                  const isOver = dragTargetTab === item.id
+                  return (
+                    <button
+                      key={item.id}
+                      type="button"
+                      onClick={item.onClick}
+                      aria-label={item.label}
+                      title={
+                        isDroppable
+                          ? `${item.description} (Drop any Note, Group message, or Handoff here!)`
+                          : collapsed
+                            ? `${item.label} — ${item.description}`
+                            : item.description
+                      }
+                      aria-current={item.active ? 'page' : undefined}
+                      onDragOver={
+                        isDroppable
+                          ? (ev) => {
+                              if (hasOpenDkgDragData(ev)) {
+                                ev.preventDefault()
+                                ev.dataTransfer.dropEffect = 'copy'
+                                setDragTargetTab(item.id)
+                              }
+                            }
+                          : undefined
+                      }
+                      onDragLeave={isDroppable ? () => setDragTargetTab((cur) => (cur === item.id ? null : cur)) : undefined}
+                      onDrop={
+                        isDroppable
+                          ? (ev) => {
+                              ev.preventDefault()
+                              setDragTargetTab(null)
+                              const payload = readOpenDkgDragData(ev)
+                              if (payload) {
+                                props.onDropItemOnTab?.(
+                                  item.id as 'board' | 'page' | 'documents' | 'notes' | 'notebook',
+                                  payload
+                                )
+                              }
+                            }
+                          : undefined
+                      }
+                      className="w-full flex items-center justify-between gap-2 px-2.5 py-1.5 rounded-[6px] text-sm cursor-pointer text-left transition-colors"
+                      style={{
+                        backgroundColor: isOver
+                          ? 'rgba(99, 102, 241, 0.18)'
+                          : item.active
+                            ? 'var(--surface-2)'
+                            : 'transparent',
+                        color: isOver || item.active ? 'var(--text-primary)' : 'var(--text-secondary)',
+                        borderLeft: item.active ? '2px solid var(--accent)' : '2px solid transparent',
+                        outline: isOver ? '1.5px dashed var(--accent)' : undefined
+                      }}
+                    >
+                      <span className="flex items-center gap-2.5 min-w-0">
+                        <span className="shrink-0">{item.icon}</span>
+                        {!collapsed && <span className="truncate">{isOver ? `Drop → ${item.label}` : item.label}</span>}
+                      </span>
+                      {!collapsed && item.badge !== undefined && item.badge > 0 && (
+                        <span
+                          className="px-1.5 py-0.5 rounded-full text-[11px] font-medium"
+                          style={{ backgroundColor: 'var(--accent)', color: '#fff' }}
+                        >
+                          {item.badge}
                         </span>
                       )}
-                    </span>
-                    {!collapsed && item.badge !== undefined && item.badge > 0 && (
-                      <span
-                        className="px-1.5 py-0.5 rounded-full text-[11px] font-medium"
-                        style={{ backgroundColor: 'var(--accent)', color: '#fff' }}
-                      >
-                        {item.badge}
-                      </span>
-                    )}
-                  </button>
-                )
-              })}
-            </div>
-          )
-        })}
+                    </button>
+                  )
+                })}
+              </div>
+            )
+          })
+        )}
       </nav>
 
       {!collapsed && !props.simpleMode && (
@@ -424,7 +522,7 @@ export function Sidebar(props: SidebarProps) {
       >
         {!collapsed && (
           <div className="px-1 text-[10px] uppercase tracking-wider font-semibold" style={{ color: 'var(--text-disabled)' }}>
-            Live Communication
+            {props.simpleMode ? 'Chat' : 'Live Communication'}
           </div>
         )}
         {props.onToggleSidekickChat && (
@@ -433,7 +531,7 @@ export function Sidebar(props: SidebarProps) {
             onClick={props.onToggleSidekickChat}
             aria-label="Sidekick Chat"
             aria-pressed={props.sidekickChatOpen}
-            title="Sidekick Assistant Chat — bound to Wiki search, tasks, notes, whiteboard & DKG Sidekick"
+            title={props.simpleMode ? 'Chat with your AI & team assistant' : 'Sidekick Assistant Chat — bound to Wiki search, tasks, notes, whiteboard & DKG Sidekick'}
             className="w-full flex items-center justify-between gap-2 px-2.5 py-1.5 rounded-[6px] border text-sm cursor-pointer transition-colors"
             style={{
               backgroundColor: props.sidekickChatOpen ? 'var(--surface-2)' : 'transparent',
@@ -447,7 +545,7 @@ export function Sidebar(props: SidebarProps) {
                 className="w-1.5 h-1.5 rounded-full shrink-0"
                 style={{ backgroundColor: props.sidekickChatOpen ? '#a78bfa' : 'rgba(167, 139, 250, 0.7)' }}
               />
-              {!collapsed && <span className="truncate">Sidekick Chat</span>}
+              {!collapsed && <span className="truncate">{props.simpleMode ? '💬 Quick Chat' : 'Sidekick Chat'}</span>}
             </span>
           </button>
         )}
@@ -457,7 +555,7 @@ export function Sidebar(props: SidebarProps) {
           onClick={() => props.onNavigate({ view: 'groups' })}
           aria-label="Groups"
           aria-current={props.route.view === 'groups' ? 'page' : undefined}
-          title="Groups — Full-screen team & AI agent rooms synced with DKG Sidekick E2EE Groups"
+          title={props.simpleMode ? 'Talk with your team in group chat rooms' : 'Groups — Full-screen team & AI agent rooms synced with DKG Sidekick E2EE Groups'}
           className="w-full flex items-center justify-between gap-2 px-2.5 py-1.5 rounded-[6px] border text-sm cursor-pointer transition-colors"
           style={{
             backgroundColor: props.route.view === 'groups' ? 'var(--surface-2)' : 'transparent',
@@ -471,7 +569,7 @@ export function Sidebar(props: SidebarProps) {
               className="w-1.5 h-1.5 rounded-full shrink-0"
               style={{ backgroundColor: props.route.view === 'groups' ? '#38bdf8' : 'rgba(56, 189, 248, 0.7)' }}
             />
-            {!collapsed && <span className="truncate">Groups</span>}
+            {!collapsed && <span className="truncate">{props.simpleMode ? '👥 Team Rooms' : 'Groups'}</span>}
           </span>
         </button>
       </div>

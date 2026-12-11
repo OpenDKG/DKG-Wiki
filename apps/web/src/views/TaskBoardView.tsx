@@ -250,9 +250,11 @@ export function TaskBoardView(props: TaskBoardViewProps) {
     <section className="w-full p-5 space-y-4">
       <div className="flex flex-wrap items-center justify-between gap-3">
         <div>
-          <h1 className="text-xl font-semibold">Task Board</h1>
+          <h1 className="text-xl font-semibold">{props.simpleMode ? '✅ My Tasks' : 'Task Board'}</h1>
           <p className="text-xs" style={{ color: 'var(--text-secondary)' }}>
-            Drag tasks between columns, click ✓ Done when finished, or assign work to teammates and AI.
+            {props.simpleMode
+              ? 'Add a task, drag it to Doing, and click ✓ Done when finished.'
+              : 'Drag tasks between columns, click ✓ Done when finished, or assign work to teammates and AI.'}
           </p>
         </div>
 
@@ -261,30 +263,33 @@ export function TaskBoardView(props: TaskBoardViewProps) {
             type="text"
             value={title}
             onChange={(e) => setTitle(e.target.value)}
-            placeholder="New task title…"
+            placeholder={props.simpleMode ? 'What needs to be done?' : 'New task title…'}
             className="rounded-[6px] border px-2.5 py-1.5 text-xs"
             style={{ backgroundColor: 'var(--surface-2)', borderColor: 'var(--border)', color: 'var(--text-primary)' }}
           />
-          <input
-            type="text"
-            value={criteria}
-            onChange={(e) => setCriteria(e.target.value)}
-            placeholder="Acceptance criteria (optional)…"
-            className="rounded-[6px] border px-2.5 py-1.5 text-xs"
-            style={{ backgroundColor: 'var(--surface-2)', borderColor: 'var(--border)', color: 'var(--text-primary)' }}
-          />
+          {!props.simpleMode && (
+            <input
+              type="text"
+              value={criteria}
+              onChange={(e) => setCriteria(e.target.value)}
+              placeholder="Acceptance criteria (optional)…"
+              className="rounded-[6px] border px-2.5 py-1.5 text-xs"
+              style={{ backgroundColor: 'var(--surface-2)', borderColor: 'var(--border)', color: 'var(--text-primary)' }}
+            />
+          )}
           <button
             type="submit"
             disabled={busy}
             className="px-3 py-1.5 rounded-[6px] text-xs font-medium text-white cursor-pointer"
             style={{ backgroundColor: 'var(--accent)' }}
           >
-            Create task
+            {props.simpleMode ? '+ Add Task' : 'Create task'}
           </button>
         </form>
       </div>
 
       {/* Filter bar (Humans vs Agents vs Unassigned) */}
+      {!props.simpleMode && (
       <div className="flex flex-wrap items-center justify-between gap-2">
         <div className="flex flex-wrap items-center gap-1.5">
           {(
@@ -372,6 +377,7 @@ export function TaskBoardView(props: TaskBoardViewProps) {
           />
         </div>
       </div>
+      )}
 
       {notice && (
         <div

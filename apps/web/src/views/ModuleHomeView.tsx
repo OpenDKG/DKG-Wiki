@@ -123,6 +123,160 @@ export function ModuleHomeView(props: ModuleHomeViewProps) {
     )
   }
 
+  if (props.simpleMode) {
+    const simpleRecent = [...scopedNodes]
+      .sort((a, b) => b.updatedAt.localeCompare(a.updatedAt))
+      .slice(0, 6)
+
+    const primaryCards = [
+      {
+        icon: '📝',
+        title: 'Write a Note',
+        desc: 'Save a quick idea, list, or reminder',
+        stat: notesCount > 0 ? `${notesCount} saved` : 'Start fresh',
+        accent: '#f59e0b',
+        onClick: () => props.onNavigate({ view: 'notes' })
+      },
+      {
+        icon: '✅',
+        title: 'My Tasks',
+        desc: 'See what to do next and check off finished work',
+        stat: openWork.length > 0 ? `${openWork.length} to do` : 'All caught up!',
+        accent: '#10b981',
+        onClick: () => props.onNavigate({ view: 'board' })
+      },
+      {
+        icon: '📄',
+        title: 'Create a Page',
+        desc: 'Write a guide, plan, or shared document',
+        stat: pagesCount > 0 ? `${pagesCount} pages` : 'Create first',
+        accent: '#3b82f6',
+        onClick: props.onNewPage
+      },
+      {
+        icon: '🤖',
+        title: 'Ask AI Helper',
+        desc: 'Tell AI what you need and let it do the heavy lifting',
+        stat: 'Ready to help',
+        accent: '#8b5cf6',
+        onClick: () => props.onNavigate({ view: 'workflows' })
+      }
+    ]
+
+    const allTools: Array<{ icon: string; title: string; desc: string; route: AppRoute }> = [
+      { icon: '🎨', title: 'Drawing Board', desc: 'Sketch ideas & diagrams', route: { view: 'whiteboard' } },
+      { icon: '📂', title: 'Files & Plans', desc: 'Upload & find files', route: { view: 'documents' } },
+      { icon: '📚', title: 'Study & Chat', desc: 'Ask questions on docs', route: { view: 'notebook' } },
+      { icon: '👥', title: 'Team Rooms', desc: 'Chat with your team', route: { view: 'groups' } },
+      {
+        icon: '📬',
+        title: 'Messages',
+        desc: props.inbox.length > 0 ? `${props.inbox.length} waiting for you` : 'Requests & approvals',
+        route: { view: 'inbox' }
+      },
+      { icon: '💰', title: 'Money & Grants', desc: 'Budgets & public grants', route: { view: 'finance', section: 'public' } },
+      { icon: '🗺️', title: 'Idea Map', desc: 'See how things connect', route: { view: 'graph' } },
+      { icon: '💻', title: 'Code & PRs', desc: 'GitHub code & issues', route: { view: 'github' } },
+      { icon: '🕒', title: 'History', desc: 'See changes & undo', route: { view: 'ledger' } },
+      { icon: '⚙️', title: 'Settings', desc: 'Account & sync setup', route: { view: 'settings' } }
+    ]
+
+    return (
+      <section className="w-full max-w-5xl mx-auto p-6 space-y-7">
+        <div className="space-y-1">
+          <div className="text-[11px] font-medium uppercase tracking-wider" style={{ color: 'var(--text-disabled)' }}>
+            Workspace overview
+          </div>
+          <h1 className="text-2xl font-bold tracking-tight">What would you like to do?</h1>
+          <p className="text-sm" style={{ color: 'var(--text-secondary)' }}>
+            Pick anything below — everything saves automatically and stays in sync with your team.
+          </p>
+        </div>
+
+        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
+          {primaryCards.map((card) => (
+            <button
+              key={card.title}
+              type="button"
+              onClick={card.onClick}
+              className="rounded-xl border p-5 text-left flex flex-col justify-between gap-3 cursor-pointer transition-all hover:scale-[1.01]"
+              style={{
+                backgroundColor: 'var(--surface-1)',
+                borderColor: 'var(--border)',
+                borderTopWidth: '3px',
+                borderTopColor: card.accent
+              }}
+            >
+              <div className="space-y-2">
+                <div className="text-3xl leading-none">{card.icon}</div>
+                <div className="text-base font-semibold">{card.title}</div>
+                <div className="text-xs leading-relaxed" style={{ color: 'var(--text-secondary)' }}>
+                  {card.desc}
+                </div>
+              </div>
+              <div className="text-xs font-medium" style={{ color: card.accent }}>
+                {card.stat} →
+              </div>
+            </button>
+          ))}
+        </div>
+
+        <div className="space-y-3">
+          <h2 className="text-sm font-semibold uppercase tracking-wider" style={{ color: 'var(--text-secondary)' }}>
+            All Tools
+          </h2>
+          <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-5 gap-3">
+            {allTools.map((tool) => (
+              <button
+                key={tool.title}
+                type="button"
+                onClick={() => props.onNavigate(tool.route)}
+                className="rounded-xl border p-3.5 text-left space-y-1.5 cursor-pointer transition-colors hover:opacity-90"
+                style={{ backgroundColor: 'var(--surface-1)', borderColor: 'var(--border)' }}
+              >
+                <div className="text-xl leading-none">{tool.icon}</div>
+                <div className="text-sm font-semibold truncate">{tool.title}</div>
+                <div className="text-[11px] leading-snug" style={{ color: 'var(--text-secondary)' }}>
+                  {tool.desc}
+                </div>
+              </button>
+            ))}
+          </div>
+        </div>
+
+        {simpleRecent.length > 0 && (
+          <div
+            className="rounded-xl border p-4 space-y-2.5"
+            style={{ backgroundColor: 'var(--surface-1)', borderColor: 'var(--border)' }}
+          >
+            <h2 className="text-sm font-semibold">Jump Back In</h2>
+            <div className="divide-y" style={{ borderColor: 'var(--border)' }}>
+              {simpleRecent.map((node) => {
+                const icon = node.type === 'task' ? '✅' : node.type === 'note' ? '📝' : '📄'
+                return (
+                  <button
+                    key={node.id}
+                    type="button"
+                    onClick={() => props.onOpenNode(node)}
+                    className="w-full py-2.5 px-2 flex items-center justify-between gap-3 text-left cursor-pointer rounded-md hover:opacity-85"
+                  >
+                    <span className="flex items-center gap-2.5 min-w-0">
+                      <span className="text-base shrink-0">{icon}</span>
+                      <span className="text-sm font-medium truncate">{node.title}</span>
+                    </span>
+                    <span className="text-xs shrink-0" style={{ color: 'var(--accent)' }}>
+                      Open →
+                    </span>
+                  </button>
+                )
+              })}
+            </div>
+          </div>
+        )}
+      </section>
+    )
+  }
+
   return (
     <section className="w-full p-5 space-y-6">
       {/* Start Here — 4 obvious everyday actions */}

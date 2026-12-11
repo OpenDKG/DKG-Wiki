@@ -87,7 +87,7 @@ export function Topbar(props: TopbarProps) {
 
         <nav aria-label="Breadcrumb" className="flex items-center gap-1.5 text-sm truncate">
           <span className="font-medium truncate">{props.workspaceName}</span>
-          {props.projectName && (
+          {!props.simpleMode && props.projectName && (
             <>
               <span style={{ color: 'var(--text-disabled)' }}>▸</span>
               <span className="truncate" style={{ color: 'var(--text-secondary)' }}>
@@ -95,7 +95,7 @@ export function Topbar(props: TopbarProps) {
               </span>
             </>
           )}
-          {props.moduleName && (
+          {!props.simpleMode && props.moduleName && (
             <>
               <span style={{ color: 'var(--text-disabled)' }}>▸</span>
               <span className="truncate font-medium" style={{ color: 'var(--accent)' }}>
@@ -128,16 +128,18 @@ export function Topbar(props: TopbarProps) {
           }}
         >
           <SearchIcon size={13} />
-          <span className="hidden sm:inline">Search or jump…</span>
-          <kbd
-            className="px-1.5 py-0.5 rounded text-[11px] font-mono border shrink-0"
-            style={{ borderColor: 'var(--border)', color: 'var(--text-primary)' }}
-          >
-            ⌘K
-          </kbd>
+          <span className="hidden sm:inline">{props.simpleMode ? 'Search anything…' : 'Search or jump…'}</span>
+          {!props.simpleMode && (
+            <kbd
+              className="px-1.5 py-0.5 rounded text-[11px] font-mono border shrink-0"
+              style={{ borderColor: 'var(--border)', color: 'var(--text-primary)' }}
+            >
+              ⌘K
+            </kbd>
+          )}
         </button>
 
-        {props.activeCollaborators && props.activeCollaborators.length > 0 && (
+        {!props.simpleMode && props.activeCollaborators && props.activeCollaborators.length > 0 && (
           <div
             className="hidden lg:flex items-center gap-1 px-2 py-1 rounded-[6px] border text-[11px]"
             style={{ borderColor: 'var(--border)', backgroundColor: 'var(--surface-2)', color: 'var(--text-secondary)' }}
@@ -223,8 +225,8 @@ export function Topbar(props: TopbarProps) {
             onClick={props.onToggleSimpleMode}
             title={
               props.simpleMode
-                ? 'Simple Mode is ON (hides technical developer tools). Click for Advanced Mode.'
-                : 'Advanced Mode is ON (showing all developer & DKG tools). Click for Simple Mode.'
+                ? 'Simple Mode is ON — easy everyday view with all features. Click for Advanced Mode.'
+                : 'Advanced Mode is ON — full power-user view. Click for Simple Mode.'
             }
             className="px-2.5 py-1 rounded-[6px] border text-xs font-medium cursor-pointer whitespace-nowrap"
             style={{
@@ -248,15 +250,17 @@ export function Topbar(props: TopbarProps) {
           <SunMoonIcon size={15} />
         </button>
 
-        <button
-          type="button"
-          onClick={props.onToggleShortcuts}
-          aria-label="Keyboard shortcuts"
-          className="px-2 py-1 rounded-[6px] border text-xs font-mono cursor-pointer"
-          style={{ borderColor: 'var(--border)', color: 'var(--text-secondary)' }}
-        >
-          ?
-        </button>
+        {!props.simpleMode && (
+          <button
+            type="button"
+            onClick={props.onToggleShortcuts}
+            aria-label="Keyboard shortcuts"
+            className="px-2 py-1 rounded-[6px] border text-xs font-mono cursor-pointer"
+            style={{ borderColor: 'var(--border)', color: 'var(--text-secondary)' }}
+          >
+            ?
+          </button>
+        )}
 
         <div className="flex items-center gap-2 pl-1">
           <span
