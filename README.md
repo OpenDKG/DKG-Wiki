@@ -10,6 +10,7 @@
 
 <p align="center">
   <a href="https://opendkg.org/wiki/">Website (opendkg.org/wiki)</a> ·
+  <a href="https://opendkg.org/support/">♥ Support OpenDKG</a> ·
   <a href="#one-shot-install">One-Shot Install</a> ·
   <a href="#docker-compose">Docker Compose</a> ·
   <a href="docs/LICENSING.md">GPL-3.0-or-later</a>
@@ -45,7 +46,7 @@ Each installer clones `OpenDKG/DKG-Wiki`, installs dependencies, builds the API 
 
 - **Hardened Security & ThreatBridge Shield:**
   - Sliding-window brute-force rate limiting on `/api/v1/auth/login` and `/register` (`429 Too Many Requests` + `Retry-After`) and defense-in-depth HTTP headers (`X-Frame-Options: DENY`, `X-Content-Type-Options: nosniff`, `Referrer-Policy: no-referrer`, `Permissions-Policy`).
-  - Live **ThreatBridge / Blackbox Shield** (`relay.opendkg.org/v1/blackbox/ruleset`, 6-hour ETag cache) scans incoming WebRTC P2P group messages in <1ms and flags malicious IOCs/URLs/packages inline.
+  - Live **ThreatBridge / Blackbox Shield** (`relay.opendkg.org/v1/blackbox/ruleset`, 6-hour ETag cache) + **ECDSA P-256 Verified Runtime Shields** (`threatbridge-thin-relay.opendkg.workers.dev/v1/shields/manifest.json`) scan incoming WebRTC P2P group messages & AI handoffs in <1ms and flag malicious IOCs, prompt-injection overrides, SSRF metadata leaks, and ClickFix payloads inline.
   - Encrypted P2P room signaling, anti-spoofing (blocks forged `system` senders), per-peer flood rate limiting, and automatic outbound secret-leak redaction (`opd_`, `ghp_`, `sk-`, `PRIVATE KEY`).
 - **Effortless Simple Mode (100% of Features, Zero Jargon):** Starts on a visual *"What would you like to do?"* home screen with 6 clear everyday tabs (`Home`, `Notes`, `Tasks`, `Pages`, `Drawing Board`, `AI Helper`) + collapsible **More Tools**, Apple-Notes-style Pages, 3-button Task cards (`▶ Start`, `✓ Done`, `Delete`), clean Notes cards, and a ChatGPT-style **AI Helper** — switch to **Advanced Mode** in one click anytime.
 - **Zero-Quota WebRTC P2P Realtime Groups (`⚡ P2P Live`):** Live group chat between OpenDKG Workspace and DKG Sidekick runs directly peer-to-peer over WebRTC (`trystero` + free Cloudflare/Google STUN) with **zero server quota** and **no local DKG node required**, backed by the Cloudflare D1 Offline Mailbox (`relay.opendkg.org`) for offline delivery.
