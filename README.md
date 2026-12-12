@@ -41,8 +41,12 @@ Each installer clones `OpenDKG/DKG-Wiki`, installs dependencies, builds the API 
 
 ---
 
-## What's New in v1.1.0
+## What's New in v1.1.1
 
+- **Hardened Security & ThreatBridge Shield:**
+  - Sliding-window brute-force rate limiting on `/api/v1/auth/login` and `/register` (`429 Too Many Requests` + `Retry-After`) and defense-in-depth HTTP headers (`X-Frame-Options: DENY`, `X-Content-Type-Options: nosniff`, `Referrer-Policy: no-referrer`, `Permissions-Policy`).
+  - Live **ThreatBridge / Blackbox Shield** (`relay.opendkg.org/v1/blackbox/ruleset`, 6-hour ETag cache) scans incoming WebRTC P2P group messages in <1ms and flags malicious IOCs/URLs/packages inline.
+  - Encrypted P2P room signaling, anti-spoofing (blocks forged `system` senders), per-peer flood rate limiting, and automatic outbound secret-leak redaction (`opd_`, `ghp_`, `sk-`, `PRIVATE KEY`).
 - **Effortless Simple Mode (100% of Features, Zero Jargon):** Starts on a visual *"What would you like to do?"* home screen with 6 clear everyday tabs (`Home`, `Notes`, `Tasks`, `Pages`, `Drawing Board`, `AI Helper`) + collapsible **More Tools**, Apple-Notes-style Pages, 3-button Task cards (`▶ Start`, `✓ Done`, `Delete`), clean Notes cards, and a ChatGPT-style **AI Helper** — switch to **Advanced Mode** in one click anytime.
 - **Zero-Quota WebRTC P2P Realtime Groups (`⚡ P2P Live`):** Live group chat between OpenDKG Workspace and DKG Sidekick runs directly peer-to-peer over WebRTC (`trystero` + free Cloudflare/Google STUN) with **zero server quota** and **no local DKG node required**, backed by the Cloudflare D1 Offline Mailbox (`relay.opendkg.org`) for offline delivery.
 - **Permanent Global `@handle` Accounts:** Register or sign in with Username + Password (or `opd_...` token) connected live to `auth.opendkg.org`, keeping your `@handle` globally unique across both Workspace and Sidekick.
