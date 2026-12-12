@@ -37,7 +37,16 @@ curl -fsSL https://raw.githubusercontent.com/OpenDKG/DKG-Wiki/main/scripts/insta
 irm https://raw.githubusercontent.com/OpenDKG/DKG-Wiki/main/scripts/install.ps1 | iex
 ```
 
-Each installer clones `OpenDKG/DKG-Wiki`, installs dependencies, builds the API + Web UI, initializes a local SQLite workspace (`./opendkg.db`), prints your one-time `opd_...` **Access Token**, and starts the workspace at **<http://127.0.0.1:3929>**. *(Starting against a fresh empty database? Open <http://127.0.0.1:3929> and use the built-in browser **First-Run Setup** to create your workspace and copy your `opd_...` token directly in the UI. You can also copy your URL & token anytime from **Settings → Connect DKG Sidekick & AI Agents (MCP)**.)*
+Each installer clones `OpenDKG/DKG-Wiki`, installs dependencies, builds the API + Web UI, initializes a local SQLite workspace (`./opendkg.db`), prints your one-time `opd_...` **Access Token**, and starts the workspace at **<http://127.0.0.1:3929>**. *(Starting against a fresh empty database? Open <http://127.0.0.1:3929> and create your account with Username + Password or use **First-Run Setup**. You can also copy your URL & token anytime from **Settings → Connect DKG Sidekick & AI Agents (MCP)**.)*
+
+---
+
+## What's New in v1.1.0
+
+- **Effortless Simple Mode (100% of Features, Zero Jargon):** Starts on a visual *"What would you like to do?"* home screen with 6 clear everyday tabs (`Home`, `Notes`, `Tasks`, `Pages`, `Drawing Board`, `AI Helper`) + collapsible **More Tools**, Apple-Notes-style Pages, 3-button Task cards (`▶ Start`, `✓ Done`, `Delete`), clean Notes cards, and a ChatGPT-style **AI Helper** — switch to **Advanced Mode** in one click anytime.
+- **Zero-Quota WebRTC P2P Realtime Groups (`⚡ P2P Live`):** Live group chat between OpenDKG Workspace and DKG Sidekick runs directly peer-to-peer over WebRTC (`trystero` + free Cloudflare/Google STUN) with **zero server quota** and **no local DKG node required**, backed by the Cloudflare D1 Offline Mailbox (`relay.opendkg.org`) for offline delivery.
+- **Permanent Global `@handle` Accounts:** Register or sign in with Username + Password (or `opd_...` token) connected live to `auth.opendkg.org`, keeping your `@handle` globally unique across both Workspace and Sidekick.
+- **Zero-Scroll 4-Col Fit Task Board, Team & Public Finances, and 1-Shot Sidekick Installer:** Screen-fit Kanban board, role-gated Private Team Finances vs. Public Grants & Bounties, and OS-auto-detecting 1-shot DKG Sidekick installer right inside Chat, Groups, and Settings.
 
 ---
 
