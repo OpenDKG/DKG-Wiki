@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-import { useCallback, useEffect, useMemo, useState, type FormEvent } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState, type FormEvent } from 'react'
 import { SidekickInstallBanner } from '../components/SidekickInstallBanner'
 import {
   formatErrorSentence,
@@ -10,6 +10,7 @@ import {
 } from '../api/client'
 import type { MemberRow } from '../api/types'
 import { setOpenDkgDragData } from '../lib/dnd'
+import { joinOpenDkgP2pRoom, type P2pRoomHandle } from '../lib/p2pMesh'
 
 interface GroupsViewProps {
   api: ApiClient
@@ -43,6 +44,8 @@ export function GroupsView(props: GroupsViewProps) {
   const [newSource, setNewSource] = useState<'workspace' | 'sidekick'>('workspace')
 
   const [busy, setBusy] = useState(false)
+  const [p2pPeers, setP2pPeers] = useState(0)
+  const p2pRoomRef = useRef<P2pRoomHandle | null>(null)
   const [notice, setNotice] = useState<string | null>(null)
   const [error, setError] = useState<string | null>(null)
 
@@ -175,7 +178,17 @@ export function GroupsView(props: GroupsViewProps) {
     setError(null)
     setDraft('')
     try {
-      await props.api.postGroupMessage(activeGroup.id, activeGroup.source, text)
+      const saved = await props.api.postGroupMessage(activeGroup.id, activeGroup.source, text)
+      p2pRoomRef.current?.sendChat({
+        id: (saved as { message?: { id?: string } })?.message?.id ?? `p2p_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`,
+        roomId: activeGroup.id,
+        senderId: 'local',
+        senderName: 'Teammate',
+        senderHandle: '@member',
+        senderKind: 'human',
+        body: text,
+        createdAt: new Date().toISOString()
+      })
       await loadGroupDetail(activeGroup)
     } catch (err) {
       setError(formatErrorSentence(err))
@@ -184,6 +197,43 @@ export function GroupsView(props: GroupsViewProps) {
       setBusy(false)
     }
   }
+
+  useEffect(() => {
+    if (!activeGroup?.id) {
+      p2pRoomRef.current?.leave()
+      p2pRoomRef.current = null
+      setP2pPeers(0)
+      return
+    }
+    const handle = joinOpenDkgP2pRoom({
+      roomId: activeGroup.id,
+      onPeersChange: (peers) => setP2pPeers(peers.length),
+      onChat: (msg) => {
+        if (msg.roomId !== activeGroup.id) return
+        setMessages((prev) => {
+          if (prev.some((m) => m.id === msg.id || (m.body === msg.body && Math.abs(Date.parse(m.createdAt) - Date.parse(msg.createdAt)) < 3000))) {
+            return prev
+          }
+          const incoming: GroupMessageDto = {
+            id: msg.id,
+            authorId: msg.senderId,
+            authorName: msg.senderName,
+            authorKind: msg.senderKind,
+            body: msg.body,
+            createdAt: msg.createdAt,
+            reactions: {},
+            pinned: false
+          }
+          return [...prev, incoming]
+        })
+      }
+    })
+    p2pRoomRef.current = handle
+    return () => {
+      handle.leave()
+      if (p2pRoomRef.current === handle) p2pRoomRef.current = null
+    }
+  }, [activeGroup?.id])
 
   const handleReact = async (msg: GroupMessageDto, emoji: string) => {
     if (!activeGroup) return
@@ -410,6 +460,16 @@ export function GroupsView(props: GroupsViewProps) {
                     }}
                   >
                     {activeGroup.source === 'sidekick' ? 'Sidekick Live E2EE' : 'Workspace Room'}
+                  </span>
+                  <span
+                    className="px-1.5 py-0.5 rounded-full text-[10px] font-semibold border"
+                    style={{
+                      borderColor: p2pPeers > 0 ? 'var(--success)' : 'var(--border)',
+                      color: p2pPeers > 0 ? 'var(--success)' : 'var(--text-disabled)'
+                    }}
+                    title="Direct WebRTC peer-to-peer realtime channel (zero server quota)"
+                  >
+                    {p2pPeers > 0 ? `⚡ P2P Live (${p2pPeers})` : '⚡ P2P Ready'}
                   </span>
                   {inviteCode && (
                     <button
