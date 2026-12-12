@@ -8,6 +8,13 @@
  */
 import { joinRoom, type Room } from 'trystero'
 
+export interface P2pThreatWarning {
+  severity: 'low' | 'medium' | 'high' | 'critical'
+  category: string
+  indicator: string
+  summary: string
+}
+
 export interface P2pChatPayload {
   id: string
   roomId: string
@@ -19,6 +26,7 @@ export interface P2pChatPayload {
   createdAt: string
   replyToId?: string
   kind?: 'message' | 'handoff' | 'system'
+  threatWarning?: P2pThreatWarning
 }
 
 export interface P2pPresencePayload {
@@ -76,6 +84,124 @@ function sanitizeP2pText(raw: string, maxLen: number): string {
   return cleaned
 }
 
+const BLACKBOX_RULESET_URL = 'https://relay.opendkg.org/v1/blackbox/ruleset'
+const BLACKBOX_CACHE_KEY = 'opendkg:blackbox-ruleset-cache:v1'
+const BLACKBOX_CACHE_TTL_MS = 6 * 60 * 60 * 1000 // 6 hours
+
+interface CachedIndicator {
+  indicator: string
+  indicatorLower: string
+  category: string
+  severity: 'low' | 'medium' | 'high' | 'critical'
+  summary: string
+}
+
+let loadedIndicators: CachedIndicator[] = []
+let rulesetLoadStarted = false
+
+function parseIndicators(raw: unknown): CachedIndicator[] {
+  if (!Array.isArray(raw)) return []
+  const out: CachedIndicator[] = []
+  for (const item of raw) {
+    if (!item || typeof item !== 'object') continue
+    const rec = item as Record<string, unknown>
+    const ind = typeof rec.indicator === 'string' ? rec.indicator.trim() : ''
+    if (ind.length < 4) continue
+    const sev =
+      rec.severity === 'critical' || rec.severity === 'high' || rec.severity === 'medium' || rec.severity === 'low'
+        ? rec.severity
+        : 'medium'
+    out.push({
+      indicator: ind,
+      indicatorLower: ind.toLowerCase(),
+      category: typeof rec.category === 'string' ? rec.category : 'ioc',
+      severity: sev,
+      summary: typeof rec.summary === 'string' && rec.summary.trim() ? rec.summary.trim() : 'Matched ThreatBridge indicator'
+    })
+  }
+  return out
+}
+
+function ensureThreatBridgeRulesetLoaded(): void {
+  if (rulesetLoadStarted || typeof window === 'undefined') return
+  rulesetLoadStarted = true
+
+  let cachedEtag: string | undefined
+  try {
+    const raw = window.localStorage.getItem(BLACKBOX_CACHE_KEY)
+    if (raw) {
+      const parsed = JSON.parse(raw) as { fetchedAt?: number; etag?: string; indicators?: unknown }
+      loadedIndicators = parseIndicators(parsed.indicators)
+      cachedEtag = typeof parsed.etag === 'string' ? parsed.etag : undefined
+      if (typeof parsed.fetchedAt === 'number' && Date.now() - parsed.fetchedAt < BLACKBOX_CACHE_TTL_MS && loadedIndicators.length > 0) {
+        return
+      }
+    }
+  } catch {
+    // Ignore corrupt localStorage cache
+  }
+
+  if (typeof fetch !== 'function') return
+  const headers: Record<string, string> = {}
+  if (cachedEtag) headers['If-None-Match'] = cachedEtag
+
+  void fetch(BLACKBOX_RULESET_URL, { headers })
+    .then(async (res) => {
+      if (res.status === 304) {
+        try {
+          const raw = window.localStorage.getItem(BLACKBOX_CACHE_KEY)
+          if (raw) {
+            const parsed = JSON.parse(raw) as Record<string, unknown>
+            window.localStorage.setItem(BLACKBOX_CACHE_KEY, JSON.stringify({ ...parsed, fetchedAt: Date.now() }))
+          }
+        } catch {
+          // ignore
+        }
+        return
+      }
+      if (!res.ok) return
+      const data = (await res.json()) as { etag?: string; indicators?: unknown }
+      const indicators = parseIndicators(data.indicators)
+      if (indicators.length > 0) {
+        loadedIndicators = indicators
+        try {
+          window.localStorage.setItem(
+            BLACKBOX_CACHE_KEY,
+            JSON.stringify({ fetchedAt: Date.now(), etag: data.etag, indicators: data.indicators })
+          )
+        } catch {
+          // ignore storage quota errors
+        }
+      }
+    })
+    .catch(() => {
+      // Offline or blocked — keep cached indicators silently
+    })
+}
+
+export function scanP2pTextForThreats(text: string): P2pThreatWarning | undefined {
+  const lower = text.toLowerCase()
+  for (const ind of loadedIndicators) {
+    if (lower.includes(ind.indicatorLower)) {
+      return {
+        severity: ind.severity,
+        category: ind.category,
+        indicator: ind.indicator,
+        summary: ind.summary
+      }
+    }
+  }
+  if (/javascript:\s*[^\s]+/i.test(text)) {
+    return {
+      severity: 'high',
+      category: 'xss',
+      indicator: 'javascript:',
+      summary: 'Suspicious javascript: URI detected'
+    }
+  }
+  return undefined
+}
+
 function redactOutboundSecrets(text: string): string {
   return text.replace(SECRET_LEAK_RE, '[REDACTED_SECRET]')
 }
@@ -131,6 +257,7 @@ export function joinOpenDkgP2pRoom(options: JoinP2pRoomOptions): P2pRoomHandle {
   }
 
   try {
+    ensureThreatBridgeRulesetLoaded()
     const derivedPassword = password?.trim() || `opendkg-room:${roomId}`
     room = joinRoom(
       {
@@ -175,6 +302,11 @@ export function joinOpenDkgP2pRoom(options: JoinP2pRoomOptions): P2pRoomHandle {
     chatAction.onMessage((data, ctx) => {
       if (!allowPeerMessage(ctx.peerId)) return
       if (data && typeof data.id === 'string' && typeof data.body === 'string' && data.roomId === roomId) {
+        const cleanBody = sanitizeP2pText(data.body, MAX_P2P_BODY_CHARS)
+        const threat = scanP2pTextForThreats(cleanBody)
+        const flaggedBody = threat
+          ? `⚠️ [ThreatBridge Shield · ${threat.severity.toUpperCase()}: ${threat.summary}]\n${cleanBody}`
+          : cleanBody
         const safeMsg: P2pChatPayload = {
           id: sanitizeP2pText(data.id, 128),
           roomId,
@@ -183,9 +315,10 @@ export function joinOpenDkgP2pRoom(options: JoinP2pRoomOptions): P2pRoomHandle {
           senderHandle: sanitizeP2pText(String(data.senderHandle ?? '@peer'), MAX_P2P_NAME_CHARS),
           // Never allow remote peers to spoof privileged 'system' messages
           senderKind: data.senderKind === 'agent' ? 'agent' : 'human',
-          body: sanitizeP2pText(data.body, MAX_P2P_BODY_CHARS),
+          body: flaggedBody,
           createdAt: typeof data.createdAt === 'string' ? data.createdAt.slice(0, 40) : new Date().toISOString(),
-          kind: data.kind === 'handoff' ? 'handoff' : 'message'
+          kind: data.kind === 'handoff' ? 'handoff' : 'message',
+          ...(threat ? { threatWarning: threat } : {})
         }
         onChat?.(safeMsg, ctx.peerId)
       }
