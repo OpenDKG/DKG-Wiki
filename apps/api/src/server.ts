@@ -218,6 +218,11 @@ export function createApiServer(options: ApiOptions): Server {
   })
 
   const server = createServer((request, response) => {
+    response.setHeader('x-content-type-options', 'nosniff')
+    response.setHeader('x-frame-options', 'DENY')
+    response.setHeader('referrer-policy', 'no-referrer')
+    response.setHeader('permissions-policy', 'camera=(), microphone=(), geolocation=()')
+
     if (options.corsOrigin) {
       response.setHeader('access-control-allow-origin', options.corsOrigin)
       response.setHeader('access-control-allow-methods', 'GET,POST,PATCH,PUT,DELETE,OPTIONS')

@@ -38,7 +38,35 @@ export function isValidUsername(username: string): boolean {
   return /^[a-z0-9][a-z0-9._-]{2,31}$/.test(username)
 }
 
-export function hashPassword(password: string): string {
+export const AUTH_RATE_WINDOW_MS = 15 * 60 * 1000
+const LOGIN_MAX_ATTEMPTS = 10
+const REGISTER_MAX_ATTEMPTS = 5
+const authRateBuckets = new Map<string, { count: number; resetAt: number }>()
+
+function checkAuthRateLimit(key: string, maxAttempts: number): { allowed: boolean; retryAfterSec: number } {
+  const now = Date.now()
+  if (authRateBuckets.size > 2000) {
+    for (const [k, v] of authRateBuckets) {
+      if (v.resetAt <= now) authRateBuckets.delete(k)
+    }
+  }
+  const bucket = authRateBuckets.get(key)
+  if (!bucket || bucket.resetAt <= now) {
+    authRateBuckets.set(key, { count: 1, resetAt: now + AUTH_RATE_WINDOW_MS })
+    return { allowed: true, retryAfterSec: 0 }
+  }
+  if (bucket.count >= maxAttempts) {
+    return { allowed: false, retryAfterSec: Math.max(1, Math.ceil((bucket.resetAt - now) / 1000)) }
+  }
+  bucket.count += 1
+  return { allowed: true, retryAfterSec: 0 }
+}
+
+function getClientIp(request: { socket?: { remoteAddress?: string } }): string {
+  return request.socket?.remoteAddress || 'local'
+}
+
+function hashPassword(password: string): string {
   const salt = randomBytes(16).toString('hex')
   const derived = scryptSync(password, salt, 64).toString('hex')
   return `scrypt$${salt}$${derived}`
@@ -232,6 +260,12 @@ export async function handleAuthRoutes(ctx: AuthRouteContext): Promise<boolean> 
 
   // POST /api/v1/auth/register — Standalone user registration (permanently claimed globally on auth.opendkg.org + local DKG provenance)
   if (segments.length === 4 && segments[3] === 'register' && request.method === 'POST') {
+    const regLimit = checkAuthRateLimit(`register:${getClientIp(request)}`, REGISTER_MAX_ATTEMPTS)
+    if (!regLimit.allowed) {
+      response.setHeader('retry-after', String(regLimit.retryAfterSec))
+      sendProblem(response, 429, 'rate_limited', 'Too many registration attempts. Please try again later.')
+      return true
+    }
     const body = asRecord(await readJsonBody(request))
     const username = normalizeUsername(body.username)
     const password = typeof body.password === 'string' ? body.password : ''
@@ -367,6 +401,13 @@ export async function handleAuthRoutes(ctx: AuthRouteContext): Promise<boolean> 
     const body = asRecord(await readJsonBody(request))
     const username = normalizeUsername(body.username)
     const password = typeof body.password === 'string' ? body.password : ''
+
+    const loginLimit = checkAuthRateLimit(`login:${getClientIp(request)}:${username || '_'}`, LOGIN_MAX_ATTEMPTS)
+    if (!loginLimit.allowed) {
+      response.setHeader('retry-after', String(loginLimit.retryAfterSec))
+      sendProblem(response, 429, 'rate_limited', 'Too many login attempts. Please wait a few minutes and try again.')
+      return true
+    }
 
     if (!username || !password) {
       sendProblem(response, 400, 'missing_credentials', 'Username and password are required.')

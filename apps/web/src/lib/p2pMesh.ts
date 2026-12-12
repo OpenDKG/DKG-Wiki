@@ -56,6 +56,29 @@ export interface JoinP2pRoomOptions {
 }
 
 const OPENDKG_P2P_APP_ID = 'opendkg-realtime-v1'
+const MAX_P2P_BODY_CHARS = 4000
+const MAX_P2P_NAME_CHARS = 64
+const PEER_RATE_WINDOW_MS = 10_000
+const PEER_MAX_MSG_PER_WINDOW = 15
+
+const SECRET_LEAK_RE =
+  /(?:opd_[A-Za-z0-9_-]{16,}|gh[pousr]_[A-Za-z0-9]{20,}|sk-[A-Za-z0-9_-]{20,}|-----BEGIN [A-Z ]*PRIVATE KEY-----[\s\S]*?-----END [A-Z ]*PRIVATE KEY-----)/g
+
+function sanitizeP2pText(raw: string, maxLen: number): string {
+  // Strip ASCII control chars except newline and tab
+  let cleaned = ''
+  for (let i = 0; i < raw.length && cleaned.length < maxLen; i++) {
+    const code = raw.charCodeAt(i)
+    if (code === 9 || code === 10 || code >= 32) {
+      cleaned += raw[i]
+    }
+  }
+  return cleaned
+}
+
+function redactOutboundSecrets(text: string): string {
+  return text.replace(SECRET_LEAK_RE, '[REDACTED_SECRET]')
+}
 
 const FREE_RTC_CONFIG: RTCConfiguration = {
   iceServers: [
@@ -90,15 +113,29 @@ export function joinOpenDkgP2pRoom(options: JoinP2pRoomOptions): P2pRoomHandle {
 
   let room: Room | null = null
   const peers = new Set<string>()
+  const peerRates = new Map<string, { count: number; resetAt: number }>()
   let emitChat: ((data: P2pChatPayload) => void) | null = null
   let emitPresence: ((data: P2pPresencePayload) => void) | null = null
   let emitSync: ((data: P2pSyncSignal) => void) | null = null
 
+  const allowPeerMessage = (peerId: string): boolean => {
+    const now = Date.now()
+    const bucket = peerRates.get(peerId)
+    if (!bucket || bucket.resetAt <= now) {
+      peerRates.set(peerId, { count: 1, resetAt: now + PEER_RATE_WINDOW_MS })
+      return true
+    }
+    if (bucket.count >= PEER_MAX_MSG_PER_WINDOW) return false
+    bucket.count += 1
+    return true
+  }
+
   try {
+    const derivedPassword = password?.trim() || `opendkg-room:${roomId}`
     room = joinRoom(
       {
         appId: OPENDKG_P2P_APP_ID,
-        ...(password ? { password } : {}),
+        password: derivedPassword,
         rtcConfig: FREE_RTC_CONFIG
       },
       roomId
@@ -110,7 +147,12 @@ export function joinOpenDkgP2pRoom(options: JoinP2pRoomOptions): P2pRoomHandle {
 
     emitChat = (msg) => {
       try {
-        void chatAction.send(msg)
+        void chatAction.send({
+          ...msg,
+          body: redactOutboundSecrets(sanitizeP2pText(msg.body, MAX_P2P_BODY_CHARS)),
+          senderName: sanitizeP2pText(msg.senderName, MAX_P2P_NAME_CHARS),
+          senderHandle: sanitizeP2pText(msg.senderHandle, MAX_P2P_NAME_CHARS)
+        })
       } catch {
         // Ignore transient peer channel errors.
       }
@@ -131,8 +173,21 @@ export function joinOpenDkgP2pRoom(options: JoinP2pRoomOptions): P2pRoomHandle {
     }
 
     chatAction.onMessage((data, ctx) => {
-      if (data && typeof data.id === 'string' && typeof data.body === 'string') {
-        onChat?.(data, ctx.peerId)
+      if (!allowPeerMessage(ctx.peerId)) return
+      if (data && typeof data.id === 'string' && typeof data.body === 'string' && data.roomId === roomId) {
+        const safeMsg: P2pChatPayload = {
+          id: sanitizeP2pText(data.id, 128),
+          roomId,
+          senderId: sanitizeP2pText(String(data.senderId ?? ctx.peerId), 128),
+          senderName: sanitizeP2pText(String(data.senderName ?? 'Teammate'), MAX_P2P_NAME_CHARS),
+          senderHandle: sanitizeP2pText(String(data.senderHandle ?? '@peer'), MAX_P2P_NAME_CHARS),
+          // Never allow remote peers to spoof privileged 'system' messages
+          senderKind: data.senderKind === 'agent' ? 'agent' : 'human',
+          body: sanitizeP2pText(data.body, MAX_P2P_BODY_CHARS),
+          createdAt: typeof data.createdAt === 'string' ? data.createdAt.slice(0, 40) : new Date().toISOString(),
+          kind: data.kind === 'handoff' ? 'handoff' : 'message'
+        }
+        onChat?.(safeMsg, ctx.peerId)
       }
     })
 
