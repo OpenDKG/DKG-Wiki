@@ -605,6 +605,23 @@ export function App() {
           lastSeenAt: m.lastSeenAt ?? null
         }))}
         onRefreshPresence={() => void refreshPresence()}
+        activeToken={token ?? ''}
+        canInvite={
+          session.memberships.some(
+            (m) =>
+              m.workspaceId === selectedWorkspaceId &&
+              (String(m.role) === 'owner' || String(m.role) === 'admin')
+          ) ||
+          members.some(
+            (m) =>
+              m.principalId === session.principal.id &&
+              (String(m.role) === 'owner' || String(m.role) === 'admin')
+          )
+        }
+        onCreateInvite={async (role, label) => {
+          const res = await api.createInvitation(selectedWorkspaceId, { role, label })
+          return res.token
+        }}
         onToggleSidebar={() => {
           setSidebarCollapsed((prev) => {
             const next = !prev
