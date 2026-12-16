@@ -253,6 +253,23 @@ export class ApiClient {
     })
   }
 
+  updateProfile(displayName: string): Promise<{ ok: boolean; id: string; displayName: string }> {
+    return this.request('/api/v1/profile', {
+      method: 'PATCH',
+      body: JSON.stringify({ displayName })
+    })
+  }
+
+  updateMemberRole(workspaceId: string, membershipId: string, role: Role): Promise<{ ok: boolean; membershipId: string; role: Role }> {
+    return this.request(
+      `/api/v1/workspaces/${encodeURIComponent(workspaceId)}/members/${encodeURIComponent(membershipId)}`,
+      {
+        method: 'PATCH',
+        body: JSON.stringify({ role })
+      }
+    )
+  }
+
   removeMember(workspaceId: string, membershipId: string): Promise<{ removed: boolean }> {
     return this.request(
       `/api/v1/workspaces/${encodeURIComponent(workspaceId)}/members/${encodeURIComponent(membershipId)}`,

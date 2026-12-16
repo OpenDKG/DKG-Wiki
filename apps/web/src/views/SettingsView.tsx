@@ -9,15 +9,19 @@ import { SidekickBridgeCard } from '../components/SidekickBridgeCard'
 interface SettingsViewProps {
   api: ApiClient
   activeToken?: string
+  currentDisplayName?: string
+  currentRole?: string
   workspaceId: string
   projectId: string
   members: MemberRow[]
   projects: ProjectRow[]
   modules: ModuleRow[]
+  onProfileUpdated?: (newDisplayName: string) => void
   onUpdated: () => Promise<void>
 }
 
 export function SettingsView(props: SettingsViewProps) {
+  const [profileName, setProfileName] = useState(props.currentDisplayName ?? '')
   const [agents, setAgents] = useState<AgentRow[]>([])
   const [invitations, setInvitations] = useState<PublicInvitationRow[]>([])
   const [subscriptions, setSubscriptions] = useState<ModuleSubscriptionRow[]>([])
@@ -317,6 +321,70 @@ export function SettingsView(props: SettingsViewProps) {
         </div>
       )}
 
+      {/* My Profile (Display Name & Role) */}
+      <div className="rounded-[10px] border p-4 space-y-2.5" style={{ backgroundColor: 'var(--surface-1)', borderColor: 'var(--border)' }}>
+        <div className="flex items-center justify-between gap-2">
+          <div>
+            <h2 className="text-sm font-semibold">My Profile</h2>
+            <p className="text-xs" style={{ color: 'var(--text-secondary)' }}>
+              Change your display name shown across Groups, Tasks, Pages, and History.
+            </p>
+          </div>
+          {props.currentRole && (
+            <span
+              className="px-2 py-0.5 rounded-full text-[11px] font-semibold border"
+              style={{
+                borderColor: props.currentRole === 'owner' ? '#f59e0b' : props.currentRole === 'admin' ? 'var(--accent)' : 'var(--border)',
+                color: props.currentRole === 'owner' ? '#fbbf24' : props.currentRole === 'admin' ? 'var(--accent)' : 'var(--text-secondary)'
+              }}
+            >
+              {props.currentRole === 'owner' ? '👑 Owner' : props.currentRole === 'admin' ? '🛡️ Admin' : props.currentRole}
+            </span>
+          )}
+        </div>
+        <form
+          onSubmit={async (e) => {
+            e.preventDefault()
+            const trimmed = profileName.trim()
+            if (trimmed.length < 2) {
+              setError('Display name must be at least 2 characters.')
+              return
+            }
+            setBusy(true)
+            setError(null)
+            setNotice(null)
+            try {
+              await props.api.updateProfile(trimmed)
+              props.onProfileUpdated?.(trimmed)
+              setNotice(`Display name updated to "${trimmed}".`)
+              await props.onUpdated()
+            } catch (err) {
+              setError(formatErrorSentence(err))
+            } finally {
+              setBusy(false)
+            }
+          }}
+          className="flex flex-wrap items-center gap-2"
+        >
+          <input
+            type="text"
+            value={profileName}
+            onChange={(e) => setProfileName(e.target.value)}
+            placeholder="Your display name (e.g. Alex, @a-51-50)…"
+            className="flex-1 min-w-[200px] rounded-[6px] border px-2.5 py-1.5 text-xs"
+            style={{ backgroundColor: 'var(--surface-2)', borderColor: 'var(--border)', color: 'var(--text-primary)' }}
+          />
+          <button
+            type="submit"
+            disabled={busy || profileName.trim().length < 2}
+            className="px-3.5 py-1.5 rounded-[6px] text-xs font-medium text-white cursor-pointer disabled:opacity-50"
+            style={{ backgroundColor: 'var(--accent)' }}
+          >
+            Save Name
+          </button>
+        </form>
+      </div>
+
       {/* DKG V10 Thin-Layer Cloud Relay & Safety Shield */}
       <RelaySyncCard api={props.api} />
 
@@ -466,23 +534,69 @@ export function SettingsView(props: SettingsViewProps) {
       <div className="rounded-[10px] border p-4 space-y-3" style={{ backgroundColor: 'var(--surface-1)', borderColor: 'var(--border)' }}>
         <h2 className="text-sm font-semibold">Members ({props.members.length})</h2>
         <ul className="divide-y text-xs" style={{ borderColor: 'var(--border)' }}>
-          {props.members.map((m) => (
-            <li key={m.membershipId} className="py-2 flex items-center justify-between gap-2">
-              <span>
-                <strong>{m.displayName}</strong> · {m.kind} · {m.role}
-                {m.moduleId ? ` · module ${m.moduleId.slice(0, 8)}` : ''}
-              </span>
-              <button
-                type="button"
-                disabled={busy}
-                onClick={() => void props.api.removeMember(props.workspaceId, m.membershipId).then(props.onUpdated).catch((e) => setError(formatErrorSentence(e)))}
-                className="px-2 py-0.5 rounded border text-xs cursor-pointer"
-                style={{ borderColor: 'var(--border)', color: 'var(--danger)' }}
-              >
-                Remove
-              </button>
-            </li>
-          ))}
+          {props.members.map((m) => {
+            const canManageRoles = props.currentRole === 'owner' || props.currentRole === 'admin'
+            const isTargetOwner = m.role === 'owner'
+            return (
+              <li key={m.membershipId} className="py-2 flex flex-wrap items-center justify-between gap-2">
+                <span className="flex items-center gap-2">
+                  <strong>{m.displayName}</strong>
+                  <span
+                    className="px-1.5 py-0.5 rounded text-[10px] font-semibold border"
+                    style={{
+                      borderColor: isTargetOwner ? '#f59e0b' : m.role === 'admin' ? 'var(--accent)' : 'var(--border)',
+                      color: isTargetOwner ? '#fbbf24' : m.role === 'admin' ? 'var(--accent)' : 'var(--text-secondary)'
+                    }}
+                  >
+                    {isTargetOwner ? '👑 Owner' : m.role === 'admin' ? '🛡️ Admin' : m.role}
+                  </span>
+                  <span style={{ color: 'var(--text-disabled)' }}>· {m.kind}</span>
+                  {m.moduleId ? ` · module ${m.moduleId.slice(0, 8)}` : ''}
+                </span>
+                <div className="flex items-center gap-1.5">
+                  {canManageRoles && !isTargetOwner && (
+                    <select
+                      aria-label={`Change role for ${m.displayName}`}
+                      value={m.role}
+                      disabled={busy}
+                      onChange={async (e) => {
+                        const nextRole = e.target.value as Role
+                        setBusy(true)
+                        setError(null)
+                        try {
+                          await props.api.updateMemberRole(props.workspaceId, m.membershipId, nextRole)
+                          setNotice(`Updated ${m.displayName} → ${nextRole}.`)
+                          await props.onUpdated()
+                        } catch (err) {
+                          setError(formatErrorSentence(err))
+                        } finally {
+                          setBusy(false)
+                        }
+                      }}
+                      className="rounded border px-1.5 py-0.5 text-xs"
+                      style={{ backgroundColor: 'var(--surface-2)', borderColor: 'var(--border)', color: 'var(--text-primary)' }}
+                    >
+                      {props.currentRole === 'owner' && <option value="admin">🛡️ Admin</option>}
+                      <option value="maintainer">Maintainer</option>
+                      <option value="member">Member</option>
+                      <option value="viewer">Viewer</option>
+                    </select>
+                  )}
+                  {!isTargetOwner && (
+                    <button
+                      type="button"
+                      disabled={busy}
+                      onClick={() => void props.api.removeMember(props.workspaceId, m.membershipId).then(props.onUpdated).catch((e) => setError(formatErrorSentence(e)))}
+                      className="px-2 py-0.5 rounded border text-xs cursor-pointer"
+                      style={{ borderColor: 'var(--border)', color: 'var(--danger)' }}
+                    >
+                      Remove
+                    </button>
+                  )}
+                </div>
+              </li>
+            )
+          })}
         </ul>
 
         <div className="grid grid-cols-1 md:grid-cols-2 gap-4 pt-2">

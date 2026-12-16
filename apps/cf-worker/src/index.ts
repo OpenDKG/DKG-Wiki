@@ -782,6 +782,7 @@ export default {
           id: principal.id,
           kind: principal.kind,
           name: principal.name,
+          displayName: principal.name,
           status: principal.status,
           meta: safeJsonParse(principal.meta_json, {})
         },
@@ -792,6 +793,28 @@ export default {
           role: m.role
         }))
       })
+    }
+
+    if (pathname === '/api/v1/profile' && request.method === 'PATCH') {
+      const body = await readJson(request)
+      const nextName = String(body.displayName ?? body.name ?? '').trim().slice(0, 64)
+      if (nextName.length < 2) {
+        return problem(400, 'invalid_name', 'Display name must be at least 2 characters.')
+      }
+      await env.DB.prepare(`UPDATE principals SET name = ? WHERE id = ?`).bind(nextName, principal.id).run()
+      await env.DB.prepare(`UPDATE group_messages SET author_name = ? WHERE author_id = ?`).bind(nextName, principal.id).run()
+      const scope = await getDefaultScope(env, principal.id)
+      if (scope) {
+        await appendLedger(env, {
+          workspaceId: scope.workspace.id,
+          actor: { ...principal, name: nextName },
+          action: 'profile.renamed',
+          targetType: 'principal',
+          targetId: principal.id,
+          summary: `${principal.name} changed display name to "${nextName}"`
+        })
+      }
+      return json({ ok: true, id: principal.id, displayName: nextName })
     }
 
     if (pathname === '/api/v1/workspaces' && request.method === 'GET') {
@@ -839,7 +862,7 @@ export default {
         return json({ id, workspaceId: wsId, slug, name, createdAt: now }, 201)
       }
 
-      if (sub === 'members' && request.method === 'GET') {
+      if (sub === 'members' && segments.length === 5 && request.method === 'GET') {
         const rows = await env.DB.prepare(
           `SELECT m.id AS membership_id, m.role, p.* FROM memberships m JOIN principals p ON p.id = m.principal_id WHERE m.workspace_id = ?`
         )
@@ -859,6 +882,54 @@ export default {
             createdAt: r.created_at
           }))
         })
+      }
+
+      if (sub === 'members' && segments[5] && request.method === 'PATCH') {
+        if (role !== 'owner' && role !== 'admin') {
+          return problem(403, 'forbidden', 'Only the Workspace Owner or Admin can change member roles.')
+        }
+        const membershipId = decodeURIComponent(segments[5])
+        const target = await env.DB.prepare(
+          `SELECT id, principal_id, role FROM memberships WHERE id = ? AND workspace_id = ? LIMIT 1`
+        )
+          .bind(membershipId, wsId)
+          .first<{ id: string; principal_id: string; role: string }>()
+        if (!target) return problem(404, 'not_found', 'Member not found.')
+        if (target.role === 'owner') {
+          return problem(403, 'owner_protected', 'The Workspace Owner role cannot be changed.')
+        }
+        const body = await readJson(request)
+        const nextRole = String(body.role ?? '').trim().toLowerCase()
+        const allowedRoles = role === 'owner' ? ['admin', 'maintainer', 'member', 'viewer'] : ['maintainer', 'member', 'viewer']
+        if (!allowedRoles.includes(nextRole)) {
+          return problem(400, 'invalid_role', `Role must be one of: ${allowedRoles.join(', ')}.`)
+        }
+        await env.DB.prepare(`UPDATE memberships SET role = ? WHERE id = ?`).bind(nextRole, membershipId).run()
+        await appendLedger(env, {
+          workspaceId: wsId,
+          actor: principal,
+          action: 'member.role_changed',
+          targetType: 'membership',
+          targetId: membershipId,
+          summary: `${principal.name} set member role to ${nextRole}`
+        })
+        return json({ ok: true, membershipId, role: nextRole })
+      }
+
+      if (sub === 'members' && segments[5] && request.method === 'DELETE') {
+        if (role !== 'owner' && role !== 'admin') {
+          return problem(403, 'forbidden', 'Only Owners and Admins can remove members.')
+        }
+        const membershipId = decodeURIComponent(segments[5])
+        const target = await env.DB.prepare(
+          `SELECT id, role FROM memberships WHERE id = ? AND workspace_id = ? LIMIT 1`
+        )
+          .bind(membershipId, wsId)
+          .first<{ id: string; role: string }>()
+        if (!target) return problem(404, 'not_found', 'Member not found.')
+        if (target.role === 'owner') return problem(403, 'owner_protected', 'Cannot remove the Workspace Owner.')
+        await env.DB.prepare(`DELETE FROM memberships WHERE id = ?`).bind(membershipId).run()
+        return json({ removed: true })
       }
 
       if (sub === 'tree' && request.method === 'GET') {

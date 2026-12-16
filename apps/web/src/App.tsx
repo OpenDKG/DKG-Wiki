@@ -886,11 +886,21 @@ export function App() {
             <SettingsView
               api={api}
               activeToken={token ?? ''}
+              currentDisplayName={session.principal.displayName}
+              currentRole={
+                members.find((m) => m.principalId === session.principal.id)?.role ??
+                session.memberships.find((m) => m.workspaceId === selectedWorkspaceId)?.role
+              }
               workspaceId={selectedWorkspaceId}
               projectId={selectedProjectId}
               members={members}
               projects={projects}
               modules={modules}
+              onProfileUpdated={(newDisplayName) => {
+                setSession((prev) =>
+                  prev ? { ...prev, principal: { ...prev.principal, displayName: newDisplayName } } : prev
+                )
+              }}
               onUpdated={refreshWorkspace}
             />
           )}

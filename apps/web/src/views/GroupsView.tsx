@@ -561,6 +561,10 @@ export function GroupsView(props: GroupsViewProps) {
                 filteredMessages.map((msg) => {
                   const isAgent = msg.authorKind === 'agent'
                   const reactionEntries = Object.entries(msg.reactions ?? {}).filter(([, actors]) => actors.length > 0)
+                  const authorMember = props.members.find(
+                    (m) => m.principalId === msg.authorId || m.displayName === msg.authorName
+                  )
+                  const authorRole = authorMember?.role
                   return (
                     <article
                       key={msg.id}
@@ -593,6 +597,22 @@ export function GroupsView(props: GroupsViewProps) {
                             {isAgent ? 'AI Agent' : 'Human'}
                           </span>
                           <span className="text-xs font-semibold">{msg.authorName}</span>
+                          {authorRole === 'owner' && (
+                            <span
+                              className="px-1.5 py-0.5 rounded text-[10px] font-semibold border"
+                              style={{ borderColor: '#f59e0b', color: '#fbbf24', backgroundColor: 'rgba(245, 158, 11, 0.14)' }}
+                            >
+                              👑 Owner
+                            </span>
+                          )}
+                          {authorRole === 'admin' && (
+                            <span
+                              className="px-1.5 py-0.5 rounded text-[10px] font-semibold border"
+                              style={{ borderColor: 'var(--accent)', color: 'var(--accent)', backgroundColor: 'rgba(99, 102, 241, 0.14)' }}
+                            >
+                              🛡️ Admin
+                            </span>
+                          )}
                           <span className="text-[10px]" style={{ color: 'var(--text-disabled)' }}>
                             {new Date(msg.createdAt).toLocaleString()}
                           </span>
@@ -750,7 +770,14 @@ export function GroupsView(props: GroupsViewProps) {
               {humanRoster.map((m) => (
                 <div key={m.id} className="flex items-center justify-between gap-2 px-2 py-1 rounded" style={{ backgroundColor: 'var(--surface-2)' }}>
                   <span className="truncate font-medium">{m.displayName}</span>
-                  <span className="text-[10px]" style={{ color: 'var(--text-disabled)' }}>{m.role ?? 'member'}</span>
+                  <span
+                    className="text-[10px] font-semibold"
+                    style={{
+                      color: m.role === 'owner' ? '#fbbf24' : m.role === 'admin' ? 'var(--accent)' : 'var(--text-disabled)'
+                    }}
+                  >
+                    {m.role === 'owner' ? '👑 Owner' : m.role === 'admin' ? '🛡️ Admin' : m.role ?? 'member'}
+                  </span>
                 </div>
               ))}
             </div>

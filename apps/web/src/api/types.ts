@@ -10,7 +10,7 @@ import type {
 
 export type { LinkRelation, NodeEnvelope, NodeLink, NodeRevision, NodeType, SmartCardLabel }
 
-export type Role = 'viewer' | 'member' | 'maintainer' | 'admin'
+export type Role = 'viewer' | 'member' | 'maintainer' | 'admin' | 'owner'
 
 export interface SessionInfo {
   principal: {
