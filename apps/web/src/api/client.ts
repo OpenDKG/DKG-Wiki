@@ -530,6 +530,13 @@ export class ApiClient {
     })
   }
 
+  renameAgent(agentId: string, displayName: string): Promise<{ ok: boolean; id: string; displayName: string }> {
+    return this.request(`/api/v1/agents/${encodeURIComponent(agentId)}`, {
+      method: 'PATCH',
+      body: JSON.stringify({ displayName })
+    })
+  }
+
   revokeAgent(agentId: string): Promise<{ revoked: boolean }> {
     return this.request(`/api/v1/agents/${encodeURIComponent(agentId)}`, { method: 'DELETE' })
   }

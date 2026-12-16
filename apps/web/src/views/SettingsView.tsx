@@ -30,6 +30,8 @@ export function SettingsView(props: SettingsViewProps) {
   const [issuedInviteToken, setIssuedInviteToken] = useState<string | null>(null)
   const [acceptToken, setAcceptToken] = useState('')
   const [agentName, setAgentName] = useState('')
+  const [editingAgentId, setEditingAgentId] = useState<string | null>(null)
+  const [editingAgentName, setEditingAgentName] = useState('')
   const [agentTokenOut, setAgentTokenOut] = useState<string | null>(null)
   const [projectName, setProjectName] = useState('')
   const [projectSlug, setProjectSlug] = useState('')
@@ -744,6 +746,54 @@ export function SettingsView(props: SettingsViewProps) {
                     <span>· {agent.status}</span>
                     <span>· {agent.role}</span>
                   </div>
+                  {editingAgentId === agent.id && (
+                    <form
+                      onSubmit={async (e) => {
+                        e.preventDefault()
+                        const trimmed = editingAgentName.trim()
+                        if (trimmed.length < 2) return
+                        setBusy(true)
+                        setError(null)
+                        try {
+                          await props.api.renameAgent(agent.id, trimmed)
+                          setAgents((prev) => prev.map((a) => (a.id === agent.id ? { ...a, displayName: trimmed } : a)))
+                          setEditingAgentId(null)
+                          setNotice(`Renamed agent to "${trimmed}".`)
+                          await props.onUpdated()
+                        } catch (err) {
+                          setError(formatErrorSentence(err))
+                        } finally {
+                          setBusy(false)
+                        }
+                      }}
+                      className="flex items-center gap-1.5 pt-1"
+                    >
+                      <input
+                        type="text"
+                        value={editingAgentName}
+                        onChange={(e) => setEditingAgentName(e.target.value)}
+                        placeholder="New agent name…"
+                        className="rounded border px-2 py-0.5 text-xs"
+                        style={{ backgroundColor: 'var(--surface-2)', borderColor: 'var(--border)', color: 'var(--text-primary)' }}
+                      />
+                      <button
+                        type="submit"
+                        disabled={busy || editingAgentName.trim().length < 2}
+                        className="px-2 py-0.5 rounded text-xs font-medium text-white cursor-pointer disabled:opacity-50"
+                        style={{ backgroundColor: 'var(--accent)' }}
+                      >
+                        Save
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => setEditingAgentId(null)}
+                        className="px-2 py-0.5 rounded border text-xs cursor-pointer"
+                        style={{ borderColor: 'var(--border)', color: 'var(--text-secondary)' }}
+                      >
+                        Cancel
+                      </button>
+                    </form>
+                  )}
                   <div className="text-[11px]" style={{ color: 'var(--text-secondary)' }}>
                     Last heartbeat:{' '}
                     {agent.lastHeartbeatAt ? new Date(agent.lastHeartbeatAt).toLocaleString() : 'never'}
@@ -752,6 +802,18 @@ export function SettingsView(props: SettingsViewProps) {
                   </div>
                 </div>
                 <div className="flex gap-2">
+                  <button
+                    type="button"
+                    disabled={busy}
+                    onClick={() => {
+                      setEditingAgentId(agent.id)
+                      setEditingAgentName(agent.displayName)
+                    }}
+                    className="px-2 py-0.5 rounded border cursor-pointer"
+                    style={{ borderColor: 'var(--border)' }}
+                  >
+                    Rename
+                  </button>
                   <button
                     type="button"
                     disabled={busy}

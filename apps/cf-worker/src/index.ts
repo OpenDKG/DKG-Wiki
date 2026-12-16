@@ -1760,7 +1760,7 @@ export default {
         return problem(403, 'forbidden', 'Only Owners and Admins can create AI agents.')
       }
       const agentId = uid('agt')
-      const name = String(body.name || 'AI Agent').trim()
+      const name = String(body.displayName || body.name || 'AI Agent').trim() || 'AI Agent'
       const now = new Date().toISOString()
       await env.DB.prepare(
         `INSERT INTO principals (id, kind, name, status, meta_json, created_at) VALUES (?, 'agent', ?, 'active', '{}', ?)`
@@ -1776,7 +1776,55 @@ export default {
       await env.DB.prepare(`INSERT INTO tokens (token_hash, principal_id, label, created_at) VALUES (?, ?, ?, ?)`)
         .bind(await sha256Hex(token), agentId, `agent:${name}`, now)
         .run()
-      return json({ id: agentId, name, kind: 'agent', token, mcpUrl: `${url.origin}/mcp` }, 201)
+      return json({ id: agentId, name, displayName: name, kind: 'agent', token, mcpUrl: `${url.origin}/mcp` }, 201)
+    }
+
+    // /api/v1/agents/:agentId (PATCH rename, POST /token, DELETE revoke)
+    if (segments[0] === 'api' && segments[1] === 'v1' && segments[2] === 'agents' && segments[3]) {
+      const agentId = decodeURIComponent(segments[3])
+      const mem = await env.DB.prepare(`SELECT workspace_id FROM memberships WHERE principal_id = ? LIMIT 1`)
+        .bind(agentId)
+        .first<{ workspace_id: string }>()
+      if (!mem) return problem(404, 'not_found', 'Agent not found.')
+      const role = await getMemberRole(env, mem.workspace_id, principal.id)
+      if (role !== 'owner' && role !== 'admin') {
+        return problem(403, 'forbidden', 'Only Owners and Admins can manage AI agents.')
+      }
+
+      if (segments.length === 4 && request.method === 'PATCH') {
+        const body = await readJson(request)
+        const nextName = String(body.displayName ?? body.name ?? '').trim().slice(0, 64)
+        if (nextName.length < 2) {
+          return problem(400, 'invalid_name', 'Agent display name must be at least 2 characters.')
+        }
+        await env.DB.prepare(`UPDATE principals SET name = ? WHERE id = ? AND kind = 'agent'`).bind(nextName, agentId).run()
+        await env.DB.prepare(`UPDATE group_messages SET author_name = ? WHERE author_id = ?`).bind(nextName, agentId).run()
+        await appendLedger(env, {
+          workspaceId: mem.workspace_id,
+          actor: principal,
+          action: 'agent.renamed',
+          targetType: 'agent',
+          targetId: agentId,
+          summary: `${principal.name} renamed AI agent to "${nextName}"`
+        })
+        return json({ ok: true, id: agentId, displayName: nextName })
+      }
+
+      if (segments[4] === 'token' && request.method === 'POST') {
+        const token = generateToken()
+        const now = new Date().toISOString()
+        await env.DB.prepare(`INSERT INTO tokens (token_hash, principal_id, label, created_at) VALUES (?, ?, ?, ?)`)
+          .bind(await sha256Hex(token), agentId, `agent:${agentId}`, now)
+          .run()
+        return json({ token, mcpUrl: `${url.origin}/mcp` }, 201)
+      }
+
+      if (segments.length === 4 && request.method === 'DELETE') {
+        await env.DB.prepare(`UPDATE principals SET status = 'revoked' WHERE id = ? AND kind = 'agent'`).bind(agentId).run()
+        await env.DB.prepare(`DELETE FROM tokens WHERE principal_id = ?`).bind(agentId).run()
+        await env.DB.prepare(`DELETE FROM memberships WHERE principal_id = ?`).bind(agentId).run()
+        return json({ revoked: true })
+      }
     }
 
     // -------------------------------------------------------------------------
