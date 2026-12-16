@@ -1567,6 +1567,19 @@ export class ApiClient {
     })
   }
 
+  connectGithubToken(token: string): Promise<GithubConnectionDto> {
+    return this.request('/api/v1/github/connection', {
+      method: 'POST',
+      body: JSON.stringify({ token })
+    })
+  }
+
+  disconnectGithub(): Promise<GithubConnectionDto> {
+    return this.request('/api/v1/github/connection', {
+      method: 'DELETE'
+    })
+  }
+
   chiefDispatch(input: {
     workspaceId: string
     projectId: string
@@ -1691,7 +1704,7 @@ export class ApiClient {
 
 export interface GithubConnectionDto {
   authenticated: boolean
-  mode: 'env-token' | 'gh-cli' | 'public-only'
+  mode: 'env-token' | 'gh-cli' | 'user-token' | 'public-only'
   agentGithubMode?: 'read_stage' | 'branch_pr' | 'direct_push'
   canPush: boolean
   login: string | null

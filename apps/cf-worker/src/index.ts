@@ -2968,35 +2968,168 @@ export default {
     }
 
     // -------------------------------------------------------------------------
-    // GitHub & Remaining Compatible Endpoints (Exact DTO Shapes + Live Browser)
+    // GitHub & Remaining Compatible Endpoints (Per-User Auth + Live Browser/Push)
     // -------------------------------------------------------------------------
     if (pathname.startsWith('/api/v1/github/')) {
       const scope = await getDefaultScope(env, principal.id)
       const wsId = url.searchParams.get('workspaceId') || scope?.workspace.id || ''
+
+      const loadUserGh = async (): Promise<{
+        github_login: string
+        access_token: string
+        agent_github_mode: string
+      } | null> => {
+        try {
+          return await env.DB.prepare(
+            `SELECT github_login, access_token, agent_github_mode FROM github_user_tokens WHERE principal_id = ? LIMIT 1`
+          )
+            .bind(principal.id)
+            .first<{ github_login: string; access_token: string; agent_github_mode: string }>()
+        } catch {
+          return null
+        }
+      }
+
       if (pathname === '/api/v1/github/connection') {
+        if (request.method === 'POST') {
+          const body = await readJson(request)
+          const rawToken = String(body.token || '').trim()
+          if (!rawToken || rawToken.length < 10) {
+            return problem(400, 'invalid_token', 'Paste a valid GitHub Personal Access Token (ghp_... or github_pat_...).')
+          }
+          try {
+            const ghUserRes = await fetch('https://api.github.com/user', {
+              headers: {
+                Accept: 'application/vnd.github+json',
+                Authorization: `Bearer ${rawToken}`,
+                'User-Agent': 'OpenDKG-Workspace-Cloudflare'
+              }
+            })
+            if (!ghUserRes.ok) {
+              return problem(
+                401,
+                'github_auth_failed',
+                `GitHub rejected this token (HTTP ${ghUserRes.status}). Make sure the token is active and has repo access.`
+              )
+            }
+            const ghUser = (await ghUserRes.json()) as { login?: string }
+            const login = String(ghUser.login || '').trim()
+            if (!login) {
+              return problem(401, 'github_auth_failed', 'Could not resolve GitHub username from token.')
+            }
+            const now = new Date().toISOString()
+            const existing = await loadUserGh()
+            const mode = existing?.agent_github_mode || 'read_stage'
+            await env.DB.prepare(
+              `INSERT INTO github_user_tokens (principal_id, github_login, access_token, agent_github_mode, updated_at)
+               VALUES (?, ?, ?, ?, ?)
+               ON CONFLICT(principal_id) DO UPDATE SET
+                 github_login = excluded.github_login,
+                 access_token = excluded.access_token,
+                 updated_at = excluded.updated_at`
+            )
+              .bind(principal.id, login, rawToken, mode, now)
+              .run()
+            return json({
+              authenticated: true,
+              connected: true,
+              login,
+              mode: 'user-token',
+              canPush: true,
+              agentGithubMode: mode
+            })
+          } catch (err) {
+            return problem(502, 'github_network_error', `Could not verify token with GitHub: ${String(err)}`)
+          }
+        }
+
+        if (request.method === 'DELETE') {
+          try {
+            await env.DB.prepare(`DELETE FROM github_user_tokens WHERE principal_id = ?`).bind(principal.id).run()
+          } catch {
+            // ignore if table empty
+          }
+          return json({
+            authenticated: false,
+            connected: false,
+            login: null,
+            mode: 'public-only',
+            canPush: false,
+            agentGithubMode: 'read_stage'
+          })
+        }
+
         if (request.method === 'PATCH') {
           const body = await readJson(request)
           const mode =
             body.agentGithubMode === 'branch_pr' || body.agentGithubMode === 'direct_push'
               ? body.agentGithubMode
               : 'read_stage'
-          return json({ authenticated: false, connected: false, login: null, mode: 'public', agentGithubMode: mode })
+          const existing = await loadUserGh()
+          if (existing) {
+            await env.DB.prepare(
+              `UPDATE github_user_tokens SET agent_github_mode = ?, updated_at = ? WHERE principal_id = ?`
+            )
+              .bind(mode, new Date().toISOString(), principal.id)
+              .run()
+            return json({
+              authenticated: true,
+              connected: true,
+              login: existing.github_login,
+              mode: 'user-token',
+              canPush: true,
+              agentGithubMode: mode
+            })
+          }
+          return json({
+            authenticated: false,
+            connected: false,
+            login: null,
+            mode: 'public-only',
+            canPush: false,
+            agentGithubMode: mode
+          })
         }
-        return json({ authenticated: false, connected: false, login: null, mode: 'public', agentGithubMode: 'read_stage' })
+
+        const existing = await loadUserGh()
+        if (existing) {
+          return json({
+            authenticated: true,
+            connected: true,
+            login: existing.github_login,
+            mode: 'user-token',
+            canPush: true,
+            agentGithubMode: existing.agent_github_mode || 'read_stage'
+          })
+        }
+        return json({
+          authenticated: false,
+          connected: false,
+          login: null,
+          mode: 'public-only',
+          canPush: false,
+          agentGithubMode: 'read_stage'
+        })
       }
       if (pathname === '/api/v1/github/capabilities') {
+        const existing = await loadUserGh()
+        const caps = existing
+          ? ['repo:read', 'files:browse', 'files:import_to_wiki', 'files:push_commit']
+          : ['repo:read', 'files:browse', 'files:import_to_wiki']
         return json({
           enabled: true,
-          configured: false,
-          items: ['repo:read', 'files:browse', 'files:import_to_wiki'],
-          actions: ['browse', 'import'],
-          allowedActions: ['browse', 'import']
+          configured: Boolean(existing),
+          items: caps,
+          actions: existing ? ['browse', 'import', 'push'] : ['browse', 'import'],
+          allowedActions: existing ? ['browse', 'import', 'push'] : ['browse', 'import']
         })
       }
       if (pathname === '/api/v1/github/reconciler/status') {
+        const existing = await loadUserGh()
+        const limit = existing ? 5000 : 60
         return json({
           workspaceId: wsId,
-          budget: { limit: 60, remaining: 60, resetAt: null, paused: false, pausedUntil: null, minRemaining: 10 },
+          budget: { limit, remaining: limit, resetAt: null, paused: false, pausedUntil: null, minRemaining: 10 },
           etagCount: 0,
           lastRunAt: null
         })
@@ -3022,20 +3155,21 @@ export default {
           ? '/' + filePath.split('/').map((seg) => encodeURIComponent(seg)).join('/')
           : ''
         const ghUrl = `https://api.github.com/repos/${repo}/contents${encodedPath}${ref ? `?ref=${encodeURIComponent(ref)}` : ''}`
+        const userGh = await loadUserGh()
+        const headers: Record<string, string> = {
+          Accept: 'application/vnd.github+json',
+          'User-Agent': 'OpenDKG-Workspace-Cloudflare'
+        }
+        if (userGh?.access_token) headers.Authorization = `Bearer ${userGh.access_token}`
         try {
-          const ghRes = await fetch(ghUrl, {
-            headers: {
-              Accept: 'application/vnd.github+json',
-              'User-Agent': 'OpenDKG-Workspace-Cloudflare'
-            }
-          })
+          const ghRes = await fetch(ghUrl, { headers })
           if (!ghRes.ok) {
             const errTxt = await ghRes.text().catch(() => '')
             return problem(
               ghRes.status === 404 ? 404 : 502,
               'github_fetch_failed',
               ghRes.status === 404
-                ? `Repository or path not found: ${repo}/${filePath || '(root)'} (${ref}). Only public repositories can be browsed in Public Read-Only mode.`
+                ? `Repository or path not found: ${repo}/${filePath || '(root)'} (${ref}).${userGh ? '' : ' Connect your GitHub account to browse private repositories.'}`
                 : `GitHub API returned HTTP ${ghRes.status}. ${errTxt.slice(0, 120)}`
             )
           }
@@ -3137,11 +3271,83 @@ export default {
         return json({ updated: false, node: mapNode(inserted!) }, 201)
       }
       if (pathname === '/api/v1/github/files/push' && request.method === 'POST') {
-        return problem(
-          400,
-          'github_push_unconfigured',
-          'Direct GitHub push is disabled in Public Read-Only cloud mode. Import the file into Wiki, edit it with your team, or use local Desktop Workspace with gh auth to push commits.'
-        )
+        const userGh = await loadUserGh()
+        if (!userGh?.access_token) {
+          return problem(
+            401,
+            'github_not_connected',
+            'Connect your GitHub account first (click "Connect GitHub" above) to push commits under your GitHub login.'
+          )
+        }
+        const body = await readJson(request)
+        const targetWsId = String(body.workspaceId || wsId)
+        const repo = String(body.repo || '').trim()
+        const filePath = String(body.path || '').replace(/^\/+|\/+$/g, '')
+        const branch = String(body.branch || 'main').trim()
+        const message = String(body.message || `docs: update ${filePath}`).trim()
+        const content = String(body.content ?? '')
+        const sha = typeof body.sha === 'string' && body.sha.trim() ? body.sha.trim() : undefined
+
+        if (!/^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/.test(repo) || !filePath) {
+          return problem(400, 'invalid_input', 'Valid repository (owner/repo) and file path are required.')
+        }
+        const encodedPath = filePath.split('/').map((seg) => encodeURIComponent(seg)).join('/')
+        const ghUrl = `https://api.github.com/repos/${repo}/contents/${encodedPath}`
+        const utf8Bytes = new TextEncoder().encode(content)
+        let binary = ''
+        for (let i = 0; i < utf8Bytes.length; i++) binary += String.fromCharCode(utf8Bytes[i]!)
+        const contentBase64 = btoa(binary)
+
+        try {
+          const putPayload: Record<string, unknown> = {
+            message,
+            content: contentBase64,
+            branch
+          }
+          if (sha) putPayload.sha = sha
+          const ghRes = await fetch(ghUrl, {
+            method: 'PUT',
+            headers: {
+              Accept: 'application/vnd.github+json',
+              Authorization: `Bearer ${userGh.access_token}`,
+              'Content-Type': 'application/json',
+              'User-Agent': 'OpenDKG-Workspace-Cloudflare'
+            },
+            body: JSON.stringify(putPayload)
+          })
+          const ghData = (await ghRes.json().catch(() => ({}))) as {
+            message?: string
+            content?: { sha?: string }
+            commit?: { sha?: string; html_url?: string }
+          }
+          if (!ghRes.ok) {
+            return problem(
+              ghRes.status === 409 ? 409 : ghRes.status === 403 || ghRes.status === 401 ? ghRes.status : 502,
+              'github_push_failed',
+              ghData.message
+                ? `GitHub push failed (${ghRes.status}): ${ghData.message}`
+                : `GitHub push failed with HTTP ${ghRes.status}.`
+            )
+          }
+          if (targetWsId) {
+            await appendLedger(env, {
+              workspaceId: targetWsId,
+              actor: principal,
+              action: 'github.file_pushed',
+              targetType: 'github_file',
+              targetId: `${repo}/${filePath}`,
+              summary: `Pushed ${repo}/${filePath} (${branch}) as @${userGh.github_login}: ${message}`
+            })
+          }
+          return json({
+            ok: true,
+            newFileSha: ghData.content?.sha ?? null,
+            commitSha: ghData.commit?.sha ?? null,
+            commitUrl: ghData.commit?.html_url ?? null
+          })
+        } catch (err) {
+          return problem(502, 'github_network_error', `Could not push to GitHub: ${String(err)}`)
+        }
       }
       return json({ items: [], ok: true })
     }

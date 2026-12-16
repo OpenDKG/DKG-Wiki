@@ -27,6 +27,9 @@ export function GithubRepoBrowserCard(props: GithubRepoBrowserCardProps) {
   const [busy, setBusy] = useState(false)
   const [notice, setNotice] = useState<string | null>(null)
   const [error, setError] = useState<string | null>(null)
+  const [showConnectForm, setShowConnectForm] = useState(false)
+  const [patInput, setPatInput] = useState('')
+  const [lastCommitUrl, setLastCommitUrl] = useState<string | null>(null)
 
   useEffect(() => {
     if (props.defaultRepo) setRepo(props.defaultRepo)
@@ -107,9 +110,44 @@ export function GithubRepoBrowserCard(props: GithubRepoBrowserCardProps) {
       if (res.newFileSha) {
         setOpenFile((prev) => (prev ? { ...prev, sha: res.newFileSha!, content: editContent } : prev))
       }
+      setLastCommitUrl(res.commitUrl ?? null)
       setNotice(
-        `Pushed commit ${res.commitSha ? res.commitSha.slice(0, 7) : ''} to ${openFile.repo} (${branch}).`
+        `Pushed commit ${res.commitSha ? res.commitSha.slice(0, 7) : ''} to ${openFile.repo} (${branch})${conn?.login ? ` as @${conn.login}` : ''}.`
       )
+    } catch (err) {
+      setError(formatErrorSentence(err))
+    } finally {
+      setBusy(false)
+    }
+  }
+
+  const handleConnectGithub = async () => {
+    if (!patInput.trim() || typeof props.api.connectGithubToken !== 'function') return
+    setBusy(true)
+    setError(null)
+    setNotice(null)
+    try {
+      const updated = await props.api.connectGithubToken(patInput.trim())
+      setConn(updated)
+      setPatInput('')
+      setShowConnectForm(false)
+      setNotice(`Connected GitHub account @${updated.login}. You can now browse private repos and push commits under your account.`)
+    } catch (err) {
+      setError(formatErrorSentence(err))
+    } finally {
+      setBusy(false)
+    }
+  }
+
+  const handleDisconnectGithub = async () => {
+    if (typeof props.api.disconnectGithub !== 'function') return
+    setBusy(true)
+    setError(null)
+    setNotice(null)
+    try {
+      const updated = await props.api.disconnectGithub()
+      setConn(updated)
+      setNotice('Disconnected your GitHub account.')
     } catch (err) {
       setError(formatErrorSentence(err))
     } finally {
@@ -159,6 +197,27 @@ export function GithubRepoBrowserCard(props: GithubRepoBrowserCardProps) {
                 ? `Connected (${conn.mode}${conn.login ? ` · @${conn.login}` : ''})`
                 : 'Public Read-Only'}
             </span>
+            {conn.authenticated && conn.mode === 'user-token' ? (
+              <button
+                type="button"
+                disabled={busy}
+                onClick={() => void handleDisconnectGithub()}
+                className="px-2 py-0.5 rounded border text-[11px] cursor-pointer"
+                style={{ borderColor: 'var(--border)', color: 'var(--text-secondary)', backgroundColor: 'var(--surface-2)' }}
+              >
+                Disconnect
+              </button>
+            ) : !conn.authenticated ? (
+              <button
+                type="button"
+                disabled={busy}
+                onClick={() => setShowConnectForm((v) => !v)}
+                className="px-2 py-0.5 rounded border text-[11px] font-medium cursor-pointer"
+                style={{ borderColor: 'var(--accent)', color: 'var(--accent)', backgroundColor: 'var(--surface-2)' }}
+              >
+                {showConnectForm ? 'Cancel' : 'Connect GitHub Account'}
+              </button>
+            ) : null}
             <div className="flex items-center gap-1 text-[10px]" title="Control how AI agents connected via MCP may push to GitHub under your account">
               {(
                 [
@@ -221,8 +280,60 @@ export function GithubRepoBrowserCard(props: GithubRepoBrowserCardProps) {
         </button>
       </div>
 
+      {showConnectForm && (
+        <div
+          className="rounded-[8px] border p-3 space-y-2 text-xs"
+          style={{ backgroundColor: 'var(--surface-2)', borderColor: 'var(--accent)' }}
+        >
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <span className="font-semibold">Connect your personal GitHub account</span>
+            <a
+              href="https://github.com/settings/tokens/new?scopes=repo&description=OpenDKG+Workspace"
+              target="_blank"
+              rel="noreferrer"
+              className="underline font-medium"
+              style={{ color: 'var(--accent)' }}
+            >
+              Generate GitHub Token (repo scope) ↗
+            </a>
+          </div>
+          <p className="text-[11px]" style={{ color: 'var(--text-secondary)' }}>
+            Paste your GitHub Personal Access Token (<code>ghp_...</code> or <code>github_pat_...</code>). Stored strictly for your account so commits are pushed under your own GitHub username.
+          </p>
+          <div className="flex flex-wrap items-center gap-2">
+            <input
+              type="password"
+              value={patInput}
+              onChange={(e) => setPatInput(e.target.value)}
+              placeholder="ghp_... or github_pat_..."
+              aria-label="GitHub Personal Access Token"
+              className="flex-1 min-w-[220px] rounded-[6px] border px-2.5 py-1.5 text-xs font-mono"
+              style={{ backgroundColor: 'var(--surface-1)', borderColor: 'var(--border)', color: 'var(--text-primary)' }}
+            />
+            <button
+              type="button"
+              disabled={busy || !patInput.trim()}
+              onClick={() => void handleConnectGithub()}
+              className="px-3 py-1.5 rounded-[6px] text-xs font-medium text-white cursor-pointer disabled:opacity-50"
+              style={{ backgroundColor: 'var(--success)' }}
+            >
+              {busy ? 'Verifying…' : 'Connect Account'}
+            </button>
+          </div>
+        </div>
+      )}
+
       {error && <div className="text-xs" style={{ color: 'var(--danger)' }}>{error}</div>}
-      {notice && <div className="text-xs" style={{ color: 'var(--success)' }}>{notice}</div>}
+      {notice && (
+        <div className="text-xs flex flex-wrap items-center gap-2" style={{ color: 'var(--success)' }}>
+          <span>{notice}</span>
+          {lastCommitUrl && (
+            <a href={lastCommitUrl} target="_blank" rel="noreferrer" className="underline">
+              View commit on GitHub ↗
+            </a>
+          )}
+        </div>
+      )}
 
       {listing && (
         <div className="rounded-[8px] border overflow-hidden" style={{ borderColor: 'var(--border)' }}>
@@ -319,8 +430,8 @@ export function GithubRepoBrowserCard(props: GithubRepoBrowserCardProps) {
               disabled={busy || !conn?.canPush}
               title={
                 conn?.canPush
-                  ? 'Push this edited file directly as a commit to GitHub'
-                  : 'Sign in with `gh auth login` (as a human principal) to enable pushing commits to GitHub'
+                  ? `Push this edited file directly as a commit to GitHub${conn.login ? ` as @${conn.login}` : ''}`
+                  : 'Click "Connect GitHub Account" above to push commits under your own GitHub login'
               }
               onClick={() => void handlePushToGithub()}
               className="px-3 py-1 rounded-[6px] text-xs font-medium text-white cursor-pointer disabled:opacity-45"

@@ -269,3 +269,11 @@ CREATE TABLE IF NOT EXISTS invitations (
   expires_at TEXT NOT NULL,
   created_at TEXT NOT NULL
 );
+
+CREATE TABLE IF NOT EXISTS github_user_tokens (
+  principal_id TEXT PRIMARY KEY,
+  github_login TEXT NOT NULL,
+  access_token TEXT NOT NULL,
+  agent_github_mode TEXT NOT NULL DEFAULT 'read_stage',
+  updated_at TEXT NOT NULL
+);
