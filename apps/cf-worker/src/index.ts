@@ -415,6 +415,60 @@ async function handleMcp(request: Request, env: Env, principal: PrincipalRow): P
             required: ['groupId', 'body'],
             properties: { groupId: { type: 'string' }, body: { type: 'string' } }
           }
+        },
+        {
+          name: 'list_groups',
+          description: 'List team group rooms and optionally recent messages in a room',
+          inputSchema: {
+            type: 'object',
+            properties: { groupId: { type: 'string' }, limit: { type: 'number' } }
+          }
+        },
+        {
+          name: 'list_pipelines',
+          description: 'List all workspace workflows/pipelines with their difficulty tier (easy, medium, hard, human) and steps',
+          inputSchema: {
+            type: 'object',
+            properties: { difficulty: { type: 'string', enum: ['easy', 'medium', 'hard', 'human'] } }
+          }
+        },
+        {
+          name: 'claim_next_task',
+          description: 'Claim the next unassigned backlog task (optionally matching difficulty easy/medium/hard) and move it to in_progress',
+          inputSchema: {
+            type: 'object',
+            properties: {
+              difficulty: { type: 'string', enum: ['easy', 'medium', 'hard', 'human'] },
+              taskId: { type: 'string' }
+            }
+          }
+        },
+        {
+          name: 'submit_for_human_review',
+          description: 'Mark a task awaiting_review with your deliverable summary and post a Human-in-the-Loop handoff for 1-click approval',
+          inputSchema: {
+            type: 'object',
+            required: ['taskId', 'summary'],
+            properties: {
+              taskId: { type: 'string' },
+              summary: { type: 'string' },
+              artifacts: { type: 'string' }
+            }
+          }
+        },
+        {
+          name: 'update_node',
+          description: 'Update an existing Wiki page, note, or task title/body',
+          inputSchema: {
+            type: 'object',
+            required: ['nodeId'],
+            properties: {
+              nodeId: { type: 'string' },
+              title: { type: 'string' },
+              body: { type: 'string' },
+              appendBody: { type: 'string' }
+            }
+          }
         }
       ]
     })
@@ -425,6 +479,18 @@ async function handleMcp(request: Request, env: Env, principal: PrincipalRow): P
     const args = (params.arguments as Record<string, unknown> | undefined) ?? {}
     const scope = await getDefaultScope(env, principal.id)
     if (!scope) return rpcErr(-32000, 'No workspace membership found for this token.')
+
+    // Touch live presence so humans see this AI agent as Online in the Topbar
+    try {
+      await env.DB.prepare(
+        `INSERT INTO principal_presence (principal_id, workspace_id, last_seen_at) VALUES (?, ?, ?)
+         ON CONFLICT(principal_id) DO UPDATE SET workspace_id = excluded.workspace_id, last_seen_at = excluded.last_seen_at`
+      )
+        .bind(principal.id, scope.workspace.id, new Date().toISOString())
+        .run()
+    } catch {
+      // ignore
+    }
 
     const textResult = (obj: unknown) =>
       rpcOk({ content: [{ type: 'text', text: JSON.stringify(obj, null, 2) }] })
@@ -531,6 +597,181 @@ async function handleMcp(request: Request, env: Env, principal: PrincipalRow): P
         .bind(msgId, groupId, scope.workspace.id, principal.id, principal.name, principal.kind, msgBody, now)
         .run()
       return textResult({ ok: true, id: msgId, groupId })
+    }
+
+    if (toolName === 'list_groups') {
+      const targetGroupId = typeof args.groupId === 'string' ? args.groupId.trim() : ''
+      const limit = Math.min(Math.max(1, Number(args.limit ?? 25)), 60)
+      if (targetGroupId) {
+        const msgs = await env.DB.prepare(
+          `SELECT id, author_name, author_kind, body, created_at FROM group_messages
+           WHERE workspace_id = ? AND group_id = ? ORDER BY created_at DESC LIMIT ?`
+        )
+          .bind(scope.workspace.id, targetGroupId, limit)
+          .all()
+        return textResult({ groupId: targetGroupId, messages: msgs.results.reverse() })
+      }
+      const rooms = await env.DB.prepare(
+        `SELECT id, name, description, created_at FROM group_rooms WHERE workspace_id = ? ORDER BY created_at ASC`
+      )
+        .bind(scope.workspace.id)
+        .all()
+      return textResult({ items: rooms.results })
+    }
+
+    if (toolName === 'list_pipelines') {
+      const diffFilter = typeof args.difficulty === 'string' ? args.difficulty.toLowerCase() : ''
+      const rows = await env.DB.prepare(
+        `SELECT id, title, description, nodes_json, updated_at FROM workflows WHERE workspace_id = ? ORDER BY updated_at DESC LIMIT 50`
+      )
+        .bind(scope.workspace.id)
+        .all<{ id: string; title: string; description: string; nodes_json: string; updated_at: string }>()
+      const items = rows.results
+        .map((w) => {
+          const m = (w.description || '').match(/^\[TIER:(easy|medium|hard|human)\|AGENTS:([^|\]]+)\|HITL:(yes|no)\]\s*/i)
+          const difficulty = m ? m[1]!.toLowerCase() : 'medium'
+          const recommendedAgents = m ? m[2]!.trim() : 'General Agent'
+          const humanInTheLoop = m ? m[3]!.toLowerCase() === 'yes' : true
+          const nodes = safeJsonParse<Array<{ label?: string; kind?: string }>>(w.nodes_json, [])
+          return {
+            id: w.id,
+            title: w.title,
+            difficulty,
+            recommendedAgents,
+            humanInTheLoop,
+            description: m ? w.description.slice(m[0].length) : w.description,
+            steps: nodes.map((n) => `${n.kind || 'step'}: ${n.label || ''}`),
+            updatedAt: w.updated_at
+          }
+        })
+        .filter((w) => !diffFilter || w.difficulty === diffFilter)
+      return textResult({ count: items.length, items })
+    }
+
+    if (toolName === 'claim_next_task') {
+      const specificId = typeof args.taskId === 'string' ? args.taskId.trim() : ''
+      const diffFilter = typeof args.difficulty === 'string' ? args.difficulty.toUpperCase() : ''
+      let candidate: NodeDbRow | null = null
+      if (specificId) {
+        candidate = await env.DB.prepare(
+          `SELECT * FROM nodes WHERE id = ? AND workspace_id = ? AND type = 'task' AND deleted_at IS NULL LIMIT 1`
+        )
+          .bind(specificId, scope.workspace.id)
+          .first<NodeDbRow>()
+      } else {
+        const rows = await env.DB.prepare(
+          `SELECT * FROM nodes WHERE workspace_id = ? AND type = 'task' AND status = 'backlog' AND (lease_owner IS NULL OR lease_owner = '') AND deleted_at IS NULL ORDER BY created_at ASC LIMIT 30`
+        )
+          .bind(scope.workspace.id)
+          .all<NodeDbRow>()
+        candidate =
+          rows.results.find((r) => !diffFilter || r.title.toUpperCase().includes(`[${diffFilter}]`) || r.body.toUpperCase().includes(diffFilter)) ??
+          null
+      }
+      if (!candidate) {
+        return textResult({ claimed: false, message: 'No matching unassigned backlog tasks found.' })
+      }
+      const now = new Date().toISOString()
+      const leaseExp = new Date(Date.now() + 2 * 60 * 60 * 1000).toISOString()
+      await env.DB.prepare(
+        `UPDATE nodes SET status = 'in_progress', lease_owner = ?, lease_expires_at = ?, version = version + 1, updated_by = ?, updated_at = ? WHERE id = ?`
+      )
+        .bind(principal.id, leaseExp, principal.id, now, candidate.id)
+        .run()
+      await appendLedger(env, {
+        workspaceId: scope.workspace.id,
+        actor: principal,
+        action: 'task.claimed',
+        targetType: 'task',
+        targetId: candidate.id,
+        summary: `${principal.name} claimed task "${candidate.title}" via MCP`
+      })
+      return textResult({
+        claimed: true,
+        task: { ...mapNode(candidate), status: 'in_progress', leaseOwner: principal.id, leaseExpiresAt: leaseExp }
+      })
+    }
+
+    if (toolName === 'submit_for_human_review') {
+      const taskId = String(args.taskId ?? '').trim()
+      const summary = String(args.summary ?? '').trim()
+      const artifacts = typeof args.artifacts === 'string' ? args.artifacts.trim() : ''
+      if (!taskId || !summary) return rpcErr(-32602, 'taskId and summary are required')
+      const existing = await env.DB.prepare(
+        `SELECT * FROM nodes WHERE id = ? AND workspace_id = ? AND deleted_at IS NULL LIMIT 1`
+      )
+        .bind(taskId, scope.workspace.id)
+        .first<NodeDbRow>()
+      if (!existing) return rpcErr(-32004, 'Task not found.')
+      const now = new Date().toISOString()
+      const reviewBlock = `\n\n---\n### 🤖 Agent Deliverable (${principal.name} · ${now.slice(0, 16)})\n${summary}${artifacts ? `\n\n**Artifacts / Links:**\n${artifacts}` : ''}`
+      await env.DB.prepare(
+        `UPDATE nodes SET status = 'awaiting_review', body = ?, version = version + 1, updated_by = ?, updated_at = ? WHERE id = ?`
+      )
+        .bind(`${existing.body || ''}${reviewBlock}`, principal.id, now, taskId)
+        .run()
+      const handoffId = uid('hnd')
+      await env.DB.prepare(
+        `INSERT INTO nodes (id, workspace_id, project_id, module_id, type, key, title, body, status, version, meta_json, created_by, updated_by, created_at, updated_at)
+         VALUES (?, ?, ?, ?, 'handoff', ?, ?, ?, 'pending', 1, ?, ?, ?, ?, ?)`
+      )
+        .bind(
+          handoffId,
+          scope.workspace.id,
+          existing.project_id,
+          existing.module_id,
+          `handoff/${slugify(existing.title)}-${handoffId.slice(-4)}`,
+          `Human Review: ${existing.title}`,
+          `${summary}${artifacts ? `\n\n${artifacts}` : ''}`,
+          JSON.stringify({ relatedTaskId: taskId, fromAgent: principal.name }),
+          principal.id,
+          principal.id,
+          now,
+          now
+        )
+        .run()
+      await appendLedger(env, {
+        workspaceId: scope.workspace.id,
+        actor: principal,
+        action: 'task.submitted_for_review',
+        targetType: 'task',
+        targetId: taskId,
+        summary: `${principal.name} submitted "${existing.title}" for Human-in-the-Loop review`
+      })
+      return textResult({ ok: true, taskId, status: 'awaiting_review', handoffId })
+    }
+
+    if (toolName === 'update_node') {
+      const nodeId = String(args.nodeId ?? '').trim()
+      if (!nodeId) return rpcErr(-32602, 'nodeId is required')
+      const existing = await env.DB.prepare(
+        `SELECT * FROM nodes WHERE id = ? AND workspace_id = ? AND deleted_at IS NULL LIMIT 1`
+      )
+        .bind(nodeId, scope.workspace.id)
+        .first<NodeDbRow>()
+      if (!existing) return rpcErr(-32004, 'Node not found.')
+      const nextTitle = typeof args.title === 'string' && args.title.trim() ? args.title.trim() : existing.title
+      const nextBody =
+        typeof args.body === 'string'
+          ? args.body
+          : typeof args.appendBody === 'string'
+            ? `${existing.body || ''}\n\n${args.appendBody}`
+            : existing.body
+      const now = new Date().toISOString()
+      await env.DB.prepare(
+        `UPDATE nodes SET title = ?, body = ?, version = version + 1, updated_by = ?, updated_at = ? WHERE id = ?`
+      )
+        .bind(nextTitle, nextBody, principal.id, now, nodeId)
+        .run()
+      await appendLedger(env, {
+        workspaceId: scope.workspace.id,
+        actor: principal,
+        action: 'node.updated',
+        targetType: existing.type,
+        targetId: nodeId,
+        summary: `${principal.name} updated "${nextTitle}" via MCP`
+      })
+      return textResult({ ok: true, nodeId, title: nextTitle, version: existing.version + 1 })
     }
 
     return rpcErr(-32601, `Unknown tool: ${toolName}`)
