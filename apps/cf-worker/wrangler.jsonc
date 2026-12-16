@@ -1,0 +1,31 @@
+{
+  "$schema": "https://raw.githubusercontent.com/cloudflare/workers-sdk/main/packages/wrangler/config-schema.json",
+  "name": "opendkg-workspace",
+  "main": "dist/index.js",
+  "compatibility_date": "2026-10-15",
+  "routes": [
+    {
+      "pattern": "workspace.opendkg.org",
+      "custom_domain": true
+    }
+  ],
+  "assets": {
+    "directory": "../web/dist",
+    "binding": "ASSETS",
+    "not_found_handling": "single-page-application",
+    "run_worker_first": ["/api/*", "/mcp", "/healthz", "/readyz"]
+  },
+  "d1_databases": [
+    {
+      "binding": "DB",
+      "database_name": "opendkg-workspace-db",
+      "database_id": "ebb5529d-e4bb-4cf7-a4fe-36d5ee439aa3"
+    }
+  ],
+  "vars": {
+    "WORKSPACE_VERSION": "1.1.1",
+    "ALLOW_PUBLIC_REGISTER": "false",
+    "RELAY_URL": "https://relay.opendkg.org",
+    "AUTH_REGISTRY_URL": "https://auth.opendkg.org"
+  }
+}

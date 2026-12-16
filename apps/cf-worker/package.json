@@ -1,0 +1,12 @@
+{
+  "name": "@opendkg/cf-worker",
+  "version": "1.1.1",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "build": "tsc -p tsconfig.json",
+    "typecheck": "tsc -p tsconfig.json --noEmit",
+    "deploy": "wrangler deploy",
+    "db:migrate": "wrangler d1 execute opendkg-workspace-db --remote --file=schema.sql"
+  }
+}
