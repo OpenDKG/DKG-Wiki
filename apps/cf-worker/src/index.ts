@@ -1087,9 +1087,9 @@ export default {
         .bind(uid('mem'), inv.workspace_id, agentId, inv.role || 'member', now)
         .run()
       await env.DB.prepare(
-        `INSERT INTO tokens (id, principal_id, token_hash, label, created_at) VALUES (?, ?, ?, ?, ?)`
+        `INSERT INTO tokens (token_hash, principal_id, label, created_at) VALUES (?, ?, ?, ?)`
       )
-        .bind(uid('tok'), agentId, bearerHash, `agent-invite:${agentName}`, now)
+        .bind(bearerHash, agentId, `agent-invite:${agentName}`, now)
         .run()
       await env.DB.prepare(`UPDATE invitations SET accepted_at = ? WHERE id = ?`).bind(now, inv.id).run()
       await env.DB.prepare(
