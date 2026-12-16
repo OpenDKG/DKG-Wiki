@@ -879,12 +879,12 @@ export default {
         const invHash = await sha256Hex(inviteTokenRaw)
         const inv = await env.DB.prepare(
           `SELECT id, workspace_id, role, expires_at FROM invitations
-           WHERE token_hash = ? AND accepted_at IS NULL AND revoked_at IS NULL LIMIT 1`
+           WHERE token_hash = ? AND revoked_at IS NULL LIMIT 1`
         )
           .bind(invHash)
           .first<{ id: string; workspace_id: string; role: string; expires_at: string }>()
         if (!inv) {
-          return problem(400, 'invalid_invitation', 'That invite code is invalid, revoked, or already used.')
+          return problem(400, 'invalid_invitation', 'That invite code is invalid or revoked.')
         }
         if (inv.expires_at < new Date().toISOString()) {
           return problem(410, 'expired_invitation', 'That invite code has expired. Ask the Owner/Admin for a new one.')
@@ -1058,12 +1058,12 @@ export default {
       const invHash = await sha256Hex(inviteTokenRaw)
       const inv = await env.DB.prepare(
         `SELECT id, workspace_id, role, expires_at FROM invitations
-         WHERE token_hash = ? AND accepted_at IS NULL AND revoked_at IS NULL LIMIT 1`
+         WHERE token_hash = ? AND revoked_at IS NULL LIMIT 1`
       )
         .bind(invHash)
         .first<{ id: string; workspace_id: string; role: string; expires_at: string }>()
       if (!inv) {
-        return problem(404, 'invalid_invitation', 'Invite code is invalid, revoked, or already used.')
+        return problem(404, 'invalid_invitation', 'Invite code is invalid or revoked.')
       }
       if (inv.expires_at < new Date().toISOString()) {
         return problem(410, 'expired_invitation', 'Invite code has expired.')
@@ -1369,11 +1369,11 @@ export default {
       if (!rawToken) return problem(400, 'invalid_token', 'Invitation token is required.')
       const tokenHash = await sha256Hex(rawToken)
       const inv = await env.DB.prepare(
-        `SELECT * FROM invitations WHERE token_hash = ? AND accepted_at IS NULL AND revoked_at IS NULL LIMIT 1`
+        `SELECT * FROM invitations WHERE token_hash = ? AND revoked_at IS NULL LIMIT 1`
       )
         .bind(tokenHash)
         .first<{ id: string; workspace_id: string; role: string; expires_at: string }>()
-      if (!inv) return problem(404, 'invalid_invitation', 'Invitation token is invalid, expired, or already used.')
+      if (!inv) return problem(404, 'invalid_invitation', 'Invitation token is invalid or revoked.')
       if (inv.expires_at < new Date().toISOString()) {
         return problem(410, 'expired_invitation', 'This invitation token has expired.')
       }
