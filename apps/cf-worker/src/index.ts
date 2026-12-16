@@ -632,6 +632,25 @@ export default {
         })
       }
       const body = await readJson(request)
+      const inviteTokenRaw = String(body.inviteToken || body.inviteCode || '').trim()
+      let matchedInvite: { id: string; workspace_id: string; role: string; expires_at: string } | null = null
+      if (inviteTokenRaw) {
+        const invHash = await sha256Hex(inviteTokenRaw)
+        const inv = await env.DB.prepare(
+          `SELECT id, workspace_id, role, expires_at FROM invitations
+           WHERE token_hash = ? AND accepted_at IS NULL AND revoked_at IS NULL LIMIT 1`
+        )
+          .bind(invHash)
+          .first<{ id: string; workspace_id: string; role: string; expires_at: string }>()
+        if (!inv) {
+          return problem(400, 'invalid_invitation', 'That invite code is invalid, revoked, or already used.')
+        }
+        if (inv.expires_at < new Date().toISOString()) {
+          return problem(410, 'expired_invitation', 'That invite code has expired. Ask the Owner/Admin for a new one.')
+        }
+        matchedInvite = inv
+      }
+
       const existingWs = await env.DB.prepare(`SELECT * FROM workspaces LIMIT 1`).first<{
         id: string
         slug: string
@@ -639,7 +658,21 @@ export default {
         created_at: string
       }>()
 
-      if (existingWs && env.ALLOW_PUBLIC_REGISTER !== 'true') {
+      // Check if any workspace is currently set to public visibility
+      let publicWs: { id: string; slug: string; name: string } | null = null
+      if (existingWs && !matchedInvite) {
+        try {
+          publicWs = await env.DB.prepare(
+            `SELECT w.id, w.slug, w.name FROM workspaces w
+             JOIN workspace_meta wm ON wm.workspace_id = w.id
+             WHERE wm.visibility = 'public' ORDER BY w.created_at ASC LIMIT 1`
+          ).first<{ id: string; slug: string; name: string }>()
+        } catch {
+          publicWs = null
+        }
+      }
+
+      if (existingWs && env.ALLOW_PUBLIC_REGISTER !== 'true' && !matchedInvite && !publicWs) {
         // Only authenticated workspace admins/owners can create additional team members when locked
         const caller = await authenticate(request, env)
         const callerRole = caller ? await getMemberRole(env, existingWs.id, caller.id) : null
@@ -647,7 +680,7 @@ export default {
           return problem(
             403,
             'registration_closed',
-            'This team workspace is private. Ask your workspace Owner/Admin to invite you or issue a token.'
+            'This team workspace is private. Paste an invite code (inv_...) or open an invite link from your Workspace Owner/Admin.'
           )
         }
       }
@@ -671,10 +704,20 @@ export default {
       }
 
       const now = new Date().toISOString()
-      let wsId = existingWs?.id ?? ''
-      let wsSlug = existingWs?.slug ?? ''
-      let wsName = existingWs?.name ?? workspaceName
-      let role = 'member'
+      let wsId = matchedInvite?.workspace_id ?? publicWs?.id ?? existingWs?.id ?? ''
+      let wsSlug = publicWs?.slug ?? existingWs?.slug ?? ''
+      let wsName = publicWs?.name ?? existingWs?.name ?? workspaceName
+      let role = matchedInvite?.role || 'member'
+      if (matchedInvite) {
+        const invWs = await env.DB.prepare(`SELECT slug, name FROM workspaces WHERE id = ? LIMIT 1`)
+          .bind(matchedInvite.workspace_id)
+          .first<{ slug: string; name: string }>()
+        if (invWs) {
+          wsSlug = invWs.slug
+          wsName = invWs.name
+        }
+        await env.DB.prepare(`UPDATE invitations SET accepted_at = ? WHERE id = ?`).bind(now, matchedInvite.id).run()
+      }
 
       if (!existingWs) {
         wsId = uid('ws')
@@ -753,6 +796,73 @@ export default {
           role,
           principal: { id: principalId, kind: 'human', name: displayName, status: 'active' },
           workspace: { id: wsId, slug: wsSlug, name: wsName }
+        },
+        201
+      )
+    }
+
+    if (pathname === '/api/v1/auth/join-agent' && request.method === 'POST') {
+      const lim = checkRateLimit(`agentjoin:${clientIp}`, 10)
+      if (!lim.allowed) {
+        return problem(429, 'rate_limited', 'Too many agent join attempts. Try again later.', {
+          'retry-after': String(lim.retryAfterSec)
+        })
+      }
+      const body = await readJson(request)
+      const inviteTokenRaw = String(body.inviteToken || body.inviteCode || body.token || '').trim()
+      const agentName = String(body.agentName || body.name || 'AI Agent').trim().slice(0, 64) || 'AI Agent'
+      if (!inviteTokenRaw) {
+        return problem(400, 'invalid_invitation', 'inviteToken (inv_...) is required.')
+      }
+      const invHash = await sha256Hex(inviteTokenRaw)
+      const inv = await env.DB.prepare(
+        `SELECT id, workspace_id, role, expires_at FROM invitations
+         WHERE token_hash = ? AND accepted_at IS NULL AND revoked_at IS NULL LIMIT 1`
+      )
+        .bind(invHash)
+        .first<{ id: string; workspace_id: string; role: string; expires_at: string }>()
+      if (!inv) {
+        return problem(404, 'invalid_invitation', 'Invite code is invalid, revoked, or already used.')
+      }
+      if (inv.expires_at < new Date().toISOString()) {
+        return problem(410, 'expired_invitation', 'Invite code has expired.')
+      }
+      const now = new Date().toISOString()
+      const agentId = uid('agt')
+      const rawBearer = generateToken()
+      const bearerHash = await sha256Hex(rawBearer)
+      await env.DB.prepare(
+        `INSERT INTO principals (id, kind, name, status, meta_json, created_at) VALUES (?, 'agent', ?, 'active', '{}', ?)`
+      )
+        .bind(agentId, agentName, now)
+        .run()
+      await env.DB.prepare(
+        `INSERT INTO memberships (id, workspace_id, principal_id, role, created_at) VALUES (?, ?, ?, ?, ?)`
+      )
+        .bind(uid('mem'), inv.workspace_id, agentId, inv.role || 'member', now)
+        .run()
+      await env.DB.prepare(
+        `INSERT INTO tokens (id, principal_id, token_hash, label, created_at) VALUES (?, ?, ?, ?, ?)`
+      )
+        .bind(uid('tok'), agentId, bearerHash, `agent-invite:${agentName}`, now)
+        .run()
+      await env.DB.prepare(`UPDATE invitations SET accepted_at = ? WHERE id = ?`).bind(now, inv.id).run()
+      await env.DB.prepare(
+        `INSERT INTO principal_presence (principal_id, workspace_id, last_seen_at) VALUES (?, ?, ?)
+         ON CONFLICT(principal_id) DO UPDATE SET workspace_id = excluded.workspace_id, last_seen_at = excluded.last_seen_at`
+      )
+        .bind(agentId, inv.workspace_id, now)
+        .run()
+      return json(
+        {
+          ok: true,
+          agentId,
+          agentName,
+          workspaceId: inv.workspace_id,
+          role: inv.role || 'member',
+          token: rawBearer,
+          mcpUrl: `${url.origin}/mcp`,
+          apiUrl: `${url.origin}/api/v1`
         },
         201
       )

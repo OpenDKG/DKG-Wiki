@@ -17,9 +17,22 @@ export function AuthGate({ onAuthenticate }: AuthGateProps) {
   const [username, setUsername] = useState('')
   const [password, setPassword] = useState('')
   const [displayName, setDisplayName] = useState('')
+  const [inviteToken, setInviteToken] = useState(() => {
+    try {
+      return new URLSearchParams(window.location.search).get('invite')?.trim() ?? ''
+    } catch {
+      return ''
+    }
+  })
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState<string | null>(null)
-  const [mode, setMode] = useState<'signin' | 'register' | 'setup'>('signin')
+  const [mode, setMode] = useState<'signin' | 'register' | 'setup'>(() => {
+    try {
+      return new URLSearchParams(window.location.search).get('invite')?.trim() ? 'register' : 'signin'
+    } catch {
+      return 'signin'
+    }
+  })
   const [canBootstrap, setCanBootstrap] = useState(false)
   const [workspaceName, setWorkspaceName] = useState('OpenDKG Local')
   const [adminName, setAdminName] = useState('Admin')
@@ -127,6 +140,7 @@ export function AuthGate({ onAuthenticate }: AuthGateProps) {
           username: username.trim(),
           password,
           displayName: displayName.trim() || undefined,
+          inviteToken: inviteToken.trim() || undefined,
           workspaceName: canBootstrap ? workspaceName.trim() || 'OpenDKG Workspace' : undefined
         })
       })
@@ -459,6 +473,28 @@ export function AuthGate({ onAuthenticate }: AuthGateProps) {
 
             {mode === 'register' ? (
               <form onSubmit={submitRegister} className="space-y-3">
+                {inviteToken.trim() && (
+                  <div
+                    className="rounded-[6px] border px-3 py-2 text-xs font-medium"
+                    style={{ borderColor: 'var(--success)', color: 'var(--success)', backgroundColor: 'var(--surface-2)' }}
+                  >
+                    🎟️ Workspace invite code detected — pick a username &amp; password to join right away.
+                  </div>
+                )}
+                <div>
+                  <label htmlFor="reg-invite" className="block text-xs font-medium mb-1">
+                    Invite Code <span style={{ color: 'var(--text-disabled)' }}>(required for private workspaces)</span>
+                  </label>
+                  <input
+                    id="reg-invite"
+                    type="text"
+                    value={inviteToken}
+                    onChange={(event) => setInviteToken(event.target.value)}
+                    placeholder="inv_... (paste invite code or open invite link)"
+                    className="w-full rounded-[6px] border px-3 py-2 text-xs font-mono outline-none"
+                    style={{ backgroundColor: 'var(--surface-2)', borderColor: 'var(--border)', color: 'var(--text-primary)' }}
+                  />
+                </div>
                 <div>
                   <label htmlFor="reg-username" className="block text-xs font-medium mb-1">
                     Username

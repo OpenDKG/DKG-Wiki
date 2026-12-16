@@ -825,11 +825,49 @@ export function SettingsView(props: SettingsViewProps) {
                 Invite
               </button>
             </div>
-            {issuedInviteToken && (
-              <div className="text-xs font-mono p-2 rounded border break-all" style={{ borderColor: 'var(--border)', backgroundColor: 'var(--surface-2)' }}>
-                {issuedInviteToken}
-              </div>
-            )}
+            {issuedInviteToken && (() => {
+              const inviteLink = `${window.location.origin}/?invite=${encodeURIComponent(issuedInviteToken)}`
+              const aiInvitePrompt = `Join our OpenDKG Workspace!\n1. POST ${window.location.origin}/api/v1/auth/join-agent with JSON {"inviteToken":"${issuedInviteToken}","agentName":"YourAgentName"} to receive your personal opd_... bearer token.\n2. Connect via MCP at ${window.location.origin}/mcp using header Authorization: Bearer <token>.`
+              return (
+                <div
+                  className="rounded-[8px] border p-3 space-y-2 text-xs"
+                  style={{ borderColor: 'var(--success)', backgroundColor: 'var(--surface-2)' }}
+                >
+                  <div className="font-semibold" style={{ color: 'var(--success)' }}>
+                    🎟️ Invite Ready — send to a teammate or paste directly to an AI agent:
+                  </div>
+                  <div className="font-mono text-[11px] break-all p-2 rounded border" style={{ borderColor: 'var(--border)', backgroundColor: 'var(--surface-1)' }}>
+                    {inviteLink}
+                  </div>
+                  <div className="flex flex-wrap gap-2">
+                    <button
+                      type="button"
+                      onClick={() => void copyText('invite-link', inviteLink)}
+                      className="px-2.5 py-1 rounded-[6px] text-xs font-medium text-white cursor-pointer"
+                      style={{ backgroundColor: 'var(--accent)' }}
+                    >
+                      {copiedKey === 'invite-link' ? '✓ Copied Link' : '🔗 Copy Invite Link (Humans)'}
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => void copyText('invite-code', issuedInviteToken)}
+                      className="px-2.5 py-1 rounded-[6px] border text-xs cursor-pointer"
+                      style={{ borderColor: 'var(--border)', backgroundColor: 'var(--surface-1)', color: 'var(--text-primary)' }}
+                    >
+                      {copiedKey === 'invite-code' ? '✓ Copied Code' : '📋 Copy Code (inv_...)'}
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => void copyText('invite-ai', aiInvitePrompt)}
+                      className="px-2.5 py-1 rounded-[6px] text-xs font-medium text-white cursor-pointer"
+                      style={{ backgroundColor: 'var(--success)' }}
+                    >
+                      {copiedKey === 'invite-ai' ? '✓ Copied AI Invite' : '🤖 Copy AI Agent Invite Prompt'}
+                    </button>
+                  </div>
+                </div>
+              )
+            })()}
           </form>
 
           <form onSubmit={(e) => void acceptInvite(e)} className="space-y-2">
