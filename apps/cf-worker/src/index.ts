@@ -3082,7 +3082,7 @@ export default {
       if (pathname === '/api/v1/github/files/import' && request.method === 'POST') {
         const body = await readJson(request)
         const targetWsId = String(body.workspaceId || wsId)
-        const targetProjId = String(body.projectId || scope?.project.id || '')
+        const targetProjId = String(body.projectId || scope?.project?.id || '')
         const repo = String(body.repo || '').trim()
         const filePath = String(body.path || '').trim()
         const content = String(body.content || '')
@@ -3109,7 +3109,7 @@ export default {
           const updatedRow = await env.DB.prepare(`SELECT * FROM nodes WHERE id = ?`).bind(existing.id).first<NodeDbRow>()
           await appendLedger(env, {
             workspaceId: targetWsId,
-            principal,
+            actor: principal,
             action: 'node.updated',
             targetType: 'page',
             targetId: existing.id,
@@ -3128,7 +3128,7 @@ export default {
         const inserted = await env.DB.prepare(`SELECT * FROM nodes WHERE id = ?`).bind(newId).first<NodeDbRow>()
         await appendLedger(env, {
           workspaceId: targetWsId,
-          principal,
+          actor: principal,
           action: 'node.created',
           targetType: 'page',
           targetId: newId,
