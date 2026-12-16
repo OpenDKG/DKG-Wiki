@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 import { useEffect, useState, type FormEvent } from 'react'
 import { formatErrorSentence, type ApiClient } from '../api/client'
-import type { AgentRow, MemberRow, ModuleRow, ModuleSubscriptionRow, ProjectRow, PublicInvitationRow, Role } from '../api/types'
+import type { AgentRow, MemberRow, ModuleRow, ModuleSubscriptionRow, ProjectRow, PublicInvitationRow, Role, WorkspaceRow } from '../api/types'
 import { AiHarnessCard } from '../components/AiHarnessCard'
 import { RelaySyncCard } from '../components/RelaySyncCard'
 import { SidekickBridgeCard } from '../components/SidekickBridgeCard'
@@ -12,6 +12,10 @@ interface SettingsViewProps {
   currentDisplayName?: string
   currentRole?: string
   workspaceId: string
+  currentWorkspace?: WorkspaceRow | null
+  workspaces?: WorkspaceRow[]
+  onSwitchWorkspace?: (workspaceId: string) => void
+  onWorkspacesChanged?: (selectWorkspaceId?: string) => Promise<void>
   projectId: string
   members: MemberRow[]
   projects: ProjectRow[]
@@ -22,6 +26,9 @@ interface SettingsViewProps {
 
 export function SettingsView(props: SettingsViewProps) {
   const [profileName, setProfileName] = useState(props.currentDisplayName ?? '')
+  const [newWsName, setNewWsName] = useState('')
+  const [newWsVisibility, setNewWsVisibility] = useState<'private' | 'public'>('private')
+  const [newWsDesc, setNewWsDesc] = useState('')
   const [agents, setAgents] = useState<AgentRow[]>([])
   const [invitations, setInvitations] = useState<PublicInvitationRow[]>([])
   const [subscriptions, setSubscriptions] = useState<ModuleSubscriptionRow[]>([])
@@ -387,6 +394,180 @@ export function SettingsView(props: SettingsViewProps) {
         </form>
       </div>
 
+      {/* Workspaces — Create, Switch & Privacy (Private / Public) */}
+      <div className="rounded-[10px] border p-4 space-y-3" style={{ backgroundColor: 'var(--surface-1)', borderColor: 'var(--border)' }}>
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <div>
+            <h2 className="text-sm font-semibold">Workspaces &amp; Privacy (Private / Public)</h2>
+            <p className="text-xs" style={{ color: 'var(--text-secondary)' }}>
+              Create private invite-only spaces or public workspaces anyone on the server can discover and join.
+            </p>
+          </div>
+          {props.currentWorkspace && (props.currentRole === 'owner' || props.currentRole === 'admin') && (
+            <div className="flex items-center gap-1.5 text-xs">
+              <span style={{ color: 'var(--text-secondary)' }}>Current:</span>
+              {(['private', 'public'] as const).map((vis) => {
+                const active = (props.currentWorkspace?.visibility ?? 'private') === vis
+                return (
+                  <button
+                    key={vis}
+                    type="button"
+                    disabled={busy || active}
+                    onClick={async () => {
+                      setBusy(true)
+                      setError(null)
+                      setNotice(null)
+                      try {
+                        await props.api.updateWorkspace(props.workspaceId, { visibility: vis })
+                        setNotice(`Workspace "${props.currentWorkspace?.name}" is now ${vis === 'public' ? '🌐 Public' : '🔒 Private'}.`)
+                        await props.onWorkspacesChanged?.()
+                      } catch (err) {
+                        setError(formatErrorSentence(err))
+                      } finally {
+                        setBusy(false)
+                      }
+                    }}
+                    className="px-2.5 py-1 rounded-[6px] border text-xs font-medium cursor-pointer disabled:opacity-90"
+                    style={{
+                      backgroundColor: active ? (vis === 'public' ? 'var(--success)' : 'var(--accent)') : 'var(--surface-2)',
+                      borderColor: active ? (vis === 'public' ? 'var(--success)' : 'var(--accent)') : 'var(--border)',
+                      color: active ? '#fff' : 'var(--text-secondary)'
+                    }}
+                  >
+                    {vis === 'public' ? '🌐 Public' : '🔒 Private'}
+                  </button>
+                )
+              })}
+            </div>
+          )}
+        </div>
+
+        <form
+          onSubmit={async (e) => {
+            e.preventDefault()
+            const name = newWsName.trim()
+            if (name.length < 2) {
+              setError('Workspace name must be at least 2 characters.')
+              return
+            }
+            setBusy(true)
+            setError(null)
+            setNotice(null)
+            try {
+              const created = await props.api.createWorkspace({
+                name,
+                visibility: newWsVisibility,
+                description: newWsDesc.trim()
+              })
+              setNewWsName('')
+              setNewWsDesc('')
+              setNotice(`Created ${created.visibility === 'public' ? '🌐 Public' : '🔒 Private'} workspace "${created.name}".`)
+              await props.onWorkspacesChanged?.(created.id)
+            } catch (err) {
+              setError(formatErrorSentence(err))
+            } finally {
+              setBusy(false)
+            }
+          }}
+          className="flex flex-wrap items-center gap-2"
+        >
+          <input
+            type="text"
+            value={newWsName}
+            onChange={(e) => setNewWsName(e.target.value)}
+            placeholder="New workspace name (e.g. Core Engineering, Public Docs)…"
+            className="flex-1 min-w-[200px] rounded-[6px] border px-2.5 py-1.5 text-xs"
+            style={{ backgroundColor: 'var(--surface-2)', borderColor: 'var(--border)', color: 'var(--text-primary)' }}
+          />
+          <select
+            value={newWsVisibility}
+            onChange={(e) => setNewWsVisibility(e.target.value as 'private' | 'public')}
+            aria-label="Workspace visibility"
+            className="rounded-[6px] border px-2.5 py-1.5 text-xs"
+            style={{ backgroundColor: 'var(--surface-2)', borderColor: 'var(--border)', color: 'var(--text-primary)' }}
+          >
+            <option value="private">🔒 Private (Invite Only)</option>
+            <option value="public">🌐 Public (Open Join)</option>
+          </select>
+          <button
+            type="submit"
+            disabled={busy || newWsName.trim().length < 2}
+            className="px-3.5 py-1.5 rounded-[6px] text-xs font-medium text-white cursor-pointer disabled:opacity-50"
+            style={{ backgroundColor: 'var(--accent)' }}
+          >
+            + Create Workspace
+          </button>
+        </form>
+
+        {props.workspaces && props.workspaces.length > 0 && (
+          <ul className="divide-y text-xs" style={{ borderColor: 'var(--border)' }}>
+            {props.workspaces.map((ws) => {
+              const isCurrent = ws.id === props.workspaceId
+              const isPublic = ws.visibility === 'public'
+              return (
+                <li key={ws.id} className="py-2 flex flex-wrap items-center justify-between gap-2">
+                  <div className="flex items-center gap-2 min-w-0">
+                    <strong className="truncate">{ws.name}</strong>
+                    <span
+                      className="px-1.5 py-0.5 rounded text-[10px] font-semibold border shrink-0"
+                      style={{
+                        borderColor: isPublic ? 'var(--success)' : 'var(--border)',
+                        color: isPublic ? 'var(--success)' : 'var(--text-secondary)'
+                      }}
+                    >
+                      {isPublic ? '🌐 Public' : '🔒 Private'}
+                    </span>
+                    {typeof ws.onlineCount === 'number' && ws.onlineCount > 0 && (
+                      <span className="text-[11px]" style={{ color: 'var(--success)' }}>
+                        ● {ws.onlineCount} online
+                      </span>
+                    )}
+                  </div>
+                  <div className="flex items-center gap-1.5">
+                    {isCurrent ? (
+                      <span className="px-2 py-0.5 rounded text-[11px] font-medium" style={{ color: 'var(--accent)' }}>
+                        Active
+                      </span>
+                    ) : ws.isMember === false ? (
+                      <button
+                        type="button"
+                        disabled={busy}
+                        onClick={async () => {
+                          setBusy(true)
+                          setError(null)
+                          try {
+                            await props.api.joinWorkspace(ws.id)
+                            setNotice(`Joined public workspace "${ws.name}".`)
+                            await props.onWorkspacesChanged?.(ws.id)
+                          } catch (err) {
+                            setError(formatErrorSentence(err))
+                          } finally {
+                            setBusy(false)
+                          }
+                        }}
+                        className="px-2.5 py-1 rounded-[6px] text-xs font-medium text-white cursor-pointer"
+                        style={{ backgroundColor: 'var(--success)' }}
+                      >
+                        Join Public
+                      </button>
+                    ) : (
+                      <button
+                        type="button"
+                        onClick={() => props.onSwitchWorkspace?.(ws.id)}
+                        className="px-2.5 py-1 rounded-[6px] border text-xs cursor-pointer"
+                        style={{ borderColor: 'var(--border)', color: 'var(--text-primary)', backgroundColor: 'var(--surface-2)' }}
+                      >
+                        Switch
+                      </button>
+                    )}
+                  </div>
+                </li>
+              )
+            })}
+          </ul>
+        )}
+      </div>
+
       {/* DKG V10 Thin-Layer Cloud Relay & Safety Shield */}
       <RelaySyncCard api={props.api} />
 
@@ -542,7 +723,18 @@ export function SettingsView(props: SettingsViewProps) {
             return (
               <li key={m.membershipId} className="py-2 flex flex-wrap items-center justify-between gap-2">
                 <span className="flex items-center gap-2">
+                  <span
+                    className="w-2 h-2 rounded-full shrink-0"
+                    style={{ backgroundColor: m.online ? 'var(--success)' : 'var(--text-disabled)' }}
+                    title={m.online ? 'Online now' : m.lastSeenAt ? `Last seen ${new Date(m.lastSeenAt).toLocaleString()}` : 'Offline'}
+                  />
                   <strong>{m.displayName}</strong>
+                  <span
+                    className="text-[10px]"
+                    style={{ color: m.online ? 'var(--success)' : 'var(--text-disabled)' }}
+                  >
+                    {m.online ? 'Online' : 'Offline'}
+                  </span>
                   <span
                     className="px-1.5 py-0.5 rounded text-[10px] font-semibold border"
                     style={{

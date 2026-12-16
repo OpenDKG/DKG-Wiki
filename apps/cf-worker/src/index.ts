@@ -866,22 +866,268 @@ export default {
     }
 
     if (pathname === '/api/v1/workspaces' && request.method === 'GET') {
+      const fiveMinAgo = new Date(Date.now() - 5 * 60 * 1000).toISOString()
       const rows = await env.DB.prepare(
-        `SELECT w.* FROM workspaces w JOIN memberships m ON m.workspace_id = w.id WHERE m.principal_id = ?`
+        `SELECT DISTINCT w.id, w.slug, w.name, w.created_at,
+                COALESCE(wm.visibility, 'private') AS visibility,
+                COALESCE(wm.description, '') AS description,
+                m.role AS member_role,
+                (SELECT COUNT(*) FROM principal_presence pp WHERE pp.workspace_id = w.id AND pp.last_seen_at >= ?) AS online_count
+         FROM workspaces w
+         LEFT JOIN workspace_meta wm ON wm.workspace_id = w.id
+         LEFT JOIN memberships m ON m.workspace_id = w.id AND m.principal_id = ?
+         WHERE m.principal_id IS NOT NULL OR COALESCE(wm.visibility, 'private') = 'public'
+         ORDER BY w.created_at ASC`
       )
-        .bind(principal.id)
-        .all<{ id: string; slug: string; name: string; created_at: string }>()
+        .bind(fiveMinAgo, principal.id)
+        .all<{
+          id: string
+          slug: string
+          name: string
+          created_at: string
+          visibility: string
+          description: string
+          member_role: string | null
+          online_count: number
+        }>()
       return json({
-        items: rows.results.map((w) => ({ id: w.id, slug: w.slug, name: w.name, createdAt: w.created_at }))
+        items: rows.results.map((w) => ({
+          id: w.id,
+          slug: w.slug,
+          name: w.name,
+          visibility: w.visibility === 'public' ? 'public' : 'private',
+          description: w.description || '',
+          isMember: Boolean(w.member_role),
+          memberRole: w.member_role ?? null,
+          onlineCount: Number(w.online_count ?? 0),
+          createdAt: w.created_at
+        }))
       })
+    }
+
+    if (pathname === '/api/v1/workspaces' && request.method === 'POST') {
+      const body = await readJson(request)
+      const name = String(body.name ?? '').trim()
+      if (!name || name.length < 2 || name.length > 80) {
+        return problem(400, 'invalid_name', 'Workspace name must be between 2 and 80 characters.')
+      }
+      const visibility = body.visibility === 'public' ? 'public' : 'private'
+      const description = String(body.description ?? '').trim().slice(0, 240)
+      const now = new Date().toISOString()
+      const wsId = uid('ws')
+      const wsSlug = `${slugify(name)}-${wsId.slice(-4)}`
+      const projId = uid('prj')
+      await env.DB.prepare(`INSERT INTO workspaces (id, slug, name, created_at) VALUES (?, ?, ?, ?)`)
+        .bind(wsId, wsSlug, name, now)
+        .run()
+      await env.DB.prepare(
+        `INSERT INTO workspace_meta (workspace_id, visibility, description, updated_at) VALUES (?, ?, ?, ?)
+         ON CONFLICT(workspace_id) DO UPDATE SET visibility = excluded.visibility, description = excluded.description, updated_at = excluded.updated_at`
+      )
+        .bind(wsId, visibility, description, now)
+        .run()
+      await env.DB.prepare(`INSERT INTO projects (id, workspace_id, slug, name, created_at) VALUES (?, ?, ?, ?, ?)`)
+        .bind(projId, wsId, 'main', 'Main Project', now)
+        .run()
+      await env.DB.prepare(
+        `INSERT INTO memberships (id, workspace_id, principal_id, role, created_at) VALUES (?, ?, ?, 'owner', ?)`
+      )
+        .bind(uid('mem'), wsId, principal.id, now)
+        .run()
+      await env.DB.prepare(
+        `INSERT INTO principal_presence (principal_id, workspace_id, last_seen_at) VALUES (?, ?, ?)
+         ON CONFLICT(principal_id) DO UPDATE SET workspace_id = excluded.workspace_id, last_seen_at = excluded.last_seen_at`
+      )
+        .bind(principal.id, wsId, now)
+        .run()
+      await appendLedger(env, {
+        workspaceId: wsId,
+        actor: principal,
+        action: 'workspace.created',
+        targetType: 'workspace',
+        targetId: wsId,
+        summary: `Created ${visibility} workspace "${name}"`
+      })
+      return json(
+        {
+          id: wsId,
+          slug: wsSlug,
+          name,
+          visibility,
+          description,
+          isMember: true,
+          memberRole: 'owner',
+          onlineCount: 1,
+          createdAt: now
+        },
+        201
+      )
+    }
+
+    if (pathname === '/api/v1/presence/ping' && request.method === 'POST') {
+      const body = await readJson(request)
+      const scope = await getDefaultScope(env, principal.id)
+      const wsId = String(body.workspaceId || url.searchParams.get('workspaceId') || scope?.workspace.id || '')
+      if (!wsId || !(await getMemberRole(env, wsId, principal.id))) {
+        return problem(403, 'forbidden', 'Workspace access denied.')
+      }
+      const now = new Date().toISOString()
+      const fiveMinAgo = new Date(Date.now() - 5 * 60 * 1000).toISOString()
+      await env.DB.prepare(
+        `INSERT INTO principal_presence (principal_id, workspace_id, last_seen_at) VALUES (?, ?, ?)
+         ON CONFLICT(principal_id) DO UPDATE SET workspace_id = excluded.workspace_id, last_seen_at = excluded.last_seen_at`
+      )
+        .bind(principal.id, wsId, now)
+        .run()
+      const rows = await env.DB.prepare(
+        `SELECT m.id AS membership_id, m.role, p.*, pp.last_seen_at
+         FROM memberships m
+         JOIN principals p ON p.id = m.principal_id
+         LEFT JOIN principal_presence pp ON pp.principal_id = p.id
+         WHERE m.workspace_id = ?`
+      )
+        .bind(wsId)
+        .all<PrincipalRow & { membership_id: string; role: string; last_seen_at: string | null }>()
+      const items = rows.results.map((r) => {
+        const isOnline = r.id === principal.id || Boolean(r.last_seen_at && r.last_seen_at >= fiveMinAgo)
+        return {
+          membershipId: r.membership_id,
+          id: r.id,
+          principalId: r.id,
+          kind: r.kind,
+          name: r.name,
+          displayName: r.name,
+          role: r.role,
+          moduleId: null,
+          status: r.status,
+          online: isOnline,
+          lastSeenAt: r.id === principal.id ? now : r.last_seen_at,
+          createdAt: r.created_at
+        }
+      })
+      return json({
+        workspaceId: wsId,
+        onlineCount: items.filter((m) => m.online).length,
+        items
+      })
+    }
+
+    if (pathname === '/api/v1/invitations/accept' && request.method === 'POST') {
+      const body = await readJson(request)
+      const rawToken = String(body.token ?? '').trim()
+      if (!rawToken) return problem(400, 'invalid_token', 'Invitation token is required.')
+      const tokenHash = await sha256Hex(rawToken)
+      const inv = await env.DB.prepare(
+        `SELECT * FROM invitations WHERE token_hash = ? AND accepted_at IS NULL AND revoked_at IS NULL LIMIT 1`
+      )
+        .bind(tokenHash)
+        .first<{ id: string; workspace_id: string; role: string; expires_at: string }>()
+      if (!inv) return problem(404, 'invalid_invitation', 'Invitation token is invalid, expired, or already used.')
+      if (inv.expires_at < new Date().toISOString()) {
+        return problem(410, 'expired_invitation', 'This invitation token has expired.')
+      }
+      const now = new Date().toISOString()
+      const existing = await getMemberRole(env, inv.workspace_id, principal.id)
+      if (!existing) {
+        await env.DB.prepare(
+          `INSERT INTO memberships (id, workspace_id, principal_id, role, created_at) VALUES (?, ?, ?, ?, ?)`
+        )
+          .bind(uid('mem'), inv.workspace_id, principal.id, inv.role || 'member', now)
+          .run()
+      }
+      await env.DB.prepare(`UPDATE invitations SET accepted_at = ? WHERE id = ?`).bind(now, inv.id).run()
+      return json({ ok: true, workspaceId: inv.workspace_id, role: existing || inv.role })
     }
 
     // /api/v1/workspaces/:wsId/...
     if (segments[0] === 'api' && segments[1] === 'v1' && segments[2] === 'workspaces' && segments[3]) {
       const wsId = decodeURIComponent(segments[3])
+      const sub = segments[4]
+
+      // Allow joining a public workspace before checking membership
+      if (sub === 'join' && request.method === 'POST') {
+        const meta = await env.DB.prepare(
+          `SELECT visibility FROM workspace_meta WHERE workspace_id = ? LIMIT 1`
+        )
+          .bind(wsId)
+          .first<{ visibility: string }>()
+        if (meta?.visibility !== 'public') {
+          return problem(403, 'private_workspace', 'This workspace is private. Ask an Owner or Admin for an invite token.')
+        }
+        const existingRole = await getMemberRole(env, wsId, principal.id)
+        if (!existingRole) {
+          const now = new Date().toISOString()
+          await env.DB.prepare(
+            `INSERT INTO memberships (id, workspace_id, principal_id, role, created_at) VALUES (?, ?, ?, 'member', ?)`
+          )
+            .bind(uid('mem'), wsId, principal.id, now)
+            .run()
+          await appendLedger(env, {
+            workspaceId: wsId,
+            actor: principal,
+            action: 'member.joined',
+            targetType: 'workspace',
+            targetId: wsId,
+            summary: `${principal.name} joined public workspace`
+          })
+        }
+        return json({ ok: true, workspaceId: wsId, role: existingRole || 'member' })
+      }
+
       const role = await getMemberRole(env, wsId, principal.id)
       if (!role) return problem(403, 'forbidden', 'Not a member of this workspace.')
-      const sub = segments[4]
+
+      // Update workspace visibility / name / description (Owner/Admin only)
+      if (!sub && request.method === 'PATCH') {
+        if (role !== 'owner' && role !== 'admin') {
+          return problem(403, 'forbidden', 'Only the Workspace Owner or Admin can update workspace settings.')
+        }
+        const body = await readJson(request)
+        const now = new Date().toISOString()
+        const nextName = typeof body.name === 'string' && body.name.trim().length >= 2 ? body.name.trim().slice(0, 80) : null
+        const nextVis = body.visibility === 'public' ? 'public' : body.visibility === 'private' ? 'private' : null
+        const nextDesc = typeof body.description === 'string' ? body.description.trim().slice(0, 240) : null
+        if (nextName) {
+          await env.DB.prepare(`UPDATE workspaces SET name = ? WHERE id = ?`).bind(nextName, wsId).run()
+        }
+        if (nextVis !== null || nextDesc !== null) {
+          const curMeta = await env.DB.prepare(`SELECT visibility, description FROM workspace_meta WHERE workspace_id = ? LIMIT 1`)
+            .bind(wsId)
+            .first<{ visibility: string; description: string }>()
+          await env.DB.prepare(
+            `INSERT INTO workspace_meta (workspace_id, visibility, description, updated_at) VALUES (?, ?, ?, ?)
+             ON CONFLICT(workspace_id) DO UPDATE SET visibility = excluded.visibility, description = excluded.description, updated_at = excluded.updated_at`
+          )
+            .bind(wsId, nextVis ?? curMeta?.visibility ?? 'private', nextDesc ?? curMeta?.description ?? '', now)
+            .run()
+        }
+        if (nextVis) {
+          await appendLedger(env, {
+            workspaceId: wsId,
+            actor: principal,
+            action: 'workspace.visibility_changed',
+            targetType: 'workspace',
+            targetId: wsId,
+            summary: `${principal.name} set workspace visibility to ${nextVis}`
+          })
+        }
+        const wsRow = await env.DB.prepare(
+          `SELECT w.*, COALESCE(wm.visibility, 'private') AS visibility, COALESCE(wm.description, '') AS description
+           FROM workspaces w LEFT JOIN workspace_meta wm ON wm.workspace_id = w.id WHERE w.id = ? LIMIT 1`
+        )
+          .bind(wsId)
+          .first<{ id: string; slug: string; name: string; created_at: string; visibility: string; description: string }>()
+        return json({
+          id: wsRow?.id ?? wsId,
+          slug: wsRow?.slug ?? '',
+          name: wsRow?.name ?? nextName ?? 'Workspace',
+          visibility: wsRow?.visibility === 'public' ? 'public' : 'private',
+          description: wsRow?.description ?? '',
+          isMember: true,
+          memberRole: role,
+          createdAt: wsRow?.created_at ?? now
+        })
+      }
 
       if (sub === 'projects' && request.method === 'GET') {
         const rows = await env.DB.prepare(`SELECT * FROM projects WHERE workspace_id = ? ORDER BY created_at ASC`)
@@ -911,11 +1157,27 @@ export default {
       }
 
       if (sub === 'members' && segments.length === 5 && request.method === 'GET') {
+        const now = new Date().toISOString()
+        const fiveMinAgo = new Date(Date.now() - 5 * 60 * 1000).toISOString()
+        try {
+          await env.DB.prepare(
+            `INSERT INTO principal_presence (principal_id, workspace_id, last_seen_at) VALUES (?, ?, ?)
+             ON CONFLICT(principal_id) DO UPDATE SET workspace_id = excluded.workspace_id, last_seen_at = excluded.last_seen_at`
+          )
+            .bind(principal.id, wsId, now)
+            .run()
+        } catch {
+          // ignore if table not ready
+        }
         const rows = await env.DB.prepare(
-          `SELECT m.id AS membership_id, m.role, p.* FROM memberships m JOIN principals p ON p.id = m.principal_id WHERE m.workspace_id = ?`
+          `SELECT m.id AS membership_id, m.role, p.*, pp.last_seen_at
+           FROM memberships m
+           JOIN principals p ON p.id = m.principal_id
+           LEFT JOIN principal_presence pp ON pp.principal_id = p.id
+           WHERE m.workspace_id = ?`
         )
           .bind(wsId)
-          .all<PrincipalRow & { membership_id: string; role: string }>()
+          .all<PrincipalRow & { membership_id: string; role: string; last_seen_at: string | null }>()
         return json({
           items: rows.results.map((r) => ({
             membershipId: r.membership_id,
@@ -927,6 +1189,8 @@ export default {
             role: r.role,
             moduleId: null,
             status: r.status,
+            online: r.id === principal.id || Boolean(r.last_seen_at && r.last_seen_at >= fiveMinAgo),
+            lastSeenAt: r.id === principal.id ? now : r.last_seen_at,
             createdAt: r.created_at
           }))
         })
@@ -1054,7 +1318,69 @@ export default {
         })
       }
 
-      if (sub === 'subscriptions' || sub === 'invitations') {
+      if (sub === 'invitations') {
+        if (request.method === 'GET') {
+          const invRows = await env.DB.prepare(
+            `SELECT id, workspace_id, role, label, accepted_at, revoked_at, expires_at, created_at
+             FROM invitations WHERE workspace_id = ? ORDER BY created_at DESC LIMIT 50`
+          )
+            .bind(wsId)
+            .all<{
+              id: string
+              workspace_id: string
+              role: string
+              label: string
+              accepted_at: string | null
+              revoked_at: string | null
+              expires_at: string
+              created_at: string
+            }>()
+          return json({
+            items: invRows.results.map((r) => ({
+              id: r.id,
+              workspaceId: r.workspace_id,
+              role: r.role,
+              label: r.label,
+              acceptedAt: r.accepted_at,
+              revokedAt: r.revoked_at,
+              expiresAt: r.expires_at,
+              createdAt: r.created_at
+            }))
+          })
+        }
+        if (request.method === 'POST') {
+          if (role !== 'owner' && role !== 'admin') {
+            return problem(403, 'forbidden', 'Only Owners and Admins can create invitations.')
+          }
+          const body = await readJson(request)
+          const invRole = String(body.role ?? 'member').trim().toLowerCase()
+          const label = String(body.label ?? '').trim().slice(0, 80)
+          const rawToken = `inv_${generateToken().slice(4)}`
+          const tokenHash = await sha256Hex(rawToken)
+          const now = new Date().toISOString()
+          const expiresAt = new Date(Date.now() + 7 * 86_400_000).toISOString()
+          const id = uid('inv')
+          await env.DB.prepare(
+            `INSERT INTO invitations (id, workspace_id, role, label, token_hash, created_by, expires_at, created_at)
+             VALUES (?, ?, ?, ?, ?, ?, ?, ?)`
+          )
+            .bind(id, wsId, invRole, label, tokenHash, principal.id, expiresAt, now)
+            .run()
+          return json({ id, workspaceId: wsId, role: invRole, label, token: rawToken, expiresAt, createdAt: now }, 201)
+        }
+        if (request.method === 'DELETE' && segments[5]) {
+          if (role !== 'owner' && role !== 'admin') {
+            return problem(403, 'forbidden', 'Only Owners and Admins can revoke invitations.')
+          }
+          const invId = decodeURIComponent(segments[5])
+          await env.DB.prepare(`UPDATE invitations SET revoked_at = ? WHERE id = ? AND workspace_id = ?`)
+            .bind(new Date().toISOString(), invId, wsId)
+            .run()
+          return json({ ok: true, id: invId })
+        }
+      }
+
+      if (sub === 'subscriptions') {
         return json({ items: [] })
       }
     }

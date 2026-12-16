@@ -166,6 +166,41 @@ export class ApiClient {
     return this.request('/api/v1/workspaces')
   }
 
+  createWorkspace(input: {
+    name: string
+    visibility: 'private' | 'public'
+    description?: string
+  }): Promise<WorkspaceRow> {
+    return this.request('/api/v1/workspaces', {
+      method: 'POST',
+      body: JSON.stringify(input)
+    })
+  }
+
+  updateWorkspace(
+    workspaceId: string,
+    input: { name?: string; visibility?: 'private' | 'public'; description?: string }
+  ): Promise<WorkspaceRow> {
+    return this.request(`/api/v1/workspaces/${encodeURIComponent(workspaceId)}`, {
+      method: 'PATCH',
+      body: JSON.stringify(input)
+    })
+  }
+
+  joinWorkspace(workspaceId: string): Promise<{ ok: boolean; workspaceId: string; role: string }> {
+    return this.request(`/api/v1/workspaces/${encodeURIComponent(workspaceId)}/join`, {
+      method: 'POST',
+      body: JSON.stringify({})
+    })
+  }
+
+  pingPresence(workspaceId: string): Promise<{ workspaceId: string; onlineCount: number; items: MemberRow[] }> {
+    return this.request('/api/v1/presence/ping', {
+      method: 'POST',
+      body: JSON.stringify({ workspaceId })
+    })
+  }
+
   listProjects(workspaceId: string): Promise<{ items: ProjectRow[] }> {
     return this.request(`/api/v1/workspaces/${encodeURIComponent(workspaceId)}/projects`)
   }

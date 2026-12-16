@@ -268,6 +268,27 @@ export function App() {
     })
   }, [token, selectedWorkspaceId, api, loadWorkspaceData])
 
+  // Low-quota live presence heartbeat (once every 3 min, ONLY when tab is visible -> 0 req when backgrounded)
+  const refreshPresence = useCallback(async () => {
+    if (!api || !selectedWorkspaceId || typeof api.pingPresence !== 'function') return
+    try {
+      const res = await api.pingPresence(selectedWorkspaceId)
+      if (Array.isArray(res.items)) setMembers(res.items)
+    } catch {
+      // ignore transient network errors
+    }
+  }, [api, selectedWorkspaceId])
+
+  useEffect(() => {
+    if (!token || !selectedWorkspaceId || !api) return
+    const timer = window.setInterval(() => {
+      if (document.visibilityState === 'visible') {
+        void refreshPresence()
+      }
+    }, 180_000)
+    return () => window.clearInterval(timer)
+  }, [token, selectedWorkspaceId, api, refreshPresence])
+
   const openNode = useCallback(
     (node: NodeEnvelope) => {
       if (node.type === 'page' || node.type === 'decision') {
@@ -535,6 +556,7 @@ export function App() {
     <div className="h-screen flex flex-col overflow-hidden" style={{ backgroundColor: 'var(--bg)', color: 'var(--text-primary)' }}>
       <Topbar
         workspaceName={currentWorkspace?.name ?? 'Workspace'}
+        workspaceVisibility={currentWorkspace?.visibility ?? 'private'}
         projectName={currentProject?.name ?? ''}
         moduleName={currentModule?.name ?? null}
         principalName={session.principal.displayName}
@@ -578,8 +600,11 @@ export function App() {
           id: m.principalId,
           name: m.displayName,
           kind: m.kind,
-          active: m.principalId === session.principal.id || m.kind === 'agent'
+          role: m.role,
+          active: m.principalId === session.principal.id || Boolean(m.online),
+          lastSeenAt: m.lastSeenAt ?? null
         }))}
+        onRefreshPresence={() => void refreshPresence()}
         onToggleSidebar={() => {
           setSidebarCollapsed((prev) => {
             const next = !prev
@@ -892,6 +917,23 @@ export function App() {
                 session.memberships.find((m) => m.workspaceId === selectedWorkspaceId)?.role
               }
               workspaceId={selectedWorkspaceId}
+              currentWorkspace={currentWorkspace ?? null}
+              workspaces={workspaces}
+              onSwitchWorkspace={(wsId) => {
+                setSelectedWorkspaceId(wsId)
+                setSelectedModuleId(null)
+                void loadWorkspaceData(api, wsId)
+                navigate({ view: 'overview', workspaceId: wsId })
+              }}
+              onWorkspacesChanged={async (selectWsId) => {
+                const wsRes = await api.listWorkspaces()
+                setWorkspaces(wsRes.items)
+                if (selectWsId) {
+                  setSelectedWorkspaceId(selectWsId)
+                  setSelectedModuleId(null)
+                  await loadWorkspaceData(api, selectWsId)
+                }
+              }}
               projectId={selectedProjectId}
               members={members}
               projects={projects}

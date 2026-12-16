@@ -31,6 +31,11 @@ export interface WorkspaceRow {
   id: string
   slug: string
   name: string
+  visibility?: 'private' | 'public'
+  description?: string
+  isMember?: boolean
+  memberRole?: string | null
+  onlineCount?: number
   createdAt: string
 }
 
@@ -119,6 +124,8 @@ export interface MemberRow {
   kind: 'human' | 'agent' | 'system'
   role: Role
   moduleId: string | null
+  online?: boolean
+  lastSeenAt?: string | null
 }
 
 export interface AgentRow {

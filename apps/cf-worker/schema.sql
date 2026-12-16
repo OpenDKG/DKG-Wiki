@@ -277,3 +277,16 @@ CREATE TABLE IF NOT EXISTS github_user_tokens (
   agent_github_mode TEXT NOT NULL DEFAULT 'read_stage',
   updated_at TEXT NOT NULL
 );
+
+CREATE TABLE IF NOT EXISTS workspace_meta (
+  workspace_id TEXT PRIMARY KEY,
+  visibility TEXT NOT NULL DEFAULT 'private',
+  description TEXT NOT NULL DEFAULT '',
+  updated_at TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS principal_presence (
+  principal_id TEXT PRIMARY KEY,
+  workspace_id TEXT NOT NULL,
+  last_seen_at TEXT NOT NULL
+);
