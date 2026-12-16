@@ -6,6 +6,7 @@ import { SearchIcon, SidebarToggleIcon, SunMoonIcon } from './Icons'
 
 interface TopbarProps {
   workspaceName: string
+  workspaceVisibility?: 'private' | 'public'
   projectName: string
   moduleName: string | null
   principalName: string
@@ -19,7 +20,15 @@ interface TopbarProps {
   onDropIntoDraftTray?: (item: DragItemPayload) => void
   streamStatus: StreamStatus
   streamGapNotice: string | null
-  activeCollaborators?: Array<{ id: string; name: string; kind: string; active: boolean }>
+  activeCollaborators?: Array<{
+    id: string
+    name: string
+    kind: string
+    role?: string
+    active: boolean
+    lastSeenAt?: string | null
+  }>
+  onRefreshPresence?: () => void
   canGoBack?: boolean
   canGoForward?: boolean
   onGoBack?: () => void
@@ -41,6 +50,10 @@ const STREAM_LABEL: Record<StreamStatus, { label: string; color: string }> = {
 export function Topbar(props: TopbarProps) {
   const statusInfo = STREAM_LABEL[props.streamStatus]
   const [draftDragOver, setDraftDragOver] = useState(false)
+  const [presenceOpen, setPresenceOpen] = useState(false)
+  const allCollaborators = props.activeCollaborators ?? []
+  const onlineCollaborators = allCollaborators.filter((c) => c.active)
+  const offlineCollaborators = allCollaborators.filter((c) => !c.active)
 
   return (
     <header
@@ -87,6 +100,23 @@ export function Topbar(props: TopbarProps) {
 
         <nav aria-label="Breadcrumb" className="flex items-center gap-1.5 text-sm truncate">
           <span className="font-medium truncate">{props.workspaceName}</span>
+          {props.workspaceVisibility && (
+            <span
+              className="px-1.5 py-0.5 rounded-full border text-[10px] font-semibold shrink-0"
+              style={{
+                borderColor: props.workspaceVisibility === 'public' ? 'var(--success)' : 'var(--border)',
+                color: props.workspaceVisibility === 'public' ? 'var(--success)' : 'var(--text-secondary)',
+                backgroundColor: 'var(--surface-2)'
+              }}
+              title={
+                props.workspaceVisibility === 'public'
+                  ? 'Public Workspace — visible & joinable by team members'
+                  : 'Private Workspace — invite only'
+              }
+            >
+              {props.workspaceVisibility === 'public' ? '🌐 Public' : '🔒 Private'}
+            </span>
+          )}
           {!props.simpleMode && props.projectName && (
             <>
               <span style={{ color: 'var(--text-disabled)' }}>▸</span>
@@ -139,30 +169,124 @@ export function Topbar(props: TopbarProps) {
           )}
         </button>
 
-        {!props.simpleMode && props.activeCollaborators && props.activeCollaborators.length > 0 && (
-          <div
-            className="hidden lg:flex items-center gap-1 px-2 py-1 rounded-[6px] border text-[11px]"
-            style={{ borderColor: 'var(--border)', backgroundColor: 'var(--surface-2)', color: 'var(--text-secondary)' }}
-            title="Live collaborators & AI agents in this workspace"
-          >
-            {props.activeCollaborators.slice(0, 4).map((c) => (
+        {allCollaborators.length > 0 && (
+          <div className="relative">
+            <button
+              type="button"
+              onClick={() => setPresenceOpen((v) => !v)}
+              className="flex items-center gap-1.5 px-2.5 py-1 rounded-[6px] border text-xs cursor-pointer whitespace-nowrap"
+              style={{
+                borderColor: onlineCollaborators.length > 0 ? 'var(--success)' : 'var(--border)',
+                backgroundColor: 'var(--surface-2)',
+                color: 'var(--text-primary)'
+              }}
+              title="Click to see who is currently connected in this workspace"
+            >
               <span
-                key={c.id}
-                className="inline-flex items-center gap-1 px-1.5 py-0.2 rounded-full border text-[10px]"
-                style={{
-                  borderColor: c.active ? 'var(--success)' : 'var(--border)',
-                  color: 'var(--text-primary)',
-                  backgroundColor: 'var(--surface-1)'
-                }}
-              >
-                <span
-                  className="w-1.5 h-1.5 rounded-full"
-                  style={{ backgroundColor: c.active ? 'var(--success)' : 'var(--text-disabled)' }}
-                />
-                {c.kind === 'agent' ? '🤖 ' : ''}
-                {c.name}
+                className="w-2 h-2 rounded-full inline-block"
+                style={{ backgroundColor: onlineCollaborators.length > 0 ? 'var(--success)' : 'var(--text-disabled)' }}
+              />
+              <span className="font-medium">
+                {onlineCollaborators.length} online
               </span>
-            ))}
+              <span className="hidden xl:inline text-[11px]" style={{ color: 'var(--text-secondary)' }}>
+                / {allCollaborators.length}
+              </span>
+            </button>
+
+            {presenceOpen && (
+              <div
+                className="absolute right-0 mt-1.5 w-72 rounded-[10px] border shadow-xl p-3 space-y-2.5 z-50"
+                style={{ backgroundColor: 'var(--surface-1)', borderColor: 'var(--border)' }}
+              >
+                <div className="flex items-center justify-between gap-2 border-b pb-2" style={{ borderColor: 'var(--border)' }}>
+                  <div>
+                    <div className="text-xs font-semibold">Connected People &amp; Agents</div>
+                    <div className="text-[11px]" style={{ color: 'var(--text-secondary)' }}>
+                      {onlineCollaborators.length} online · {allCollaborators.length} total members
+                    </div>
+                  </div>
+                  <div className="flex items-center gap-1">
+                    {props.onRefreshPresence && (
+                      <button
+                        type="button"
+                        onClick={() => props.onRefreshPresence?.()}
+                        className="px-2 py-0.5 rounded border text-[11px] cursor-pointer"
+                        style={{ borderColor: 'var(--border)', color: 'var(--text-secondary)' }}
+                        title="Refresh online list"
+                      >
+                        ↻
+                      </button>
+                    )}
+                    <button
+                      type="button"
+                      onClick={() => setPresenceOpen(false)}
+                      className="px-1.5 py-0.5 rounded border text-[11px] cursor-pointer"
+                      style={{ borderColor: 'var(--border)', color: 'var(--text-secondary)' }}
+                    >
+                      ✕
+                    </button>
+                  </div>
+                </div>
+
+                {onlineCollaborators.length > 0 && (
+                  <div className="space-y-1">
+                    <div className="text-[10px] font-semibold uppercase tracking-wider" style={{ color: 'var(--success)' }}>
+                      Online now ({onlineCollaborators.length})
+                    </div>
+                    <ul className="space-y-1 max-h-40 overflow-y-auto">
+                      {onlineCollaborators.map((c) => (
+                        <li
+                          key={c.id}
+                          className="flex items-center justify-between gap-2 px-2 py-1 rounded text-xs"
+                          style={{ backgroundColor: 'var(--surface-2)' }}
+                        >
+                          <span className="flex items-center gap-1.5 truncate">
+                            <span className="w-2 h-2 rounded-full shrink-0" style={{ backgroundColor: 'var(--success)' }} />
+                            <span className="truncate font-medium">
+                              {c.kind === 'agent' ? '🤖 ' : ''}
+                              {c.name}
+                            </span>
+                          </span>
+                          {c.role && (
+                            <span className="text-[10px] shrink-0" style={{ color: 'var(--text-secondary)' }}>
+                              {c.role === 'owner' ? '👑 Owner' : c.role === 'admin' ? '🛡️ Admin' : c.role}
+                            </span>
+                          )}
+                        </li>
+                      ))}
+                    </ul>
+                  </div>
+                )}
+
+                {offlineCollaborators.length > 0 && (
+                  <div className="space-y-1">
+                    <div className="text-[10px] font-semibold uppercase tracking-wider" style={{ color: 'var(--text-disabled)' }}>
+                      Offline ({offlineCollaborators.length})
+                    </div>
+                    <ul className="space-y-1 max-h-36 overflow-y-auto">
+                      {offlineCollaborators.map((c) => (
+                        <li
+                          key={c.id}
+                          className="flex items-center justify-between gap-2 px-2 py-1 rounded text-xs opacity-75"
+                        >
+                          <span className="flex items-center gap-1.5 truncate">
+                            <span className="w-2 h-2 rounded-full shrink-0" style={{ backgroundColor: 'var(--text-disabled)' }} />
+                            <span className="truncate">
+                              {c.kind === 'agent' ? '🤖 ' : ''}
+                              {c.name}
+                            </span>
+                          </span>
+                          <span className="text-[10px] shrink-0" style={{ color: 'var(--text-disabled)' }}>
+                            {c.lastSeenAt ? new Date(c.lastSeenAt).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }) : 'offline'}
+                          </span>
+                        </li>
+                      ))}
+                    </ul>
+                  </div>
+                )}
+              </div>
+            )}
           </div>
         )}
 
