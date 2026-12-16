@@ -166,3 +166,106 @@ CREATE TABLE IF NOT EXISTS sidekick_outbox (
   created_at TEXT NOT NULL
 );
 CREATE INDEX IF NOT EXISTS idx_sidekick_outbox_ws ON sidekick_outbox(workspace_id, synced_at, created_at DESC);
+
+CREATE TABLE IF NOT EXISTS whiteboards (
+  id TEXT PRIMARY KEY,
+  node_id TEXT NOT NULL,
+  workspace_id TEXT NOT NULL,
+  project_id TEXT NOT NULL,
+  module_id TEXT,
+  title TEXT NOT NULL,
+  scene_id TEXT NOT NULL,
+  state_base64 TEXT NOT NULL DEFAULT '',
+  snapshot_revision INTEGER NOT NULL DEFAULT 1,
+  pending_updates_count INTEGER NOT NULL DEFAULT 0,
+  created_by TEXT NOT NULL,
+  created_at TEXT NOT NULL,
+  updated_at TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_whiteboards_ws ON whiteboards(workspace_id, updated_at DESC);
+
+CREATE TABLE IF NOT EXISTS whiteboard_snapshots (
+  id TEXT PRIMARY KEY,
+  whiteboard_id TEXT NOT NULL,
+  revision INTEGER NOT NULL,
+  state_base64 TEXT NOT NULL DEFAULT '',
+  element_count INTEGER NOT NULL DEFAULT 0,
+  restored_from_revision INTEGER,
+  reason TEXT NOT NULL DEFAULT 'manual',
+  author_principal_id TEXT NOT NULL,
+  created_at TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_wb_snaps ON whiteboard_snapshots(whiteboard_id, revision DESC);
+
+CREATE TABLE IF NOT EXISTS whiteboard_cards (
+  id TEXT PRIMARY KEY,
+  whiteboard_id TEXT NOT NULL,
+  card_node_id TEXT NOT NULL,
+  element_id TEXT NOT NULL,
+  ref_node_id TEXT,
+  label TEXT NOT NULL DEFAULT 'Card',
+  x REAL NOT NULL DEFAULT 0,
+  y REAL NOT NULL DEFAULT 0,
+  w REAL NOT NULL DEFAULT 220,
+  h REAL NOT NULL DEFAULT 120,
+  created_at TEXT NOT NULL,
+  updated_at TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS notebooks (
+  id TEXT PRIMARY KEY,
+  workspace_id TEXT NOT NULL,
+  project_id TEXT NOT NULL,
+  module_id TEXT,
+  title TEXT NOT NULL,
+  editor_draft TEXT NOT NULL DEFAULT '',
+  created_by TEXT NOT NULL,
+  created_at TEXT NOT NULL,
+  updated_at TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS documents (
+  id TEXT PRIMARY KEY,
+  workspace_id TEXT NOT NULL,
+  project_id TEXT NOT NULL,
+  module_id TEXT,
+  folder_path TEXT NOT NULL DEFAULT '/',
+  title TEXT NOT NULL,
+  filename TEXT NOT NULL,
+  mime_type TEXT NOT NULL DEFAULT 'text/plain',
+  size_bytes INTEGER NOT NULL DEFAULT 0,
+  content_text TEXT NOT NULL DEFAULT '',
+  version INTEGER NOT NULL DEFAULT 1,
+  created_by TEXT NOT NULL,
+  created_at TEXT NOT NULL,
+  updated_at TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS workflows (
+  id TEXT PRIMARY KEY,
+  workspace_id TEXT NOT NULL,
+  project_id TEXT NOT NULL,
+  module_id TEXT,
+  title TEXT NOT NULL,
+  description TEXT NOT NULL DEFAULT '',
+  enabled INTEGER NOT NULL DEFAULT 1,
+  nodes_json TEXT NOT NULL DEFAULT '[]',
+  edges_json TEXT NOT NULL DEFAULT '[]',
+  runs_json TEXT NOT NULL DEFAULT '[]',
+  created_by TEXT NOT NULL,
+  created_at TEXT NOT NULL,
+  updated_at TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS invitations (
+  id TEXT PRIMARY KEY,
+  workspace_id TEXT NOT NULL,
+  role TEXT NOT NULL DEFAULT 'member',
+  label TEXT NOT NULL DEFAULT '',
+  token_hash TEXT NOT NULL UNIQUE,
+  created_by TEXT NOT NULL,
+  accepted_at TEXT,
+  revoked_at TEXT,
+  expires_at TEXT NOT NULL,
+  created_at TEXT NOT NULL
+);

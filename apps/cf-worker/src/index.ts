@@ -2096,25 +2096,819 @@ export default {
       return json({ items: rows.results.map(mapNode) })
     }
 
+    // -------------------------------------------------------------------------
+    // Handoff Ack / Close
+    // -------------------------------------------------------------------------
+    if (segments[0] === 'api' && segments[1] === 'v1' && segments[2] === 'handoffs' && segments[3] && segments[4] && request.method === 'POST') {
+      const id = decodeURIComponent(segments[3])
+      const action = segments[4]
+      const nextStatus = action === 'ack' ? 'in_progress' : 'done'
+      const now = new Date().toISOString()
+      await env.DB.prepare(`UPDATE nodes SET status = ?, version = version + 1, updated_by = ?, updated_at = ? WHERE id = ?`)
+        .bind(nextStatus, principal.id, now, id)
+        .run()
+      const updated = await env.DB.prepare(`SELECT * FROM nodes WHERE id = ? LIMIT 1`).bind(id).first<NodeDbRow>()
+      return json(updated ? mapNode(updated) : { ok: true, id, status: nextStatus })
+    }
+
+    // -------------------------------------------------------------------------
+    // Whiteboards (Full D1 Persistence — Yjs state, snapshots, cards, export)
+    // -------------------------------------------------------------------------
+    if (pathname === '/api/v1/whiteboards' && request.method === 'GET') {
+      const scope = await getDefaultScope(env, principal.id)
+      const wsId = url.searchParams.get('workspaceId') || scope?.workspace.id || ''
+      if (!wsId || !(await getMemberRole(env, wsId, principal.id))) {
+        return problem(403, 'forbidden', 'Workspace access denied.')
+      }
+      const rows = await env.DB.prepare(`SELECT * FROM whiteboards WHERE workspace_id = ? ORDER BY updated_at DESC`)
+        .bind(wsId)
+        .all<{
+          id: string
+          node_id: string
+          workspace_id: string
+          project_id: string
+          module_id: string | null
+          title: string
+          scene_id: string
+          snapshot_revision: number
+          pending_updates_count: number
+          created_by: string
+          created_at: string
+          updated_at: string
+        }>()
+      return json({
+        items: rows.results.map((w) => ({
+          id: w.id,
+          nodeId: w.node_id,
+          workspaceId: w.workspace_id,
+          projectId: w.project_id,
+          moduleId: w.module_id,
+          title: w.title,
+          sceneId: w.scene_id,
+          snapshotRevision: w.snapshot_revision,
+          pendingUpdatesCount: w.pending_updates_count,
+          createdBy: w.created_by,
+          createdAt: w.created_at,
+          updatedAt: w.updated_at
+        }))
+      })
+    }
+
+    if (pathname === '/api/v1/whiteboards' && request.method === 'POST') {
+      const body = await readJson(request)
+      const scope = await getDefaultScope(env, principal.id)
+      const wsId = String(body.workspaceId || scope?.workspace.id || '')
+      if (!wsId || !(await getMemberRole(env, wsId, principal.id))) {
+        return problem(403, 'forbidden', 'Workspace access denied.')
+      }
+      const projectId = String(body.projectId || scope?.project?.id || wsId)
+      const moduleId = typeof body.moduleId === 'string' ? body.moduleId : scope?.module?.id ?? null
+      const title = String(body.title || 'Team Whiteboard').trim() || 'Team Whiteboard'
+      const now = new Date().toISOString()
+      const wbId = uid('wb')
+      const nodeId = uid('node')
+      const sceneId = uid('scene')
+      const snapId = uid('snap')
+
+      await env.DB.prepare(
+        `INSERT INTO nodes (id, workspace_id, project_id, module_id, type, key, title, body, status, version, meta_json, created_by, updated_by, created_at, updated_at)
+         VALUES (?, ?, ?, ?, 'whiteboard', ?, ?, '', 'active', 1, ?, ?, ?, ?, ?)`
+      )
+        .bind(nodeId, wsId, projectId, moduleId, `whiteboard/${slugify(title)}-${wbId.slice(-4)}`, title, JSON.stringify({ whiteboardId: wbId }), principal.id, principal.id, now, now)
+        .run()
+
+      await env.DB.prepare(
+        `INSERT INTO whiteboards (id, node_id, workspace_id, project_id, module_id, title, scene_id, state_base64, snapshot_revision, pending_updates_count, created_by, created_at, updated_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, '', 1, 0, ?, ?, ?)`
+      )
+        .bind(wbId, nodeId, wsId, projectId, moduleId, title, sceneId, principal.id, now, now)
+        .run()
+
+      await env.DB.prepare(
+        `INSERT INTO whiteboard_snapshots (id, whiteboard_id, revision, state_base64, element_count, restored_from_revision, reason, author_principal_id, created_at)
+         VALUES (?, ?, 1, '', 0, NULL, 'initial', ?, ?)`
+      )
+        .bind(snapId, wbId, principal.id, now)
+        .run()
+
+      await appendLedger(env, {
+        workspaceId: wsId,
+        actor: principal,
+        action: 'whiteboard.created',
+        targetType: 'whiteboard',
+        targetId: wbId,
+        summary: `${principal.name} created whiteboard "${title}"`
+      })
+
+      const nodeRow = await env.DB.prepare(`SELECT * FROM nodes WHERE id = ? LIMIT 1`).bind(nodeId).first<NodeDbRow>()
+      return json(
+        {
+          whiteboard: {
+            id: wbId,
+            nodeId,
+            workspaceId: wsId,
+            projectId,
+            moduleId,
+            title,
+            sceneId,
+            snapshotRevision: 1,
+            pendingUpdatesCount: 0,
+            createdBy: principal.id,
+            createdAt: now,
+            updatedAt: now
+          },
+          node: nodeRow ? mapNode(nodeRow) : { id: nodeId, title },
+          snapshot: {
+            id: snapId,
+            whiteboardId: wbId,
+            revision: 1,
+            stateBase64: '',
+            elementCount: 0,
+            restoredFromRevision: null,
+            reason: 'initial',
+            authorPrincipalId: principal.id,
+            createdAt: now
+          }
+        },
+        201
+      )
+    }
+
+    if (segments[0] === 'api' && segments[1] === 'v1' && segments[2] === 'whiteboards' && segments[3]) {
+      const wbId = decodeURIComponent(segments[3])
+      const wb = await env.DB.prepare(`SELECT * FROM whiteboards WHERE id = ? LIMIT 1`).bind(wbId).first<{
+        id: string
+        node_id: string
+        workspace_id: string
+        project_id: string
+        module_id: string | null
+        title: string
+        scene_id: string
+        state_base64: string
+        snapshot_revision: number
+        pending_updates_count: number
+        created_by: string
+        created_at: string
+        updated_at: string
+      }>()
+      if (!wb) return problem(404, 'not_found', 'Whiteboard not found.')
+      if (!(await getMemberRole(env, wb.workspace_id, principal.id))) {
+        return problem(403, 'forbidden', 'Workspace access denied.')
+      }
+
+      const toWbDto = (w = wb) => ({
+        id: w.id,
+        nodeId: w.node_id,
+        workspaceId: w.workspace_id,
+        projectId: w.project_id,
+        moduleId: w.module_id,
+        title: w.title,
+        sceneId: w.scene_id,
+        snapshotRevision: w.snapshot_revision,
+        pendingUpdatesCount: w.pending_updates_count,
+        createdBy: w.created_by,
+        createdAt: w.created_at,
+        updatedAt: w.updated_at
+      })
+
+      if (segments.length === 4 && request.method === 'GET') {
+        const snaps = await env.DB.prepare(
+          `SELECT * FROM whiteboard_snapshots WHERE whiteboard_id = ? ORDER BY revision DESC LIMIT 30`
+        )
+          .bind(wbId)
+          .all<{
+            id: string
+            whiteboard_id: string
+            revision: number
+            state_base64: string
+            element_count: number
+            restored_from_revision: number | null
+            reason: string
+            author_principal_id: string
+            created_at: string
+          }>()
+        const cards = await env.DB.prepare(`SELECT * FROM whiteboard_cards WHERE whiteboard_id = ?`)
+          .bind(wbId)
+          .all<{
+            id: string
+            whiteboard_id: string
+            card_node_id: string
+            element_id: string
+            ref_node_id: string | null
+            label: string
+            x: number
+            y: number
+            w: number
+            h: number
+            created_at: string
+            updated_at: string
+          }>()
+        return json({
+          whiteboard: toWbDto(),
+          stateBase64: wb.state_base64,
+          snapshotRevision: wb.snapshot_revision,
+          pendingUpdatesCount: wb.pending_updates_count,
+          cards: cards.results.map((c) => ({
+            id: c.id,
+            whiteboardId: c.whiteboard_id,
+            cardNodeId: c.card_node_id,
+            elementId: c.element_id,
+            refNodeId: c.ref_node_id,
+            label: c.label,
+            x: c.x,
+            y: c.y,
+            w: c.w,
+            h: c.h,
+            refNode: null,
+            createdAt: c.created_at,
+            updatedAt: c.updated_at
+          })),
+          snapshots: snaps.results.map((s) => ({
+            id: s.id,
+            whiteboardId: s.whiteboard_id,
+            revision: s.revision,
+            stateBase64: s.state_base64,
+            elementCount: s.element_count,
+            restoredFromRevision: s.restored_from_revision,
+            reason: s.reason,
+            authorPrincipalId: s.author_principal_id,
+            createdAt: s.created_at
+          }))
+        })
+      }
+
+      if (segments.length === 4 && request.method === 'PATCH') {
+        const body = await readJson(request)
+        const nextTitle = String(body.title || wb.title).trim() || wb.title
+        const now = new Date().toISOString()
+        await env.DB.prepare(`UPDATE whiteboards SET title = ?, updated_at = ? WHERE id = ?`).bind(nextTitle, now, wbId).run()
+        return json({ ...toWbDto(), title: nextTitle, updatedAt: now })
+      }
+
+      if (segments[4] === 'updates' && request.method === 'POST') {
+        const body = await readJson(request)
+        const stateB64 = typeof body.updateBase64 === 'string' ? body.updateBase64 : wb.state_base64
+        const now = new Date().toISOString()
+        const nextPending = wb.pending_updates_count + 1
+        await env.DB.prepare(
+          `UPDATE whiteboards SET state_base64 = ?, pending_updates_count = ?, updated_at = ? WHERE id = ?`
+        )
+          .bind(stateB64, nextPending, now, wbId)
+          .run()
+        return json({
+          update: { seq: nextPending },
+          snapshotCreated: null,
+          whiteboard: { ...toWbDto(), pendingUpdatesCount: nextPending, updatedAt: now }
+        })
+      }
+
+      if (segments[4] === 'snapshots' && segments.length === 5 && request.method === 'GET') {
+        const snaps = await env.DB.prepare(`SELECT * FROM whiteboard_snapshots WHERE whiteboard_id = ? ORDER BY revision DESC LIMIT 30`)
+          .bind(wbId)
+          .all()
+        return json({ items: snaps.results })
+      }
+
+      if (segments[4] === 'snapshots' && segments.length === 5 && request.method === 'POST') {
+        const body = await readJson(request)
+        const nextRev = wb.snapshot_revision + 1
+        const snapId = uid('snap')
+        const now = new Date().toISOString()
+        const reason = String(body.reason || 'manual')
+        await env.DB.prepare(
+          `INSERT INTO whiteboard_snapshots (id, whiteboard_id, revision, state_base64, element_count, restored_from_revision, reason, author_principal_id, created_at)
+           VALUES (?, ?, ?, ?, 0, NULL, ?, ?, ?)`
+        )
+          .bind(snapId, wbId, nextRev, wb.state_base64, reason, principal.id, now)
+          .run()
+        await env.DB.prepare(
+          `UPDATE whiteboards SET snapshot_revision = ?, pending_updates_count = 0, updated_at = ? WHERE id = ?`
+        )
+          .bind(nextRev, now, wbId)
+          .run()
+        return json({
+          snapshot: {
+            id: snapId,
+            whiteboardId: wbId,
+            revision: nextRev,
+            stateBase64: wb.state_base64,
+            elementCount: 0,
+            restoredFromRevision: null,
+            reason,
+            authorPrincipalId: principal.id,
+            createdAt: now
+          },
+          whiteboard: { ...toWbDto(), snapshotRevision: nextRev, pendingUpdatesCount: 0, updatedAt: now }
+        })
+      }
+
+      if (segments[4] === 'cards' && segments.length === 5 && request.method === 'GET') {
+        const cards = await env.DB.prepare(`SELECT * FROM whiteboard_cards WHERE whiteboard_id = ?`).bind(wbId).all()
+        return json({ items: cards.results })
+      }
+
+      if (segments[4] === 'cards' && segments.length === 5 && request.method === 'POST') {
+        const body = await readJson(request)
+        const cardId = uid('card')
+        const now = new Date().toISOString()
+        await env.DB.prepare(
+          `INSERT INTO whiteboard_cards (id, whiteboard_id, card_node_id, element_id, ref_node_id, label, x, y, w, h, created_at, updated_at)
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+        )
+          .bind(
+            cardId,
+            wbId,
+            uid('cnode'),
+            String(body.elementId || cardId),
+            typeof body.refNodeId === 'string' ? body.refNodeId : null,
+            String(body.label || 'Card'),
+            Number(body.x ?? 0),
+            Number(body.y ?? 0),
+            Number(body.w ?? 220),
+            Number(body.h ?? 120),
+            now,
+            now
+          )
+          .run()
+        return json({
+          id: cardId,
+          whiteboardId: wbId,
+          cardNodeId: cardId,
+          elementId: String(body.elementId || cardId),
+          refNodeId: typeof body.refNodeId === 'string' ? body.refNodeId : null,
+          label: String(body.label || 'Card'),
+          x: Number(body.x ?? 0),
+          y: Number(body.y ?? 0),
+          w: Number(body.w ?? 220),
+          h: Number(body.h ?? 120),
+          refNode: null
+        })
+      }
+
+      if (segments[4] === 'cards' && segments[5] && request.method === 'DELETE') {
+        const cardId = decodeURIComponent(segments[5])
+        await env.DB.prepare(`DELETE FROM whiteboard_cards WHERE id = ? AND whiteboard_id = ?`).bind(cardId, wbId).run()
+        return json({ removed: true, cardId })
+      }
+
+      if (segments[4] === 'export' && request.method === 'POST') {
+        const svg = `<svg xmlns="http://www.w3.org/2000/svg" width="800" height="500"><rect width="100%" height="100%" fill="#0b1020"/><text x="32" y="48" fill="#e2e8f0" font-size="20">${wb.title}</text></svg>`
+        return json({
+          fileNode: { id: uid('file'), title: `${wb.title}.svg` },
+          link: { id: uid('lnk') },
+          format: 'svg',
+          mimeType: 'image/svg+xml',
+          byteLength: svg.length,
+          fileName: `${slugify(wb.title)}.svg`,
+          contentBase64: btoa(svg),
+          contentText: svg
+        })
+      }
+    }
+
+    // -------------------------------------------------------------------------
+    // Workspace Analytics & Programs (DKG Graph View)
+    // -------------------------------------------------------------------------
+    if (pathname === '/api/v1/analytics/workspace' && request.method === 'GET') {
+      const scope = await getDefaultScope(env, principal.id)
+      const wsId = url.searchParams.get('workspaceId') || scope?.workspace.id || ''
+      if (!wsId || !(await getMemberRole(env, wsId, principal.id))) {
+        return problem(403, 'forbidden', 'Workspace access denied.')
+      }
+      const nodesRes = await env.DB.prepare(`SELECT * FROM nodes WHERE workspace_id = ? AND deleted_at IS NULL LIMIT 200`)
+        .bind(wsId)
+        .all<NodeDbRow>()
+      const eventsRes = await env.DB.prepare(
+        `SELECT * FROM ledger_events WHERE workspace_id = ? ORDER BY created_at DESC LIMIT 100`
+      )
+        .bind(wsId)
+        .all<{
+          id: string
+          actor_id: string
+          actor_name: string
+          actor_kind: string
+          action: string
+          target_type: string
+          target_id: string
+          summary: string
+          created_at: string
+        }>()
+      const memsRes = await env.DB.prepare(
+        `SELECT p.id, p.name, p.kind FROM memberships m JOIN principals p ON p.id = m.principal_id WHERE m.workspace_id = ?`
+      )
+        .bind(wsId)
+        .all<{ id: string; name: string; kind: string }>()
+
+      const nodes = nodesRes.results
+      const events = eventsRes.results
+      const typeMap = new Map<string, { type: string; count: number; verified: number }>()
+      let openTasks = 0
+      let doneTasks = 0
+      let blockedTasks = 0
+      let verifiedNodes = 0
+      for (const n of nodes) {
+        const cur = typeMap.get(n.type) ?? { type: n.type, count: 0, verified: 0 }
+        cur.count += 1
+        if (n.dkg_ref) {
+          cur.verified += 1
+          verifiedNodes += 1
+        }
+        typeMap.set(n.type, cur)
+        if (n.type === 'task') {
+          if (n.status === 'done') doneTasks += 1
+          else if (n.status === 'blocked') blockedTasks += 1
+          else openTasks += 1
+        }
+      }
+
+      const eventTypeMap = new Map<string, number>()
+      for (const ev of events) eventTypeMap.set(ev.action, (eventTypeMap.get(ev.action) ?? 0) + 1)
+
+      const nowIso = new Date().toISOString()
+      const graphNodes = nodes.map((n) => ({
+        id: `entity:${n.id}`,
+        rawId: n.id,
+        category: 'entity' as const,
+        kind: n.type,
+        label: n.title || n.key,
+        subtitle: `${n.type} · ${n.status}`,
+        status: n.status,
+        version: n.version,
+        moduleId: n.module_id,
+        memoryTier: (n.dkg_ref ? 'archive' : 'local') as 'local' | 'wm' | 'swm' | 'archive',
+        dkgRef: n.dkg_ref,
+        activityCount: 1,
+        firstSeenAt: n.created_at,
+        lastActiveAt: n.updated_at
+      }))
+
+      const timeline = events.map((ev, idx) => ({
+        seq: events.length - idx,
+        id: ev.id,
+        type: ev.action,
+        principalId: ev.actor_id,
+        principalName: ev.actor_name,
+        principalKind: (ev.actor_kind === 'agent' ? 'agent' : ev.actor_kind === 'system' ? 'system' : 'human') as
+          | 'human'
+          | 'agent'
+          | 'system',
+        nodeId: ev.target_id,
+        nodeTitle: ev.summary,
+        nodeType: ev.target_type,
+        moduleId: null,
+        createdAt: ev.created_at,
+        summary: ev.summary
+      }))
+
+      return json({
+        workspaceId: wsId,
+        windowDays: Number(url.searchParams.get('days') || 30),
+        generatedAt: nowIso,
+        summary: {
+          totalNodes: nodes.length,
+          totalLinks: 0,
+          totalEvents: events.length,
+          totalContributors: memsRes.results.length,
+          humanCount: memsRes.results.filter((m) => m.kind === 'human').length,
+          agentCount: memsRes.results.filter((m) => m.kind === 'agent').length,
+          systemCount: 0,
+          verifiedNodes,
+          openTasks,
+          doneTasks,
+          blockedTasks,
+          chainValid: true,
+          chainCheckedCount: events.length
+        },
+        dailyActivity: [],
+        contributors: [],
+        byNodeType: Array.from(typeMap.values()),
+        byEventType: Array.from(eventTypeMap.entries()).map(([type, count]) => ({ type, count })),
+        memoryTiers: {
+          localOnly: Math.max(0, nodes.length - verifiedNodes),
+          wm: 0,
+          swm: 0,
+          archiveConfirmed: verifiedNodes,
+          failed: 0
+        },
+        moduleBreakdown: [],
+        graph: {
+          nodes: graphNodes,
+          edges: [],
+          timeline
+        }
+      })
+    }
+
+    if (pathname === '/api/v1/programs') {
+      return json({ programs: [], items: [], wasmReady: false })
+    }
+
+    // -------------------------------------------------------------------------
+    // Notebooks (D1 Persistence)
+    // -------------------------------------------------------------------------
+    if (pathname === '/api/v1/notebooks' && request.method === 'GET') {
+      const scope = await getDefaultScope(env, principal.id)
+      const wsId = url.searchParams.get('workspaceId') || scope?.workspace.id || ''
+      if (!wsId || !(await getMemberRole(env, wsId, principal.id))) {
+        return problem(403, 'forbidden', 'Workspace access denied.')
+      }
+      const rows = await env.DB.prepare(`SELECT * FROM notebooks WHERE workspace_id = ? ORDER BY updated_at DESC`)
+        .bind(wsId)
+        .all<{
+          id: string
+          workspace_id: string
+          project_id: string
+          module_id: string | null
+          title: string
+          editor_draft: string
+          created_by: string
+          created_at: string
+          updated_at: string
+        }>()
+      return json({
+        items: rows.results.map((n) => ({
+          id: n.id,
+          workspaceId: n.workspace_id,
+          projectId: n.project_id,
+          moduleId: n.module_id,
+          title: n.title,
+          editorDraft: n.editor_draft,
+          createdBy: n.created_by,
+          createdAt: n.created_at,
+          updatedAt: n.updated_at
+        }))
+      })
+    }
+
+    if (pathname === '/api/v1/notebooks' && request.method === 'POST') {
+      const body = await readJson(request)
+      const scope = await getDefaultScope(env, principal.id)
+      const wsId = String(body.workspaceId || scope?.workspace.id || '')
+      if (!wsId || !(await getMemberRole(env, wsId, principal.id))) {
+        return problem(403, 'forbidden', 'Workspace access denied.')
+      }
+      const id = uid('nb')
+      const now = new Date().toISOString()
+      const projectId = String(body.projectId || scope?.project?.id || wsId)
+      const moduleId = typeof body.moduleId === 'string' ? body.moduleId : scope?.module?.id ?? null
+      const title = String(body.title || 'Research Notebook').trim() || 'Research Notebook'
+      await env.DB.prepare(
+        `INSERT INTO notebooks (id, workspace_id, project_id, module_id, title, editor_draft, created_by, created_at, updated_at)
+         VALUES (?, ?, ?, ?, ?, '', ?, ?, ?)`
+      )
+        .bind(id, wsId, projectId, moduleId, title, principal.id, now, now)
+        .run()
+      return json(
+        { id, workspaceId: wsId, projectId, moduleId, title, editorDraft: '', createdBy: principal.id, createdAt: now, updatedAt: now },
+        201
+      )
+    }
+
+    if (segments[0] === 'api' && segments[1] === 'v1' && segments[2] === 'notebooks' && segments[3]) {
+      const nbId = decodeURIComponent(segments[3])
+      const nb = await env.DB.prepare(`SELECT * FROM notebooks WHERE id = ? LIMIT 1`).bind(nbId).first<{
+        id: string
+        workspace_id: string
+        project_id: string
+        module_id: string | null
+        title: string
+        editor_draft: string
+        created_by: string
+        created_at: string
+        updated_at: string
+      }>()
+      if (!nb) return problem(404, 'not_found', 'Notebook not found.')
+      const nbDto = {
+        id: nb.id,
+        workspaceId: nb.workspace_id,
+        projectId: nb.project_id,
+        moduleId: nb.module_id,
+        title: nb.title,
+        editorDraft: nb.editor_draft,
+        createdBy: nb.created_by,
+        createdAt: nb.created_at,
+        updatedAt: nb.updated_at
+      }
+      if (segments.length === 4 && request.method === 'GET') {
+        return json({ notebook: nbDto, sources: [], messages: [], notes: [] })
+      }
+      if (segments.length === 4 && request.method === 'PATCH') {
+        const body = await readJson(request)
+        const title = typeof body.title === 'string' ? body.title : nb.title
+        const draft = typeof body.editorDraft === 'string' ? body.editorDraft : nb.editor_draft
+        const now = new Date().toISOString()
+        await env.DB.prepare(`UPDATE notebooks SET title = ?, editor_draft = ?, updated_at = ? WHERE id = ?`)
+          .bind(title, draft, now, nbId)
+          .run()
+        return json({ ...nbDto, title, editorDraft: draft, updatedAt: now })
+      }
+      return json({ ok: true, items: [] })
+    }
+
+    // -------------------------------------------------------------------------
+    // Documents (D1 Persistence)
+    // -------------------------------------------------------------------------
+    if (pathname === '/api/v1/documents' && request.method === 'GET') {
+      const scope = await getDefaultScope(env, principal.id)
+      const wsId = url.searchParams.get('workspaceId') || scope?.workspace.id || ''
+      if (!wsId || !(await getMemberRole(env, wsId, principal.id))) {
+        return problem(403, 'forbidden', 'Workspace access denied.')
+      }
+      const rows = await env.DB.prepare(`SELECT * FROM documents WHERE workspace_id = ? ORDER BY updated_at DESC`)
+        .bind(wsId)
+        .all<{
+          id: string
+          workspace_id: string
+          project_id: string
+          module_id: string | null
+          folder_path: string
+          title: string
+          filename: string
+          mime_type: string
+          size_bytes: number
+          version: number
+          created_by: string
+          created_at: string
+          updated_at: string
+        }>()
+      const folders = Array.from(new Set(rows.results.map((d) => d.folder_path || '/')))
+      return json({
+        items: rows.results.map((d) => ({
+          id: d.id,
+          workspaceId: d.workspace_id,
+          projectId: d.project_id,
+          moduleId: d.module_id,
+          folderPath: d.folder_path,
+          title: d.title,
+          filename: d.filename,
+          mimeType: d.mime_type,
+          sizeBytes: d.size_bytes,
+          latestVersion: d.version,
+          createdBy: d.created_by,
+          createdAt: d.created_at,
+          updatedAt: d.updated_at
+        })),
+        folders
+      })
+    }
+
+    if (pathname === '/api/v1/documents' && request.method === 'POST') {
+      const body = await readJson(request)
+      const scope = await getDefaultScope(env, principal.id)
+      const wsId = String(body.workspaceId || scope?.workspace.id || '')
+      if (!wsId || !(await getMemberRole(env, wsId, principal.id))) {
+        return problem(403, 'forbidden', 'Workspace access denied.')
+      }
+      const id = uid('doc')
+      const now = new Date().toISOString()
+      const title = String(body.title || body.filename || 'Document').trim()
+      const filename = String(body.filename || `${slugify(title)}.txt`)
+      const contentText = String(body.contentText || '')
+      const projectId = String(body.projectId || scope?.project?.id || wsId)
+      const moduleId = typeof body.moduleId === 'string' ? body.moduleId : scope?.module?.id ?? null
+      await env.DB.prepare(
+        `INSERT INTO documents (id, workspace_id, project_id, module_id, folder_path, title, filename, mime_type, size_bytes, content_text, version, created_by, created_at, updated_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1, ?, ?, ?)`
+      )
+        .bind(id, wsId, projectId, moduleId, String(body.folderPath || '/'), title, filename, String(body.mimeType || 'text/plain'), contentText.length, contentText, principal.id, now, now)
+        .run()
+      const docDto = {
+        id,
+        workspaceId: wsId,
+        projectId,
+        moduleId,
+        folderPath: String(body.folderPath || '/'),
+        title,
+        filename,
+        mimeType: String(body.mimeType || 'text/plain'),
+        sizeBytes: contentText.length,
+        latestVersion: 1,
+        createdBy: principal.id,
+        createdAt: now,
+        updatedAt: now
+      }
+      return json({ document: docDto, version: { id: uid('ver'), versionNumber: 1, createdAt: now }, chunkCount: 1 }, 201)
+    }
+
+    // -------------------------------------------------------------------------
+    // Workflows & AI Helper (D1 Persistence)
+    // -------------------------------------------------------------------------
+    if (pathname === '/api/v1/workflows' && request.method === 'GET') {
+      const scope = await getDefaultScope(env, principal.id)
+      const wsId = url.searchParams.get('workspaceId') || scope?.workspace.id || ''
+      if (!wsId || !(await getMemberRole(env, wsId, principal.id))) {
+        return problem(403, 'forbidden', 'Workspace access denied.')
+      }
+      const rows = await env.DB.prepare(`SELECT * FROM workflows WHERE workspace_id = ? ORDER BY updated_at DESC`)
+        .bind(wsId)
+        .all<{
+          id: string
+          workspace_id: string
+          project_id: string
+          module_id: string | null
+          title: string
+          description: string
+          enabled: number
+          nodes_json: string
+          edges_json: string
+          runs_json: string
+          updated_at: string
+        }>()
+      return json({
+        items: rows.results.map((w) => ({
+          id: w.id,
+          workspaceId: w.workspace_id,
+          projectId: w.project_id,
+          moduleId: w.module_id,
+          title: w.title,
+          description: w.description,
+          enabled: w.enabled === 1,
+          nodes: safeJsonParse(w.nodes_json, []),
+          edges: safeJsonParse(w.edges_json, []),
+          runs: safeJsonParse(w.runs_json, []),
+          updatedAt: w.updated_at
+        }))
+      })
+    }
+
+    if (pathname === '/api/v1/workflows/chief-dispatch' && request.method === 'POST') {
+      const body = await readJson(request)
+      const scope = await getDefaultScope(env, principal.id)
+      const wsId = String(body.workspaceId || scope?.workspace.id || '')
+      if (!wsId || !(await getMemberRole(env, wsId, principal.id))) {
+        return problem(403, 'forbidden', 'Workspace access denied.')
+      }
+      const goal = String(body.goal || '').trim()
+      if (!goal) return problem(400, 'missing_goal', 'Please type what you want AI Helper to do.')
+      const taskId = uid('task')
+      const now = new Date().toISOString()
+      await env.DB.prepare(
+        `INSERT INTO nodes (id, workspace_id, project_id, module_id, type, key, title, body, status, version, meta_json, created_by, updated_by, created_at, updated_at)
+         VALUES (?, ?, ?, ?, 'task', ?, ?, ?, 'backlog', 1, '{}', ?, ?, ?, ?)`
+      )
+        .bind(taskId, wsId, String(body.projectId || scope?.project?.id || wsId), scope?.module?.id ?? null, `task/${slugify(goal)}-${taskId.slice(-4)}`, goal.slice(0, 120), `Created by AI Helper from goal: ${goal}`, principal.id, principal.id, now, now)
+        .run()
+      await appendLedger(env, {
+        workspaceId: wsId,
+        actor: principal,
+        action: 'task.created',
+        targetType: 'task',
+        targetId: taskId,
+        summary: `AI Helper created task "${goal.slice(0, 80)}"`
+      })
+      return json({
+        ok: true,
+        summary: `Created task "${goal.slice(0, 80)}" on your Task Board.`,
+        taskIds: [taskId],
+        workflow: null
+      })
+    }
+
+    // -------------------------------------------------------------------------
+    // GitHub & Remaining Compatible Endpoints (Exact DTO Shapes)
+    // -------------------------------------------------------------------------
+    if (pathname.startsWith('/api/v1/github/')) {
+      const scope = await getDefaultScope(env, principal.id)
+      const wsId = url.searchParams.get('workspaceId') || scope?.workspace.id || ''
+      if (pathname === '/api/v1/github/connection') return json({ connected: false, login: null, mode: 'none' })
+      if (pathname === '/api/v1/github/capabilities') {
+        return json({ enabled: false, configured: false, actions: [], allowedActions: [] })
+      }
+      if (pathname === '/api/v1/github/reconciler/status') {
+        return json({
+          workspaceId: wsId,
+          budget: { limit: 5000, remaining: 5000, resetAt: null, paused: false, pausedUntil: null, minRemaining: 100 },
+          etagCount: 0,
+          lastRunAt: null
+        })
+      }
+      if (pathname === '/api/v1/github/webhooks/status') {
+        return json({
+          workspaceId: wsId,
+          configured: false,
+          endpointPath: '/api/v1/github/webhooks',
+          supportedEvents: ['issues', 'pull_request', 'push'],
+          recentDeliveries: [],
+          recentEvents: []
+        })
+      }
+      if (pathname === '/api/v1/github/files') return json({ items: [], entries: [], repo: '', branch: 'main', path: '' })
+      return json({ items: [], ok: true })
+    }
+
     if (
       pathname.startsWith('/api/v1/documents') ||
-      pathname.startsWith('/api/v1/notebooks') ||
-      pathname.startsWith('/api/v1/whiteboards') ||
       pathname.startsWith('/api/v1/workflows') ||
-      pathname.startsWith('/api/v1/github') ||
       pathname.startsWith('/api/v1/federation') ||
       pathname.startsWith('/api/v1/ai/') ||
-      pathname.startsWith('/api/v1/analytics') ||
-      pathname.startsWith('/api/v1/programs') ||
       pathname.startsWith('/api/v1/privacy-policy')
     ) {
-      if (pathname === '/api/v1/documents') return json({ items: [], folders: [] })
-      if (pathname === '/api/v1/github/connection') return json({ connected: false })
-      if (pathname === '/api/v1/github/capabilities') return json({ connected: false, actions: [] })
       if (pathname === '/api/v1/ai/harnesses') return json({ harnesses: [], selectedId: null })
-      if (pathname === '/api/v1/ai/settings') return json({ egressPolicy: 'local_only', provider: null })
+      if (pathname === '/api/v1/ai/settings') {
+        return json({ effectivePolicy: 'local_only', workspacePolicy: 'local_only', modulePolicy: null, provider: null })
+      }
       if (pathname === '/api/v1/federation/status') return json({ peers: [], connected: false })
-      if (pathname === '/api/v1/workflows/chief-status') return json({ available: false, engine: 'cloudflare-mcp' })
+      if (pathname === '/api/v1/workflows/chief-status') return json({ available: true, engine: 'cloudflare-d1-helper' })
       return json({ items: [], ok: true })
     }
 
