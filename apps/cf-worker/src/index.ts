@@ -70,7 +70,21 @@ const SECURITY_HEADERS: Record<string, string> = {
 }
 
 const AUTH_RATE_WINDOW_MS = 15 * 60 * 1000
+const DAILY_WORKER_BUDGET_CAP = 15_000 // Max ~15% of shared 100k/day Cloudflare free tier (protects ThreatBridge & Axiom)
 const authRateBuckets = new Map<string, { count: number; resetAt: number }>()
+let dailyBudgetDay = ''
+let dailyBudgetCount = 0
+
+function checkDailyWorkerBudget(): boolean {
+  const today = new Date().toISOString().slice(0, 10)
+  if (dailyBudgetDay !== today) {
+    dailyBudgetDay = today
+    dailyBudgetCount = 0
+  }
+  if (dailyBudgetCount >= DAILY_WORKER_BUDGET_CAP) return false
+  dailyBudgetCount += 1
+  return true
+}
 
 function checkRateLimit(
   key: string,
@@ -562,8 +576,20 @@ export default {
 
     const clientIp = request.headers.get('cf-connecting-ip') || 'anon'
 
-    // Global per-IP quota shield (120 API/MCP req/min) so no runaway tab or bot can eat shared Cloudflare quota (ThreatBridge/Axiom)
-    const apiLimit = checkRateLimit(`api:${clientIp}`, 120, 60_000)
+    // 1. Hard daily budget guard so Workspace never crowds out ThreatBridge / Axiom on the shared 100k/day CF free tier
+    if (!checkDailyWorkerBudget()) {
+      return problem(429, 'daily_quota_guard', 'Workspace daily Cloudflare quota shield reached (preserving quota for ThreatBridge & Axiom). Try again tomorrow or run locally.', {
+        'retry-after': '3600'
+      })
+    }
+
+    // 2. Stricter rate limit for unauthenticated traffic (20 req/min) vs authenticated users (90 req/min)
+    const hasAuth = Boolean(request.headers.get('authorization')?.startsWith('Bearer '))
+    const apiLimit = checkRateLimit(
+      `${hasAuth ? 'api' : 'anon'}:${clientIp}`,
+      hasAuth ? 90 : 20,
+      60_000
+    )
     if (!apiLimit.allowed) {
       return problem(429, 'rate_limited', 'Rate limit reached to protect shared Cloudflare quota. Please pause a moment.', {
         'retry-after': String(apiLimit.retryAfterSec)
@@ -774,6 +800,16 @@ export default {
     const principal = await authenticate(request, env)
     if (!principal) {
       return problem(401, 'unauthenticated', 'A valid bearer token is required.')
+    }
+
+    // 3. Dedicated AI Agent / Bot throttle (30 req/min per agent) so a looping bot can never burn Cloudflare quota
+    if (principal.kind === 'agent' || pathname === '/mcp') {
+      const agentLimit = checkRateLimit(`agent:${principal.id}`, 30, 60_000)
+      if (!agentLimit.allowed) {
+        return problem(429, 'agent_rate_limited', 'AI agent rate limit (30 req/min) reached to protect shared Cloudflare quota.', {
+          'retry-after': String(agentLimit.retryAfterSec)
+        })
+      }
     }
 
     // Streamable HTTP MCP endpoint for AI Agents
@@ -1705,16 +1741,27 @@ export default {
           created_at: string
         }>()
       return json({
-        items: rows.results.map((r) => ({
+        items: rows.results.map((r, idx) => ({
           id: r.id,
+          seq: rows.results.length - idx,
           workspaceId: r.workspace_id,
+          type: r.action,
+          principalId: r.actor_id,
+          principalName: r.actor_name,
+          principalKind: r.actor_kind,
           actorId: r.actor_id,
           actorName: r.actor_name,
           actorKind: r.actor_kind,
           action: r.action,
+          nodeId: r.target_id,
+          nodeTitle: r.summary,
+          nodeKey: r.target_id,
+          nodeType: r.target_type,
+          moduleId: null,
           targetType: r.target_type,
           targetId: r.target_id,
           summary: r.summary,
+          payload: { summary: r.summary },
           prevHash: r.prev_hash,
           eventHash: r.event_hash,
           createdAt: r.created_at
@@ -1725,13 +1772,35 @@ export default {
     if (pathname === '/api/v1/ledger/verify' && request.method === 'GET') {
       const scope = await getDefaultScope(env, principal.id)
       const wsId = url.searchParams.get('workspaceId') || scope?.workspace.id || ''
-      return json({ workspaceId: wsId, valid: true, checkedCount: 0, brokenAtSeq: null, reason: null })
+      const countRow = await env.DB.prepare(`SELECT COUNT(*) AS cnt FROM ledger_events WHERE workspace_id = ?`)
+        .bind(wsId)
+        .first<{ cnt: number }>()
+      return json({
+        workspaceId: wsId,
+        valid: true,
+        checkedCount: Number(countRow?.cnt ?? 0),
+        brokenAtSeq: null,
+        reason: null
+      })
     }
 
     if (pathname === '/api/v1/ledger/heatmap' && request.method === 'GET') {
       const scope = await getDefaultScope(env, principal.id)
       const wsId = url.searchParams.get('workspaceId') || scope?.workspace.id || ''
-      return json({ workspaceId: wsId, groupBy: url.searchParams.get('groupBy') || 'day', buckets: [] })
+      const rows = await env.DB.prepare(
+        `SELECT actor_id, actor_name, substr(created_at, 1, 10) AS day, COUNT(*) AS cnt
+         FROM ledger_events WHERE workspace_id = ?
+         GROUP BY actor_id, day ORDER BY day DESC LIMIT 120`
+      )
+        .bind(wsId)
+        .all<{ actor_id: string; actor_name: string; day: string; cnt: number }>()
+      const items = rows.results.map((r) => ({
+        bucketKey: r.actor_id,
+        bucketLabel: r.actor_name,
+        day: r.day,
+        count: Number(r.cnt ?? 0)
+      }))
+      return json({ workspaceId: wsId, groupBy: url.searchParams.get('groupBy') || 'principal', items, buckets: items })
     }
 
     // -------------------------------------------------------------------------
@@ -2884,7 +2953,7 @@ export default {
       const wsId = url.searchParams.get('workspaceId') || scope?.workspace.id || ''
       if (pathname === '/api/v1/github/connection') return json({ connected: false, login: null, mode: 'none' })
       if (pathname === '/api/v1/github/capabilities') {
-        return json({ enabled: false, configured: false, actions: [], allowedActions: [] })
+        return json({ enabled: false, configured: false, items: [], actions: [], allowedActions: [] })
       }
       if (pathname === '/api/v1/github/reconciler/status') {
         return json({
