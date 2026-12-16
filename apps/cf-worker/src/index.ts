@@ -2549,8 +2549,8 @@ export default {
       const scope = await getDefaultScope(env, principal.id)
       const wsId = String(body.workspaceId || scope?.workspace.id || '')
       const role = wsId ? await getMemberRole(env, wsId, principal.id) : null
-      if (role !== 'owner' && role !== 'admin') {
-        return problem(403, 'forbidden', 'Only Owners and Admins can create AI agents.')
+      if (!role || role === 'viewer') {
+        return problem(403, 'forbidden', 'Only workspace members can connect AI agents.')
       }
       const agentId = uid('agt')
       const name = String(body.displayName || body.name || 'AI Agent').trim() || 'AI Agent'
@@ -2569,7 +2569,27 @@ export default {
       await env.DB.prepare(`INSERT INTO tokens (token_hash, principal_id, label, created_at) VALUES (?, ?, ?, ?)`)
         .bind(await sha256Hex(token), agentId, `agent:${name}`, now)
         .run()
-      return json({ id: agentId, name, displayName: name, kind: 'agent', token, mcpUrl: `${url.origin}/mcp` }, 201)
+      return json(
+        {
+          id: agentId,
+          name,
+          displayName: name,
+          kind: 'agent',
+          token,
+          mcpUrl: `${url.origin}/mcp`,
+          agent: {
+            id: agentId,
+            name,
+            displayName: name,
+            ownerPrincipalId: principal.id,
+            status: 'active',
+            capabilities: ['mcp'],
+            role: 'member',
+            createdAt: now
+          }
+        },
+        201
+      )
     }
 
     // /api/v1/agents/:agentId (PATCH rename, POST /token, DELETE revoke)
