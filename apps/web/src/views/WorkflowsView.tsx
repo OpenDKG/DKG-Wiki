@@ -28,10 +28,14 @@ import type { AppRoute } from '../lib/routes'
 import { CollapsibleSection } from '../components/CollapsibleSection'
 import {
   CHANNEL_OPTIONS,
+  PIPELINE_DIFFICULTY_META,
   SCHEDULE_OPTIONS,
   STARTER_TEMPLATES,
   STEP_META_BY_KIND,
   STEP_PALETTE,
+  formatPipelineDescription,
+  parsePipelineMeta,
+  type PipelineDifficulty,
   type WorkflowChannelKind
 } from '../components/workflows/WorkflowTemplates'
 
@@ -283,6 +287,36 @@ export function WorkflowsView(props: WorkflowsViewProps) {
   const [pendingUserMsg, setPendingUserMsg] = useState<string | null>(null)
   const [thinkingSeconds, setThinkingSeconds] = useState(0)
   const [runningPipeline, setRunningPipeline] = useState(false)
+  const [difficultyFilter, setDifficultyFilter] = useState<'all' | PipelineDifficulty>('all')
+
+  const queuePipelineToTaskBoard = async (wf: WorkflowRecordDto) => {
+    if (!props.projectId) return
+    setBusy(true)
+    setError(null)
+    setNotice(null)
+    try {
+      const meta = parsePipelineMeta(wf.description)
+      const diffMeta = PIPELINE_DIFFICULTY_META[meta.difficulty]
+      const stepsSummary = wf.nodes.map((n, i) => `${i + 1}. ${n.label}`).join('\n')
+      await props.api.createTask({
+        workspaceId: props.workspaceId,
+        projectId: props.projectId,
+        moduleId: props.moduleId,
+        title: `[${diffMeta.shortLabel.toUpperCase()}] ${wf.title}`,
+        body: `Queued from Pipeline: **${wf.title}**\n- **Difficulty:** ${diffMeta.label}\n- **Recommended Agents:** ${meta.recommendedAgents}\n- **Human-in-the-Loop:** ${meta.humanInTheLoop ? 'Required before final publish/merge' : 'Autonomous'}\n\n### Pipeline Steps\n${stepsSummary}`,
+        acceptanceCriteria: [
+          `Difficulty tier: ${diffMeta.shortLabel} (${meta.recommendedAgents})`,
+          ...(meta.humanInTheLoop ? ['Pause for Human-in-the-Loop approval before final ship'] : [])
+        ]
+      })
+      setNotice(`⛏️ Queued "${wf.title}" onto Task Board (${diffMeta.shortLabel} · ${meta.recommendedAgents}).`)
+      await props.onWorkspaceChanged()
+    } catch (err) {
+      setError(formatErrorSentence(err))
+    } finally {
+      setBusy(false)
+    }
+  }
   const [runningSeconds, setRunningSeconds] = useState(0)
   const [chiefChatOpen, setChiefChatOpen] = useState(true)
   const [chiefHarnesses, setChiefHarnesses] = useState<AiHarnessItem[]>([])
@@ -490,7 +524,12 @@ export function WorkflowsView(props: WorkflowsViewProps) {
         projectId: props.projectId,
         moduleId: props.moduleId,
         title: tpl.title,
-        description: tpl.description,
+        description: formatPipelineDescription(
+          tpl.description,
+          tpl.difficulty,
+          tpl.recommendedAgents,
+          tpl.humanInTheLoop
+        ),
         nodes: tpl.nodes,
         edges: tpl.edges
       })
@@ -833,79 +872,157 @@ export function WorkflowsView(props: WorkflowsViewProps) {
         )}
 
         <div className="space-y-3">
-          <h2 className="text-sm font-semibold uppercase tracking-wider" style={{ color: 'var(--text-secondary)' }}>
-            Ready-Made Helpers
-          </h2>
-          <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-            {workflows.map((wf) => (
-              <div
-                key={wf.id}
-                className="rounded-xl border p-4 flex flex-col justify-between gap-3"
-                style={{ backgroundColor: 'var(--surface-1)', borderColor: 'var(--border)' }}
-              >
-                <div className="space-y-1">
-                  <div className="text-sm font-semibold">{wf.title}</div>
-                  <p className="text-xs" style={{ color: 'var(--text-secondary)' }}>
-                    {wf.description || 'Automated helper ready to run in one click.'}
-                  </p>
-                </div>
-                <div className="flex items-center justify-between gap-2">
-                  <span className="text-[11px]" style={{ color: 'var(--text-disabled)' }}>
-                    {wf.nodes.length} steps
-                  </span>
-                  <button
-                    type="button"
-                    disabled={busy || runningPipeline}
-                    onClick={async () => {
-                      setActiveWf(wf)
-                      setBusy(true)
-                      setError(null)
-                      setNotice(null)
-                      try {
-                        const res = await props.api.runWorkflow(wf.id, {
-                          input: wf.title,
-                          humanApproved: props.principalKind === 'human'
-                        })
-                        setNotice(`Done! "${wf.title}" finished (${res.run.steps.length} steps).`)
-                        await props.onWorkspaceChanged()
-                      } catch (err) {
-                        setError(formatErrorSentence(err))
-                      } finally {
-                        setBusy(false)
-                      }
-                    }}
-                    className="px-3 py-1.5 rounded-lg text-xs font-semibold text-white cursor-pointer disabled:opacity-50"
-                    style={{ backgroundColor: 'var(--success)' }}
-                  >
-                    ▶ Run Helper
-                  </button>
-                </div>
-              </div>
-            ))}
-            {workflows.length === 0 &&
-              STARTER_TEMPLATES.slice(0, 4).map((tpl) => (
-                <div
-                  key={tpl.id}
-                  className="rounded-xl border p-4 flex flex-col justify-between gap-3"
-                  style={{ backgroundColor: 'var(--surface-1)', borderColor: 'var(--border)' }}
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <h2 className="text-sm font-semibold uppercase tracking-wider" style={{ color: 'var(--text-secondary)' }}>
+              Agent Pipelines &amp; Queue (by Difficulty)
+            </h2>
+            <div className="flex flex-wrap items-center gap-1 text-[11px]">
+              {(['all', 'easy', 'medium', 'hard', 'human'] as const).map((tier) => (
+                <button
+                  key={tier}
+                  type="button"
+                  onClick={() => setDifficultyFilter(tier)}
+                  className="px-2 py-0.5 rounded-full border cursor-pointer"
+                  style={{
+                    backgroundColor: difficultyFilter === tier ? 'var(--accent)' : 'var(--surface-2)',
+                    borderColor: difficultyFilter === tier ? 'var(--accent)' : 'var(--border)',
+                    color: difficultyFilter === tier ? '#fff' : 'var(--text-secondary)'
+                  }}
                 >
-                  <div className="space-y-1">
-                    <div className="text-sm font-semibold">{tpl.title}</div>
-                    <p className="text-xs" style={{ color: 'var(--text-secondary)' }}>
-                      {tpl.description}
-                    </p>
-                  </div>
-                  <button
-                    type="button"
-                    disabled={busy}
-                    onClick={() => void createFromTemplate(tpl)}
-                    className="self-end px-3 py-1.5 rounded-lg text-xs font-semibold text-white cursor-pointer disabled:opacity-50"
-                    style={{ backgroundColor: 'var(--accent)' }}
-                  >
-                    + Add Helper
-                  </button>
-                </div>
+                  {tier === 'all' ? 'All Tiers' : PIPELINE_DIFFICULTY_META[tier].label}
+                </button>
               ))}
+            </div>
+          </div>
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+            {workflows
+              .filter((wf) => difficultyFilter === 'all' || parsePipelineMeta(wf.description).difficulty === difficultyFilter)
+              .map((wf) => {
+                const meta = parsePipelineMeta(wf.description)
+                const diff = PIPELINE_DIFFICULTY_META[meta.difficulty]
+                return (
+                  <div
+                    key={wf.id}
+                    className="rounded-xl border p-4 flex flex-col justify-between gap-3"
+                    style={{ backgroundColor: 'var(--surface-1)', borderColor: 'var(--border)' }}
+                  >
+                    <div className="space-y-1.5">
+                      <div className="flex flex-wrap items-center gap-1.5">
+                        <span
+                          className="px-2 py-0.5 rounded-full text-[10px] font-semibold text-white"
+                          style={{ backgroundColor: diff.color }}
+                        >
+                          {diff.label}
+                        </span>
+                        {meta.humanInTheLoop && (
+                          <span
+                            className="px-2 py-0.5 rounded-full text-[10px] font-medium border"
+                            style={{ borderColor: '#d97706', color: '#f59e0b' }}
+                          >
+                            👤 Human Loop
+                          </span>
+                        )}
+                      </div>
+                      <div className="text-sm font-semibold">{wf.title}</div>
+                      <div className="text-[11px] font-medium" style={{ color: 'var(--accent)' }}>
+                        Best for: {meta.recommendedAgents}
+                      </div>
+                      <p className="text-xs" style={{ color: 'var(--text-secondary)' }}>
+                        {meta.cleanDescription || 'Automated pipeline ready to queue or run.'}
+                      </p>
+                    </div>
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <span className="text-[11px]" style={{ color: 'var(--text-disabled)' }}>
+                        {wf.nodes.length} steps
+                      </span>
+                      <div className="flex items-center gap-1.5">
+                        <button
+                          type="button"
+                          disabled={busy || runningPipeline}
+                          onClick={() => void queuePipelineToTaskBoard(wf)}
+                          className="px-2.5 py-1.5 rounded-lg border text-xs font-medium cursor-pointer disabled:opacity-50"
+                          style={{ borderColor: 'var(--accent)', color: 'var(--accent)', backgroundColor: 'var(--surface-2)' }}
+                          title="Push a difficulty-rated task onto Task Board for agents to pick up"
+                        >
+                          ⛏️ Queue for Agents
+                        </button>
+                        <button
+                          type="button"
+                          disabled={busy || runningPipeline}
+                          onClick={async () => {
+                            setActiveWf(wf)
+                            setBusy(true)
+                            setError(null)
+                            setNotice(null)
+                            try {
+                              const res = await props.api.runWorkflow(wf.id, {
+                                input: wf.title,
+                                humanApproved: props.principalKind === 'human'
+                              })
+                              setNotice(`Done! "${wf.title}" finished (${res.run.steps.length} steps).`)
+                              await props.onWorkspaceChanged()
+                            } catch (err) {
+                              setError(formatErrorSentence(err))
+                            } finally {
+                              setBusy(false)
+                            }
+                          }}
+                          className="px-3 py-1.5 rounded-lg text-xs font-semibold text-white cursor-pointer disabled:opacity-50"
+                          style={{ backgroundColor: 'var(--success)' }}
+                        >
+                          ▶ Run
+                        </button>
+                      </div>
+                    </div>
+                  </div>
+                )
+              })}
+            {workflows.length === 0 &&
+              STARTER_TEMPLATES.filter((t) => difficultyFilter === 'all' || t.difficulty === difficultyFilter).map((tpl) => {
+                const diff = PIPELINE_DIFFICULTY_META[tpl.difficulty]
+                return (
+                  <div
+                    key={tpl.id}
+                    className="rounded-xl border p-4 flex flex-col justify-between gap-3"
+                    style={{ backgroundColor: 'var(--surface-1)', borderColor: 'var(--border)' }}
+                  >
+                    <div className="space-y-1.5">
+                      <div className="flex flex-wrap items-center gap-1.5">
+                        <span
+                          className="px-2 py-0.5 rounded-full text-[10px] font-semibold text-white"
+                          style={{ backgroundColor: diff.color }}
+                        >
+                          {diff.label}
+                        </span>
+                        {tpl.humanInTheLoop && (
+                          <span
+                            className="px-2 py-0.5 rounded-full text-[10px] font-medium border"
+                            style={{ borderColor: '#d97706', color: '#f59e0b' }}
+                          >
+                            👤 Human Loop
+                          </span>
+                        )}
+                      </div>
+                      <div className="text-sm font-semibold">{tpl.title}</div>
+                      <div className="text-[11px] font-medium" style={{ color: 'var(--accent)' }}>
+                        Best for: {tpl.recommendedAgents}
+                      </div>
+                      <p className="text-xs" style={{ color: 'var(--text-secondary)' }}>
+                        {tpl.description}
+                      </p>
+                    </div>
+                    <button
+                      type="button"
+                      disabled={busy}
+                      onClick={() => void createFromTemplate(tpl)}
+                      className="self-end px-3 py-1.5 rounded-lg text-xs font-semibold text-white cursor-pointer disabled:opacity-50"
+                      style={{ backgroundColor: 'var(--accent)' }}
+                    >
+                      + Add Pipeline
+                    </button>
+                  </div>
+                )
+              })}
           </div>
         </div>
       </section>
@@ -1063,28 +1180,75 @@ export function WorkflowsView(props: WorkflowsViewProps) {
             className="w-60 border-r p-2.5 overflow-y-auto shrink-0 space-y-3"
             style={{ backgroundColor: 'var(--surface-1)', borderColor: 'var(--border)' }}
           >
+          <div className="flex flex-wrap gap-1 pb-1">
+            {(['all', 'easy', 'medium', 'hard', 'human'] as const).map((tier) => (
+              <button
+                key={tier}
+                type="button"
+                onClick={() => setDifficultyFilter(tier)}
+                className="px-1.5 py-0.5 rounded border text-[10px] cursor-pointer"
+                style={{
+                  backgroundColor: difficultyFilter === tier ? 'var(--accent)' : 'var(--surface-2)',
+                  borderColor: difficultyFilter === tier ? 'var(--accent)' : 'var(--border)',
+                  color: difficultyFilter === tier ? '#fff' : 'var(--text-secondary)'
+                }}
+              >
+                {tier === 'all' ? 'All' : PIPELINE_DIFFICULTY_META[tier].shortLabel}
+              </button>
+            ))}
+          </div>
+
           <CollapsibleSection title="Your Workflows" count={workflows.length} defaultOpen={true}>
             <div className="space-y-1">
-              {workflows.map((wf) => {
-                const active = activeWf?.id === wf.id
-                return (
-                  <button
-                    key={wf.id}
-                    type="button"
-                    onClick={() => selectWorkflow(wf)}
-                    className="w-full text-left rounded-[8px] border p-2 text-xs space-y-0.5 cursor-pointer"
-                    style={{
-                      backgroundColor: active ? 'var(--surface-2)' : 'transparent',
-                      borderColor: active ? 'var(--accent)' : 'var(--border)'
-                    }}
-                  >
-                    <div className="font-semibold truncate">{wf.title}</div>
-                    <div className="text-[10px]" style={{ color: 'var(--text-disabled)' }}>
-                      {wf.nodes.length} steps · {wf.runs.length} run{wf.runs.length === 1 ? '' : 's'}
+              {workflows
+                .filter((wf) => difficultyFilter === 'all' || parsePipelineMeta(wf.description).difficulty === difficultyFilter)
+                .map((wf) => {
+                  const active = activeWf?.id === wf.id
+                  const meta = parsePipelineMeta(wf.description)
+                  const diff = PIPELINE_DIFFICULTY_META[meta.difficulty]
+                  return (
+                    <div
+                      key={wf.id}
+                      className="rounded-[8px] border p-2 text-xs space-y-1"
+                      style={{
+                        backgroundColor: active ? 'var(--surface-2)' : 'transparent',
+                        borderColor: active ? 'var(--accent)' : 'var(--border)'
+                      }}
+                    >
+                      <button
+                        type="button"
+                        onClick={() => selectWorkflow(wf)}
+                        className="w-full text-left space-y-0.5 cursor-pointer"
+                      >
+                        <div className="flex items-center justify-between gap-1">
+                          <span className="font-semibold truncate">{wf.title}</span>
+                          <span
+                            className="px-1.5 py-0.2 rounded text-[9px] font-bold text-white shrink-0"
+                            style={{ backgroundColor: diff.color }}
+                          >
+                            {diff.shortLabel}
+                          </span>
+                        </div>
+                        <div className="text-[10px] truncate" style={{ color: 'var(--accent)' }}>
+                          {meta.recommendedAgents}
+                        </div>
+                        <div className="text-[10px]" style={{ color: 'var(--text-disabled)' }}>
+                          {wf.nodes.length} steps · {wf.runs.length} run{wf.runs.length === 1 ? '' : 's'}
+                          {meta.humanInTheLoop ? ' · 👤 HITL' : ''}
+                        </div>
+                      </button>
+                      <button
+                        type="button"
+                        disabled={busy}
+                        onClick={() => void queuePipelineToTaskBoard(wf)}
+                        className="w-full px-2 py-0.5 rounded border text-[10px] font-medium cursor-pointer"
+                        style={{ borderColor: 'var(--border)', color: 'var(--accent)', backgroundColor: 'var(--surface-1)' }}
+                      >
+                        ⛏️ Queue Task for Agents
+                      </button>
                     </div>
-                  </button>
-                )
-              })}
+                  )
+                })}
             </div>
           </CollapsibleSection>
 
@@ -1121,29 +1285,38 @@ export function WorkflowsView(props: WorkflowsViewProps) {
             </CollapsibleSection>
           )}
 
-          <CollapsibleSection title="Ready-to-Use Pipelines" count={STARTER_TEMPLATES.length} defaultOpen={false}>
+          <CollapsibleSection title="Ready-to-Use Pipelines" count={STARTER_TEMPLATES.length} defaultOpen={true}>
             <div className="space-y-1.5">
-              {STARTER_TEMPLATES.map((tpl) => (
-                <button
-                  key={tpl.id}
-                  type="button"
-                  disabled={busy}
-                  title={`${tpl.title} — ${tpl.description}`}
-                  onClick={() => void createFromTemplate(tpl)}
-                  className="w-full text-left rounded-[8px] border p-2 text-[11px] space-y-1 cursor-pointer hover:opacity-90"
-                  style={{ backgroundColor: 'var(--surface-2)', borderColor: 'var(--border)' }}
-                >
-                  <div className="flex items-center justify-between gap-1">
-                    <span className="font-semibold leading-snug">{tpl.title}</span>
-                    <span className="px-1.5 py-0.2 rounded border text-[9px] uppercase shrink-0" style={{ borderColor: 'var(--border)', color: 'var(--accent)' }}>
-                      {tpl.badge}
-                    </span>
-                  </div>
-                  <div className="text-[10px] leading-snug line-clamp-2" style={{ color: 'var(--text-secondary)' }}>
-                    {tpl.description}
-                  </div>
-                </button>
-              ))}
+              {STARTER_TEMPLATES.filter((t) => difficultyFilter === 'all' || t.difficulty === difficultyFilter).map((tpl) => {
+                const diff = PIPELINE_DIFFICULTY_META[tpl.difficulty]
+                return (
+                  <button
+                    key={tpl.id}
+                    type="button"
+                    disabled={busy}
+                    title={`${tpl.title} — ${tpl.description}`}
+                    onClick={() => void createFromTemplate(tpl)}
+                    className="w-full text-left rounded-[8px] border p-2 text-[11px] space-y-1 cursor-pointer hover:opacity-90"
+                    style={{ backgroundColor: 'var(--surface-2)', borderColor: 'var(--border)' }}
+                  >
+                    <div className="flex items-center justify-between gap-1">
+                      <span className="font-semibold leading-snug">{tpl.title}</span>
+                      <span
+                        className="px-1.5 py-0.2 rounded text-[9px] font-bold text-white shrink-0"
+                        style={{ backgroundColor: diff.color }}
+                      >
+                        {diff.shortLabel}
+                      </span>
+                    </div>
+                    <div className="text-[10px] font-medium" style={{ color: 'var(--accent)' }}>
+                      {tpl.recommendedAgents}{tpl.humanInTheLoop ? ' · 👤 Human Loop' : ''}
+                    </div>
+                    <div className="text-[10px] leading-snug line-clamp-2" style={{ color: 'var(--text-secondary)' }}>
+                      {tpl.description}
+                    </div>
+                  </button>
+                )
+              })}
             </div>
           </CollapsibleSection>
           </aside>

@@ -179,9 +179,93 @@ export const STEP_PALETTE: ReadonlyArray<StepMeta> = [
 
 export const STEP_META_BY_KIND = new Map(STEP_PALETTE.map((s) => [s.kind, s]))
 
+export type PipelineDifficulty = 'easy' | 'medium' | 'hard' | 'human'
+
+export const PIPELINE_DIFFICULTY_META: Record<
+  PipelineDifficulty,
+  { label: string; shortLabel: string; color: string; defaultAgents: string; hint: string }
+> = {
+  easy: {
+    label: '🟢 Easy · Fast / Creative',
+    shortLabel: 'Easy',
+    color: '#16a34a',
+    defaultAgents: 'Hydro / Gemini / Fast Agents',
+    hint: 'Marketing threads, media content, summaries, quick triage'
+  },
+  medium: {
+    label: '🟡 Medium · Worker',
+    shortLabel: 'Medium',
+    color: '#d97706',
+    defaultAgents: 'Worker Agents (DS / Hydro)',
+    hint: 'Feature coding, tests, docs, PRs, repo integrations'
+  },
+  hard: {
+    label: '🔴 Hard · Audit / Frontier',
+    shortLabel: 'Hard',
+    color: '#dc2626',
+    defaultAgents: 'Strongest Audit Agents (Frontier)',
+    hint: 'Security audits, smart contracts, core architecture, deep reviews'
+  },
+  human: {
+    label: '👤 Human-in-the-Loop',
+    shortLabel: 'Human Loop',
+    color: '#8b5cf6',
+    defaultAgents: 'Human Curators + AI Prep',
+    hint: 'Human approvals, strategic decisions, final sign-off'
+  }
+}
+
+export function parsePipelineMeta(description: string | null | undefined): {
+  difficulty: PipelineDifficulty
+  recommendedAgents: string
+  humanInTheLoop: boolean
+  cleanDescription: string
+} {
+  const raw = String(description || '')
+  const match = raw.match(/^\[TIER:(easy|medium|hard|human)\|AGENTS:([^|\]]+)\|HITL:(yes|no)\]\s*/i)
+  if (match) {
+    const diff = match[1]!.toLowerCase() as PipelineDifficulty
+    return {
+      difficulty: diff,
+      recommendedAgents: match[2]!.trim(),
+      humanInTheLoop: match[3]!.toLowerCase() === 'yes',
+      cleanDescription: raw.slice(match[0].length)
+    }
+  }
+  const lower = raw.toLowerCase()
+  const inferred: PipelineDifficulty =
+    lower.includes('audit') || lower.includes('security')
+      ? 'hard'
+      : lower.includes('human') && lower.includes('loop')
+        ? 'human'
+        : lower.includes('code') || lower.includes('github') || lower.includes('pr')
+          ? 'medium'
+          : 'easy'
+  return {
+    difficulty: inferred,
+    recommendedAgents: PIPELINE_DIFFICULTY_META[inferred].defaultAgents,
+    humanInTheLoop: lower.includes('human') || lower.includes('approval') || lower.includes('review'),
+    cleanDescription: raw
+  }
+}
+
+export function formatPipelineDescription(
+  cleanDescription: string,
+  difficulty: PipelineDifficulty,
+  recommendedAgents: string,
+  humanInTheLoop: boolean
+): string {
+  const clean = parsePipelineMeta(cleanDescription).cleanDescription.trim()
+  const safeAgents = (recommendedAgents || PIPELINE_DIFFICULTY_META[difficulty].defaultAgents).replace(/[|\]]/g, '').trim()
+  return `[TIER:${difficulty}|AGENTS:${safeAgents}|HITL:${humanInTheLoop ? 'yes' : 'no'}] ${clean}`
+}
+
 export interface WorkflowTemplateDef {
   id: string
   badge: string
+  difficulty: PipelineDifficulty
+  recommendedAgents: string
+  humanInTheLoop: boolean
   title: string
   description: string
   nodes: WorkflowGraphNodeDto[]
@@ -192,8 +276,11 @@ export const STARTER_TEMPLATES: readonly WorkflowTemplateDef[] = [
   {
     id: 'marketing-campaign',
     badge: 'Marketing',
-    title: 'Marketing Campaign (X.com & Social)',
-    description: 'AI researches products on opendkg.org, drafts X.com threads, waits for your 1-click approval, then publishes to your @handle and logs results.',
+    difficulty: 'easy',
+    recommendedAgents: 'Hydro & Gemini Agents',
+    humanInTheLoop: true,
+    title: 'Marketing Queue Pipeline (X.com & Launch Copy)',
+    description: 'Queues campaign briefs, launch threads & announcements so marketing agents always have copy to draft, pauses for Human approval, then publishes.',
     nodes: [
       {
         id: 'm1',
@@ -253,8 +340,97 @@ export const STARTER_TEMPLATES: readonly WorkflowTemplateDef[] = [
     ]
   },
   {
+    id: 'media-content-pipeline',
+    badge: 'Media',
+    difficulty: 'easy',
+    recommendedAgents: 'Media / Gemini / Hydro Agents',
+    humanInTheLoop: true,
+    title: 'Media & Visual Content Pipeline (Web & Marketing)',
+    description: 'Queues website hero visuals, product banners, demo screenshots & social media assets for media agents to generate, routes through Human visual approval, and publishes.',
+    nodes: [
+      { id: 'med1', kind: 'trigger_manual', label: 'Media Brief & Asset Queue', x: 20, y: 110, config: { description: 'Hero banners, landing page art, video thumbnails & campaign visuals.' } },
+      { id: 'med2', kind: 'agent_triage', label: 'Media Agent Generates Assets', x: 290, y: 110, config: { description: 'Produces high-res graphics, alt-text & responsive web assets.' } },
+      { id: 'med3', kind: 'pin_whiteboard', label: 'Pin Visuals to Whiteboard', x: 560, y: 110, config: { description: 'Displays generated media side-by-side for fast team comparison.' } },
+      { id: 'med4', kind: 'human_gate', label: 'Human Visual Brand Approval', x: 830, y: 110, config: { description: 'Human reviews brand fit & approves assets before going live.' } },
+      { id: 'med5', kind: 'n8n_webhook', label: 'Publish to Website & Social', x: 1100, y: 110, config: { description: 'Pushes approved media to website repo / social channels.', channel: 'github', targetAccount: 'OpenDKG/Websites' } }
+    ],
+    edges: [
+      { id: 'mede1', source: 'med1', target: 'med2' },
+      { id: 'mede2', source: 'med2', target: 'med3' },
+      { id: 'mede3', source: 'med3', target: 'med4' },
+      { id: 'mede4', source: 'med4', target: 'med5' }
+    ]
+  },
+  {
+    id: 'coding-queue-pipeline',
+    badge: 'Coding',
+    difficulty: 'medium',
+    recommendedAgents: 'Worker Agents (DS / Hydro)',
+    humanInTheLoop: true,
+    title: 'Coding Feature Queue Pipeline (Worker Mines)',
+    description: 'Feeds specs into a continuous Kanban coding queue so worker agents always have features, tests & PRs to build whenever tokens are available, with Human PR review.',
+    nodes: [
+      { id: 'cd1', kind: 'trigger_manual', label: 'Queued Feature Spec', x: 20, y: 110, config: { description: 'Clear spec + acceptance tests queued for worker agents.' } },
+      { id: 'cd2', kind: 'create_task', label: 'Split into Worker Tasks', x: 290, y: 110, config: { description: 'Creates atomic Kanban tasks tagged for Worker Agents.' } },
+      { id: 'cd3', kind: 'agent_triage', label: 'Worker Agent Builds & Tests', x: 560, y: 110, config: { description: 'Implements code, runs test suite, stages diff.', channel: 'github', targetAccount: 'OpenDKG/DKG-Wiki' } },
+      { id: 'cd4', kind: 'human_gate', label: 'Human Code Review Gate', x: 830, y: 110, config: { description: 'Human maintainer inspects diff & approves merge.' } },
+      { id: 'cd5', kind: 'promote_swm', label: 'Ship & Log Changelog', x: 1100, y: 110, config: { description: 'Merges PR and posts release note to Team SWM.' } }
+    ],
+    edges: [
+      { id: 'cde1', source: 'cd1', target: 'cd2' },
+      { id: 'cde2', source: 'cd2', target: 'cd3' },
+      { id: 'cde3', source: 'cd3', target: 'cd4' },
+      { id: 'cde4', source: 'cd4', target: 'cd5' }
+    ]
+  },
+  {
+    id: 'security-audit-pipeline',
+    badge: 'Audit',
+    difficulty: 'hard',
+    recommendedAgents: 'Strongest Audit Agents (Frontier)',
+    humanInTheLoop: true,
+    title: 'Security & Architecture Audit Pipeline (Hard)',
+    description: 'Routes high-stakes auth, crypto, smart-contract & infra diffs to your strongest frontier audit agents, stages findings, and requires Human security sign-off.',
+    nodes: [
+      { id: 'au1', kind: 'trigger_webhook', label: 'Critical PR / Release Candidate', x: 20, y: 110, config: { description: 'Triggers on auth, payment, DB or crypto changes.', channel: 'github', targetAccount: 'OpenDKG/DKG-Wiki' } },
+      { id: 'au2', kind: 'agent_triage', label: 'Frontier Agent Deep Security Audit', x: 290, y: 110, config: { description: 'Threat model, auth bypass scan, data-leak & injection audit.' } },
+      { id: 'au3', kind: 'stage_wm', label: 'Stage Audit Findings (WM)', x: 560, y: 110, config: { description: 'Saves severity-ranked findings & remediation patches.' } },
+      { id: 'au4', kind: 'human_gate', label: 'Human Security Sign-Off', x: 830, y: 110, config: { description: 'Owner/Admin signs off on all Critical/High items.' } },
+      { id: 'au5', kind: 'anchor_vm', label: 'Anchor Audit Proof (DKG V10)', x: 1100, y: 110, config: { description: 'Records tamper-evident audit attestation in Verified Memory.' } }
+    ],
+    edges: [
+      { id: 'aue1', source: 'au1', target: 'au2' },
+      { id: 'aue2', source: 'au2', target: 'au3' },
+      { id: 'aue3', source: 'au3', target: 'au4' },
+      { id: 'aue4', source: 'au4', target: 'au5' }
+    ]
+  },
+  {
+    id: 'human-in-the-loop-queue',
+    badge: 'Human Loop',
+    difficulty: 'human',
+    recommendedAgents: 'Human Curators + AI Prep',
+    humanInTheLoop: true,
+    title: 'Human-in-the-Loop Unblock & Approval Queue',
+    description: 'Collects all agent-staged PRs, marketing drafts, media assets & audit questions into one rapid Human review loop so humans never bottleneck the agent queue.',
+    nodes: [
+      { id: 'hl1', kind: 'trigger_sidekick', label: 'Agent Handoff / Needs Approval', x: 20, y: 110, config: { description: 'Gathers pending agent drafts & blockers across all pipelines.', schedule: 'on_event' } },
+      { id: 'hl2', kind: 'agent_triage', label: 'AI Summarizes Diff & Options', x: 290, y: 110, config: { description: 'Prepares 3-bullet summary + Clear Approve/Revise choices.' } },
+      { id: 'hl3', kind: 'human_gate', label: '1-Click Human Decision Loop', x: 560, y: 110, config: { description: 'Human approves, edits, or routes back to the agent mines.' } },
+      { id: 'hl4', kind: 'create_task', label: 'Dispatch Follow-Up to Agent Queue', x: 830, y: 110, config: { description: 'Automatically feeds approved next steps back into the Task Board.' } }
+    ],
+    edges: [
+      { id: 'hle1', source: 'hl1', target: 'hl2' },
+      { id: 'hle2', source: 'hl2', target: 'hl3' },
+      { id: 'hle3', source: 'hl3', target: 'hl4' }
+    ]
+  },
+  {
     id: 'daily-standup-email',
     badge: 'Daily Ops',
+    difficulty: 'easy',
+    recommendedAgents: 'Hydro / Gemini Agents',
+    humanInTheLoop: false,
     title: 'Daily Team Standup (Email + Sidekick)',
     description: 'Every morning at 09:00, AI summarizes open Kanban tasks, blockers & priorities and sends a concise plan to team email and DKG Sidekick.',
     nodes: [
@@ -300,6 +476,9 @@ export const STARTER_TEMPLATES: readonly WorkflowTemplateDef[] = [
   {
     id: 'software-delivery',
     badge: 'Engineering',
+    difficulty: 'medium',
+    recommendedAgents: 'Worker Agents (DS / Hydro)',
+    humanInTheLoop: true,
     title: 'Software Project Delivery (GitHub PR)',
     description: 'From feature spec → AI architecture research → Kanban tasks → Agent GitHub PR → Human review → Release notes in SWM.',
     nodes: [
@@ -363,6 +542,9 @@ export const STARTER_TEMPLATES: readonly WorkflowTemplateDef[] = [
   {
     id: 'sidekick-swm',
     badge: 'Knowledge',
+    difficulty: 'easy',
+    recommendedAgents: 'Fast / Triage Agents',
+    humanInTheLoop: true,
     title: 'Sidekick Capture → Triage → SWM',
     description: 'Triages incoming DKG Sidekick captures into Working Memory, pauses at a Human Curator Gate, then shares to Shared Working Memory.',
     nodes: [
@@ -382,6 +564,9 @@ export const STARTER_TEMPLATES: readonly WorkflowTemplateDef[] = [
   {
     id: 'github-issue-triage',
     badge: 'DevOps',
+    difficulty: 'medium',
+    recommendedAgents: 'Worker Agents (DS / Hydro)',
+    humanInTheLoop: false,
     title: 'GitHub Issue → Agent Analysis → Task',
     description: 'Watches GitHub issues, has an AI agent read the repo code, stages a fix plan, creates a Kanban task, and notifies the team.',
     nodes: [
@@ -399,6 +584,9 @@ export const STARTER_TEMPLATES: readonly WorkflowTemplateDef[] = [
   {
     id: 'research-verified',
     badge: 'Research',
+    difficulty: 'hard',
+    recommendedAgents: 'Strongest Research / Audit Agents',
+    humanInTheLoop: true,
     title: 'Weekly Research → Verified Memory (DKG)',
     description: 'AI researches a topic weekly, ranks options (0–10), waits for Human decision, then anchors verified provenance to DKG V10.',
     nodes: [
