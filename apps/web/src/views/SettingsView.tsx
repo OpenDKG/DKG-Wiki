@@ -338,7 +338,7 @@ export function SettingsView(props: SettingsViewProps) {
           <div>
             <h2 className="text-sm font-semibold">Connect DKG Sidekick &amp; AI Agents (MCP)</h2>
             <p className="text-xs mt-0.5" style={{ color: 'var(--text-secondary)' }}>
-              Paste this URL and bearer token into <strong>DKG Sidekick → DKG-Wiki (Advanced Mode)</strong> or your MCP client config.
+              Paste this URL and bearer token into <strong>DKG Sidekick → DKG Workspace</strong> or your MCP client config.
             </p>
           </div>
           <div className="grid grid-cols-1 md:grid-cols-2 gap-3 text-xs">

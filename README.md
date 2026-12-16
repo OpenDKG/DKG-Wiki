@@ -2,7 +2,7 @@
   <img src="docs/assets/logo.jpg" width="92" alt="OpenDKG Workspace logo" />
 </p>
 
-<h1 align="center">OpenDKG Workspace (DKG-Wiki)</h1>
+<h1 align="center">DKG Workspace (OpenDKG)</h1>
 
 <p align="center">
   <strong>A lightweight, collaborative human-and-AI workspace where small teams and their agents share verifiable project memory.</strong>
