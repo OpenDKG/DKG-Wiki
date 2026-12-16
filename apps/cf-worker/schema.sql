@@ -153,3 +153,16 @@ CREATE TABLE IF NOT EXISTS finance_entries (
   updated_at TEXT NOT NULL
 );
 CREATE INDEX IF NOT EXISTS idx_finance_ws ON finance_entries(workspace_id, scope);
+
+CREATE TABLE IF NOT EXISTS sidekick_outbox (
+  id TEXT PRIMARY KEY,
+  workspace_id TEXT NOT NULL,
+  mode TEXT NOT NULL DEFAULT 'note',
+  title TEXT NOT NULL,
+  body TEXT NOT NULL DEFAULT '',
+  tags_json TEXT NOT NULL DEFAULT '[]',
+  created_by TEXT NOT NULL,
+  synced_at TEXT,
+  created_at TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_sidekick_outbox_ws ON sidekick_outbox(workspace_id, synced_at, created_at DESC);

@@ -1309,6 +1309,38 @@ export default {
           201
         )
       }
+
+      if (segments.length === 7 && segments[6] === 'react' && request.method === 'POST') {
+        const msgId = decodeURIComponent(segments[5])
+        const body = await readJson(request)
+        const emoji = String(body.emoji || '👍').slice(0, 12)
+        const existingMsg = await env.DB.prepare(`SELECT reactions_json FROM group_messages WHERE id = ? AND group_id = ? LIMIT 1`)
+          .bind(msgId, groupId)
+          .first<{ reactions_json: string }>()
+        if (!existingMsg) return problem(404, 'not_found', 'Message not found.')
+        const reactions = safeJsonParse<Record<string, string[]>>(existingMsg.reactions_json, {})
+        const list = Array.isArray(reactions[emoji]) ? [...reactions[emoji]] : []
+        const idx = list.indexOf(principal.id)
+        if (idx >= 0) list.splice(idx, 1)
+        else list.push(principal.id)
+        if (list.length === 0) delete reactions[emoji]
+        else reactions[emoji] = list
+        await env.DB.prepare(`UPDATE group_messages SET reactions_json = ? WHERE id = ?`)
+          .bind(JSON.stringify(reactions), msgId)
+          .run()
+        return json({ ok: true, id: msgId, reactions })
+      }
+
+      if (segments.length === 7 && segments[6] === 'pin' && request.method === 'POST') {
+        const msgId = decodeURIComponent(segments[5])
+        const existingMsg = await env.DB.prepare(`SELECT pinned FROM group_messages WHERE id = ? AND group_id = ? LIMIT 1`)
+          .bind(msgId, groupId)
+          .first<{ pinned: number }>()
+        if (!existingMsg) return problem(404, 'not_found', 'Message not found.')
+        const nextPinned = existingMsg.pinned === 1 ? 0 : 1
+        await env.DB.prepare(`UPDATE group_messages SET pinned = ? WHERE id = ?`).bind(nextPinned, msgId).run()
+        return json({ ok: true, id: msgId, pinned: nextPinned === 1 })
+      }
     }
 
     // -------------------------------------------------------------------------
@@ -1497,7 +1529,227 @@ export default {
     }
 
     if (pathname === '/api/v1/sidekick/status') {
-      return json({ url: 'http://127.0.0.1:43110', reachable: false, hasToken: false })
+      return json({
+        url: `${url.origin}`,
+        reachable: true,
+        hasToken: true,
+        mode: 'cloud-always-on'
+      })
+    }
+
+    if (pathname === '/api/v1/sidekick/push' && request.method === 'POST') {
+      const body = await readJson(request)
+      const scope = await getDefaultScope(env, principal.id)
+      const wsId = String(body.workspaceId || scope?.workspace.id || '')
+      if (!wsId || !(await getMemberRole(env, wsId, principal.id))) {
+        return problem(403, 'forbidden', 'Workspace access denied.')
+      }
+      const id = uid('skq')
+      const now = new Date().toISOString()
+      await env.DB.prepare(
+        `INSERT INTO sidekick_outbox (id, workspace_id, mode, title, body, tags_json, created_by, created_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?)`
+      )
+        .bind(
+          id,
+          wsId,
+          String(body.mode || 'note'),
+          String(body.title || 'From Workspace').slice(0, 140),
+          String(body.body || ''),
+          JSON.stringify(Array.isArray(body.tags) ? body.tags : []),
+          principal.id,
+          now
+        )
+        .run()
+      return json({
+        ok: true,
+        id,
+        queued: true,
+        message: 'Saved to Cloud Sync Queue — will automatically sync to DKG Sidekick when online.'
+      })
+    }
+
+    if ((pathname === '/api/v1/sidekick/pull' || pathname === '/api/v1/sidekick/sync') && request.method === 'POST') {
+      const body = await readJson(request)
+      const scope = await getDefaultScope(env, principal.id)
+      const wsId = String(body.workspaceId || scope?.workspace.id || '')
+      if (!wsId || !(await getMemberRole(env, wsId, principal.id))) {
+        return problem(403, 'forbidden', 'Workspace access denied.')
+      }
+      const queued = await env.DB.prepare(
+        `SELECT * FROM sidekick_outbox WHERE workspace_id = ? AND synced_at IS NULL ORDER BY created_at ASC LIMIT 100`
+      )
+        .bind(wsId)
+        .all<{ id: string; mode: string; title: string; body: string; tags_json: string; created_at: string }>()
+      const recentMsgs = await env.DB.prepare(
+        `SELECT gm.*, gr.name AS group_name FROM group_messages gm JOIN group_rooms gr ON gr.id = gm.group_id
+         WHERE gm.workspace_id = ? ORDER BY gm.created_at DESC LIMIT 50`
+      )
+        .bind(wsId)
+        .all()
+      if (body.ack === true && queued.results.length > 0) {
+        const now = new Date().toISOString()
+        await env.DB.prepare(`UPDATE sidekick_outbox SET synced_at = ? WHERE workspace_id = ? AND synced_at IS NULL`)
+          .bind(now, wsId)
+          .run()
+      }
+      return json({
+        ok: true,
+        synced: queued.results.length,
+        queuedItems: queued.results.map((q) => ({
+          id: q.id,
+          mode: q.mode,
+          title: q.title,
+          body: q.body,
+          tags: safeJsonParse<string[]>(q.tags_json, []),
+          createdAt: q.created_at
+        })),
+        recentGroupMessages: recentMsgs.results
+      })
+    }
+
+    if (pathname === '/api/v1/sidekick/chat' && request.method === 'POST') {
+      const body = await readJson(request)
+      const scope = await getDefaultScope(env, principal.id)
+      const wsId = String(body.workspaceId || scope?.workspace.id || '')
+      if (!wsId || !(await getMemberRole(env, wsId, principal.id))) {
+        return problem(403, 'forbidden', 'Workspace access denied.')
+      }
+      const prompt = String(body.prompt || '').trim()
+      if (!prompt) return problem(400, 'empty_prompt', 'Prompt is required.')
+      const projectId = String(body.projectId || scope?.project?.id || wsId)
+      const moduleId = typeof body.moduleId === 'string' ? body.moduleId : scope?.module?.id ?? null
+      const now = new Date().toISOString()
+      const executedActions: Array<{ tool: string; ok: boolean; summary: string; nodeId?: string }> = []
+
+      if (/^\/task\s+/i.test(prompt)) {
+        const title = prompt.replace(/^\/task\s+/i, '').trim()
+        const id = uid('task')
+        await env.DB.prepare(
+          `INSERT INTO nodes (id, workspace_id, project_id, module_id, type, key, title, body, status, version, meta_json, created_by, updated_by, created_at, updated_at)
+           VALUES (?, ?, ?, ?, 'task', ?, ?, '', 'backlog', 1, '{}', ?, ?, ?, ?)`
+        )
+          .bind(id, wsId, projectId, moduleId, `task/${slugify(title)}-${id.slice(-4)}`, title, principal.id, principal.id, now, now)
+          .run()
+        await appendLedger(env, {
+          workspaceId: wsId,
+          actor: principal,
+          action: 'task.created',
+          targetType: 'task',
+          targetId: id,
+          summary: `${principal.name} created task "${title}" via Quick Chat`
+        })
+        executedActions.push({ tool: 'create_task', ok: true, summary: `Created task "${title}"`, nodeId: id })
+        return json({
+          reply: `Done! I added **"${title}"** to your Tasks board.`,
+          provider: 'OpenDKG Cloud Workspace',
+          usedSidekickAi: false,
+          executedActions,
+          citations: []
+        })
+      }
+
+      if (/^\/note\s+/i.test(prompt)) {
+        const text = prompt.replace(/^\/note\s+/i, '').trim()
+        const title = text.slice(0, 72)
+        const id = uid('note')
+        await env.DB.prepare(
+          `INSERT INTO nodes (id, workspace_id, project_id, module_id, type, key, title, body, status, version, meta_json, created_by, updated_by, created_at, updated_at)
+           VALUES (?, ?, ?, ?, 'note', ?, ?, ?, 'active', 1, '{}', ?, ?, ?, ?)`
+        )
+          .bind(id, wsId, projectId, moduleId, `note/${slugify(title)}-${id.slice(-4)}`, title, text, principal.id, principal.id, now, now)
+          .run()
+        await appendLedger(env, {
+          workspaceId: wsId,
+          actor: principal,
+          action: 'note.created',
+          targetType: 'note',
+          targetId: id,
+          summary: `${principal.name} saved note "${title}" via Quick Chat`
+        })
+        executedActions.push({ tool: 'create_note', ok: true, summary: `Saved note "${title}"`, nodeId: id })
+        return json({
+          reply: `Saved note **"${title}"** to your Notes.`,
+          provider: 'OpenDKG Cloud Workspace',
+          usedSidekickAi: false,
+          executedActions,
+          citations: []
+        })
+      }
+
+      if (/^\/wiki\s+/i.test(prompt)) {
+        const title = prompt.replace(/^\/wiki\s+/i, '').trim()
+        const id = uid('page')
+        await env.DB.prepare(
+          `INSERT INTO nodes (id, workspace_id, project_id, module_id, type, key, title, body, status, version, meta_json, created_by, updated_by, created_at, updated_at)
+           VALUES (?, ?, ?, ?, 'page', ?, ?, ?, 'draft', 1, '{}', ?, ?, ?, ?)`
+        )
+          .bind(id, wsId, projectId, moduleId, `docs/${slugify(title)}-${id.slice(-4)}`, title, `# ${title}\n\n`, principal.id, principal.id, now, now)
+          .run()
+        executedActions.push({ tool: 'create_page', ok: true, summary: `Created page "${title}"`, nodeId: id })
+        return json({
+          reply: `Created draft Page **"${title}"** — open Pages to edit it.`,
+          provider: 'OpenDKG Cloud Workspace',
+          usedSidekickAi: false,
+          executedActions,
+          citations: []
+        })
+      }
+
+      if (/^\/sidekick\s+/i.test(prompt)) {
+        const msg = prompt.replace(/^\/sidekick\s+/i, '').trim()
+        const id = uid('skq')
+        await env.DB.prepare(
+          `INSERT INTO sidekick_outbox (id, workspace_id, mode, title, body, tags_json, created_by, created_at)
+           VALUES (?, ?, 'note', ?, ?, '["from-chat"]', ?, ?)`
+        )
+          .bind(id, wsId, msg.slice(0, 72), msg, principal.id, now)
+          .run()
+        executedActions.push({ tool: 'push_sidekick', ok: true, summary: 'Queued for DKG Sidekick sync' })
+        return json({
+          reply: `Queued **"${msg.slice(0, 72)}"** for DKG Sidekick — it will sync automatically as soon as your desktop Sidekick connects.`,
+          provider: 'OpenDKG Cloud Workspace',
+          usedSidekickAi: false,
+          executedActions,
+          citations: []
+        })
+      }
+
+      // Default: grounded search across workspace pages, notes, tasks & group messages
+      const words = prompt
+        .toLowerCase()
+        .split(/\s+/)
+        .filter((w) => w.length >= 3)
+        .slice(0, 4)
+      const qTerm = words[0] ? `%${words[0]}%` : `%${prompt.toLowerCase()}%`
+      const hits = await env.DB.prepare(
+        `SELECT id, type, title, body, status FROM nodes WHERE workspace_id = ? AND deleted_at IS NULL AND (LOWER(title) LIKE ? OR LOWER(body) LIKE ?) ORDER BY updated_at DESC LIMIT 6`
+      )
+        .bind(wsId, qTerm, qTerm)
+        .all<{ id: string; type: string; title: string; body: string; status: string }>()
+
+      const citations = hits.results.map((h) => ({
+        nodeId: h.id,
+        title: h.title,
+        type: h.type,
+        snippet: h.body.slice(0, 140)
+      }))
+      executedActions.push({ tool: 'search', ok: true, summary: `Found ${citations.length} workspace match(es)` })
+
+      const reply =
+        citations.length > 0
+          ? `Here is what I found in your workspace:\n\n${citations
+              .map((c) => `- **${c.title}** (${c.type})${c.snippet ? `: ${c.snippet}` : ''}`)
+              .join('\n')}\n\nTip: You can also type \`/task ...\`, \`/note ...\`, \`/wiki ...\`, or \`/sidekick ...\`.`
+          : `I searched your workspace for "${prompt}" and didn't find a direct match yet. You can create items right from here using:\n- \`/note <idea>\`\n- \`/task <what to do>\`\n- \`/wiki <page title>\`\n- \`/sidekick <send to Sidekick>\``
+
+      return json({
+        reply,
+        provider: 'OpenDKG Cloud Workspace',
+        usedSidekickAi: false,
+        executedActions,
+        citations
+      })
     }
 
     if (pathname === '/api/v1/inbox') {

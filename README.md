@@ -88,6 +88,27 @@ docker compose up -d
 
 The `run` step prints the same one-time token; copy it before the container is removed. The stack then serves the API and Web UI on <http://127.0.0.1:3929>. Set `DKG_URL`/`DKG_API_KEY` in the environment only when you want shared DKG memory; local mode runs with SQLite/PostgreSQL alone. The optional `dkg-edge` service starts with `docker compose --profile dkg up -d`.
 
+### Self-Host 24/7 on Cloudflare Free Tier ($0 — Individual or Private Team)
+
+Anyone — an **individual** or a **private team** — can deploy their own always-on, zero-cost OpenDKG Workspace on their own free Cloudflare account (Workers + D1 + Static Assets). Your database (`opendkg-workspace-db`) is completely separate from code deployments, so **all pages, revisions, notes, tasks, group chats, and activity history are preserved permanently** across updates:
+
+```bash
+# 1. Create your permanent D1 database and paste its database_id into apps/cf-worker/wrangler.jsonc
+npx wrangler d1 create opendkg-workspace-db
+
+# 2. Apply the additive schema and build the Web UI + Worker
+pnpm build:web && pnpm exec tsc -p apps/cf-worker/tsconfig.json
+cd apps/cf-worker && npx wrangler d1 execute opendkg-workspace-db --remote --file=schema.sql --yes
+
+# 3. Deploy to your own domain (or *.workers.dev)
+npx wrangler deploy
+```
+
+- **Private Team Lock (`ALLOW_PUBLIC_REGISTER = "false"`):** The first user to register becomes the Workspace **Owner**, after which public signup locks automatically — only Owners/Admins can add teammates or AI agents.
+- **24/7 Chat & Groups without Local Sidekick:** Quick Chat (`/task`, `/note`, `/wiki`, `/sidekick`, workspace search) and Team Rooms (backed by D1 + WebRTC P2P) stay live 24/7 in the browser even when desktop **DKG Sidekick** is turned off. Messages sent to Sidekick wait in the D1 sync queue (`sidekick_outbox`) and sync automatically when your desktop Sidekick comes back online.
+- **Remote AI Agent MCP (`https://<your-domain>/mcp`):** Create an AI agent in Settings, copy its `opd_...` token, and connect Claude Code, Cursor, or OpenCode directly over Streamable HTTP MCP.
+- **Auto-Updates on GitHub Push:** Add `CLOUDFLARE_API_TOKEN` and `CLOUDFLARE_ACCOUNT_ID` to your fork's GitHub Actions secrets and `.github/workflows/deploy-cloudflare.yml` will automatically deploy every new version without touching your D1 history.
+
 ---
 
 ## The problem
