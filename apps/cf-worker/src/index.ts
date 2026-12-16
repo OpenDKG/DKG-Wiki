@@ -346,10 +346,14 @@ async function handleMcp(request: Request, env: Env, principal: PrincipalRow): P
 
   if (method === 'initialize') {
     return rpcOk({
-      protocolVersion: '2024-11-05',
+      protocolVersion: typeof params.protocolVersion === 'string' ? params.protocolVersion : '2024-11-05',
       serverInfo: { name: 'opendkg-workspace-cf', version: env.WORKSPACE_VERSION ?? '1.1.1' },
       capabilities: { tools: {} }
     })
+  }
+
+  if (method === 'ping' || method.startsWith('notifications/')) {
+    return rpcOk({})
   }
 
   if (method === 'tools/list') {
