@@ -17,6 +17,8 @@ const REGISTER_WINDOW_MS = 60 * 60 * 1000
 const REGISTER_MAX_ATTEMPTS = 20
 const AUTH_WINDOW_MS = 15 * 60 * 1000
 const AUTH_MAX_FAILURES = 10
+const MAX_STATE_LENGTH = 8192
+const MAX_REDIRECT_URI_LENGTH = 2048
 const DEFAULT_SCOPE = 'mcp:tools'
 const FORBIDDEN_REDIRECT_SCHEMES = new Set(['javascript:', 'data:', 'vbscript:', 'file:', 'about:', 'blob:'])
 const AUTHORIZE_HTML_CSP =
@@ -27,6 +29,7 @@ interface RegisteredOAuthClient {
   client_name: string
   redirect_uris: string[]
   token_endpoint_auth_method: 'none' | 'client_secret_post' | 'client_secret_basic'
+  client_secret_hash?: string
   created_at: string
 }
 
@@ -56,7 +59,7 @@ export interface McpOAuthController {
   resolvePublicBaseUrl(request: IncomingMessage, fallbackLocalUrl: string): string
   handleRegister(request: IncomingMessage, response: ServerResponse): Promise<void>
   handleAuthorizeGet(request: IncomingMessage, response: ServerResponse, url: URL): Promise<void>
-  handleAuthorizePost(request: IncomingMessage, response: ServerResponse, url: URL): Promise<void>
+  handleAuthorizePost(request: IncomingMessage, response: ServerResponse, url: URL, issuerBase?: string): Promise<void>
   handleToken(request: IncomingMessage, response: ServerResponse): Promise<void>
 }
 
@@ -110,7 +113,7 @@ function normalizeConfiguredPublicUrl(rawUrl: string | undefined): string | null
 }
 
 function isAllowedRedirectUri(rawUri: string): boolean {
-  if (typeof rawUri !== 'string' || !rawUri.trim() || rawUri.length > 1000) return false
+  if (typeof rawUri !== 'string' || !rawUri.trim() || rawUri.length > MAX_REDIRECT_URI_LENGTH) return false
   if (/[\s<>]/.test(rawUri) || rawUri.includes('#')) return false
   let parsed: URL
   try {
@@ -133,7 +136,14 @@ function safeEqualText(a: string, b: string): boolean {
 }
 
 function getClientIp(request: IncomingMessage): string {
-  return request.socket?.remoteAddress || 'local'
+  const remote = request.socket?.remoteAddress || 'local'
+  if (remote === '127.0.0.1' || remote === '::1' || remote === '::ffff:127.0.0.1') {
+    const cfIp = request.headers['cf-connecting-ip']
+    if (typeof cfIp === 'string' && cfIp.trim().length > 0) {
+      return cfIp.trim()
+    }
+  }
+  return remote
 }
 
 function checkRateLimit(buckets: Map<string, RateBucket>, key: string, windowMs: number, max: number): { allowed: boolean; retryAfterSec: number } {
@@ -215,14 +225,18 @@ function parseFormOrJsonBody(raw: string, contentType: string | undefined): Reco
   return out
 }
 
-function parseBasicClientId(authHeader: string | undefined): string | null {
-  if (!authHeader || !authHeader.startsWith('Basic ')) return null
+function parseBasicClientCredentials(
+  authHeader: string | undefined
+): { clientId: string; clientSecret: string } | null {
+  if (!authHeader || !/^Basic\s+/i.test(authHeader)) return null
   try {
-    const decoded = Buffer.from(authHeader.slice('Basic '.length).trim(), 'base64').toString('utf8')
+    const decoded = Buffer.from(authHeader.replace(/^Basic\s+/i, '').trim(), 'base64').toString('utf8')
     const idx = decoded.indexOf(':')
     const rawId = idx >= 0 ? decoded.slice(0, idx) : decoded
+    const rawSecret = idx >= 0 ? decoded.slice(idx + 1) : ''
     const clientId = decodeURIComponent(rawId)
-    return clientId || null
+    const clientSecret = rawSecret ? decodeURIComponent(rawSecret) : ''
+    return clientId ? { clientId, clientSecret } : null
   } catch {
     return null
   }
@@ -384,7 +398,7 @@ export function createMcpOAuthController(options: McpOAuthControllerOptions): Mc
     if (params.codeChallengeMethod !== 'S256') {
       return { ok: false, error: 'invalid_request', description: 'code_challenge_method must be S256' }
     }
-    if (params.state.length > 512) {
+    if (params.state.length > MAX_STATE_LENGTH) {
       return { ok: false, error: 'invalid_request', description: 'state exceeds maximum length' }
     }
     return {
@@ -467,12 +481,15 @@ export function createMcpOAuthController(options: McpOAuthControllerOptions): Mc
       }
 
       const clientId = `mcp_${randomBytes(16).toString('hex')}`
+      const needsSecret = authMethod === 'client_secret_post' || authMethod === 'client_secret_basic'
+      const clientSecret = needsSecret ? randomBytes(32).toString('base64url') : undefined
       const issuedAt = Math.floor(Date.now() / 1000)
       const record: RegisteredOAuthClient = {
         client_id: clientId,
         client_name: clientName,
         redirect_uris: Array.from(new Set(redirectUrisRaw as string[])),
         token_endpoint_auth_method: authMethod,
+        ...(clientSecret ? { client_secret_hash: hashToken(clientSecret) } : {}),
         created_at: new Date(issuedAt * 1000).toISOString()
       }
       clients.set(clientId, record)
@@ -483,6 +500,7 @@ export function createMcpOAuthController(options: McpOAuthControllerOptions): Mc
         201,
         {
           client_id: record.client_id,
+          ...(clientSecret ? { client_secret: clientSecret, client_secret_expires_at: 0 } : {}),
           client_name: record.client_name,
           redirect_uris: record.redirect_uris,
           token_endpoint_auth_method: record.token_endpoint_auth_method,
@@ -525,7 +543,7 @@ export function createMcpOAuthController(options: McpOAuthControllerOptions): Mc
       )
     },
 
-    async handleAuthorizePost(request, response, url) {
+    async handleAuthorizePost(request, response, url, issuerBase) {
       const ip = getClientIp(request)
       const limited = isRateLimited(authFailureBuckets, ip)
       if (limited.limited) {
@@ -606,6 +624,7 @@ export function createMcpOAuthController(options: McpOAuthControllerOptions): Mc
       const redirectTarget = new URL(checked.redirectUri)
       redirectTarget.searchParams.set('code', code)
       if (checked.state) redirectTarget.searchParams.set('state', checked.state)
+      if (issuerBase) redirectTarget.searchParams.set('iss', issuerBase)
 
       response.writeHead(302, {
         location: redirectTarget.toString(),
@@ -630,12 +649,22 @@ export function createMcpOAuthController(options: McpOAuthControllerOptions): Mc
         return
       }
 
+      const basicCreds = parseBasicClientCredentials(request.headers.authorization)
+      const clientId = form.client_id ?? basicCreds?.clientId ?? ''
+      const submittedSecret = form.client_secret ?? basicCreds?.clientSecret ?? ''
+      const registeredClient = clientId ? clients.get(clientId) : undefined
+      if (registeredClient?.client_secret_hash) {
+        if (!submittedSecret || !safeEqualText(hashToken(submittedSecret), registeredClient.client_secret_hash)) {
+          sendOAuthError(response, 401, 'invalid_client', 'Client authentication failed')
+          return
+        }
+      }
+
       const code = form.code ?? ''
       const record = code ? codes.get(code) : undefined
       if (code) codes.delete(code)
       pruneExpiredCodes()
 
-      const clientId = form.client_id ?? parseBasicClientId(request.headers.authorization) ?? ''
       const redirectUri = form.redirect_uri ?? ''
       const codeVerifier = form.code_verifier ?? ''
 
@@ -777,7 +806,8 @@ export async function handleMcpHttpRoutes(input: {
       grant_types_supported: ['authorization_code'],
       code_challenge_methods_supported: ['S256'],
       token_endpoint_auth_methods_supported: ['none', 'client_secret_post', 'client_secret_basic'],
-      scopes_supported: [DEFAULT_SCOPE]
+      scopes_supported: [DEFAULT_SCOPE],
+      authorization_response_iss_parameter_supported: true
     })
     return true
   }
@@ -793,7 +823,7 @@ export async function handleMcpHttpRoutes(input: {
       return true
     }
     if (request.method === 'POST') {
-      await controller.handleAuthorizePost(request, response, url)
+      await controller.handleAuthorizePost(request, response, url, base)
       return true
     }
   }

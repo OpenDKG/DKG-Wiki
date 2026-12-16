@@ -383,4 +383,109 @@ describe('Streamable HTTP /mcp & OAuth 2.1 PKCE + DCR', () => {
     })
     expect(authMcp.status).toBe(200)
   })
+
+  it('supports long Google/Gemini OAuth state tokens, client_secret_post, and RFC 9207 iss', async () => {
+    const { base, agent, agentToken } = await startTestServer({
+      publicUrl: 'https://wiki-mcp.example.com'
+    })
+
+    const redirectUri = 'https://oauth-redirect.googleusercontent.com/r/user_bound_custom-mcp'
+    const regRes = await fetch(`${base}/oauth/register`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({
+        client_name: 'Google',
+        redirect_uris: [redirectUri],
+        token_endpoint_auth_method: 'client_secret_post'
+      })
+    })
+    expect(regRes.status).toBe(201)
+    const reg = (await regRes.json()) as {
+      client_id: string
+      client_secret?: string
+      client_secret_expires_at?: number
+    }
+    expect(reg.client_id).toMatch(/^mcp_/)
+    expect(reg.client_secret).toBeTruthy()
+    expect(reg.client_secret_expires_at).toBe(0)
+
+    const longState = 'gState_' + 'A'.repeat(2041)
+    expect(longState.length).toBe(2048)
+    const verifier = randomBytes(48).toString('base64url')
+    const challenge = createHash('sha256').update(verifier).digest('base64url')
+
+    const authGet = await fetch(
+      `${base}/oauth/authorize?response_type=code&client_id=${encodeURIComponent(reg.client_id)}&redirect_uri=${encodeURIComponent(redirectUri)}&code_challenge=${encodeURIComponent(challenge)}&code_challenge_method=S256&state=${encodeURIComponent(longState)}`
+    )
+    expect(authGet.status).toBe(200)
+
+    const authPost = await fetch(`${base}/oauth/authorize`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/x-www-form-urlencoded' },
+      body: new URLSearchParams({
+        response_type: 'code',
+        client_id: reg.client_id,
+        redirect_uri: redirectUri,
+        code_challenge: challenge,
+        code_challenge_method: 'S256',
+        state: longState,
+        access_token: agentToken
+      }),
+      redirect: 'manual'
+    })
+    expect(authPost.status).toBe(302)
+    const redirected = new URL(authPost.headers.get('location') ?? '')
+    expect(redirected.searchParams.get('state')).toBe(longState)
+    expect(redirected.searchParams.get('iss')).toBe('https://wiki-mcp.example.com')
+    const code = redirected.searchParams.get('code') ?? ''
+
+    // Wrong client_secret fails with 401 invalid_client without burning the code
+    const badSecret = await fetch(`${base}/oauth/token`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/x-www-form-urlencoded' },
+      body: new URLSearchParams({
+        grant_type: 'authorization_code',
+        code,
+        redirect_uri: redirectUri,
+        client_id: reg.client_id,
+        client_secret: 'wrong-secret',
+        code_verifier: verifier
+      })
+    })
+    expect(badSecret.status).toBe(401)
+
+    // Matching client_secret succeeds and issues a token usable on /mcp
+    const okTok = await fetch(`${base}/oauth/token`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/x-www-form-urlencoded' },
+      body: new URLSearchParams({
+        grant_type: 'authorization_code',
+        code,
+        redirect_uri: redirectUri,
+        client_id: reg.client_id,
+        client_secret: reg.client_secret!,
+        code_verifier: verifier
+      })
+    })
+    expect(okTok.status).toBe(200)
+    const minted = (await okTok.json()) as { access_token: string }
+
+    const ctxRes = await fetch(`${base}/mcp`, {
+      method: 'POST',
+      headers: {
+        authorization: `Bearer ${minted.access_token}`,
+        'content-type': 'application/json',
+        accept: 'application/json'
+      },
+      body: JSON.stringify({
+        jsonrpc: '2.0',
+        id: 1,
+        method: 'tools/call',
+        params: { name: 'workspace_context', arguments: {} }
+      })
+    })
+    expect(ctxRes.status).toBe(200)
+    const ctxJson = (await ctxRes.json()) as { result: { content: Array<{ text: string }> } }
+    expect(JSON.parse(ctxJson.result.content[0]!.text).principal.id).toBe(agent.id)
+  })
 })
