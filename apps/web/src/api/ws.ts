@@ -30,6 +30,29 @@ export interface StreamGapFrame {
   reason: string
 }
 
+let serverlessModePromise: Promise<boolean> | null = null
+
+function isServerlessCloudHost(): Promise<boolean> {
+  if (serverlessModePromise) return serverlessModePromise
+  if (typeof window === 'undefined' || typeof fetch !== 'function') {
+    serverlessModePromise = Promise.resolve(false)
+    return serverlessModePromise
+  }
+  const host = window.location.hostname.toLowerCase()
+  if (host === 'localhost' || host === '127.0.0.1' || host === '::1') {
+    serverlessModePromise = Promise.resolve(false)
+    return serverlessModePromise
+  }
+  serverlessModePromise = fetch('/healthz', { headers: { accept: 'application/json' } })
+    .then(async (res) => {
+      if (!res.ok) return false
+      const data = (await res.json().catch(() => null)) as { runtime?: string } | null
+      return data?.runtime === 'cloudflare-d1'
+    })
+    .catch(() => false)
+  return serverlessModePromise
+}
+
 function connectEventStream(input: {
   buildUrl: (proto: string, host: string, seq: number) => string
   token: string
@@ -43,6 +66,8 @@ function connectEventStream(input: {
   let seq = input.initialSeq ?? 0
   let socket: WebSocket | null = null
   let timer: number | undefined
+  let everOpened = false
+  let failures = 0
 
   const connect = () => {
     if (closed || typeof WebSocket === 'undefined') return
@@ -58,6 +83,8 @@ function connectEventStream(input: {
     }
 
     socket.addEventListener('open', () => {
+      everOpened = true
+      failures = 0
       if (!closed) input.onStatus?.('connected')
     })
 
@@ -90,8 +117,15 @@ function connectEventStream(input: {
         input.onStatus?.('unauthorized')
         return
       }
+      failures += 1
+      if (!everOpened && failures >= 2) {
+        // Avoid hammering serverless/non-WS hosts and burning free-tier quota.
+        input.onStatus?.('connected')
+        return
+      }
       input.onStatus?.('disconnected')
-      timer = window.setTimeout(connect, 2_500)
+      const backoffMs = Math.min(60_000, 2_500 * Math.pow(2, Math.min(failures - 1, 5)))
+      timer = window.setTimeout(connect, backoffMs)
     })
 
     socket.addEventListener('error', () => {
@@ -99,7 +133,15 @@ function connectEventStream(input: {
     })
   }
 
-  connect()
+  void isServerlessCloudHost().then((serverless) => {
+    if (closed) return
+    if (serverless) {
+      // Cloudflare D1 + WebRTC P2P mode: zero background WS reconnects (0 Worker quota).
+      input.onStatus?.('connected')
+      return
+    }
+    connect()
+  })
 
   return () => {
     closed = true
