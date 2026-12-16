@@ -64,18 +64,22 @@ export function ContributionHeatmapChart(props: ContributionHeatmapChartProps) {
     const byBucket = new Map<string, Map<string, number>>()
     let maxCount = 0
     for (const cell of props.cells) {
+      if (!cell) continue
+      const bucketKey = String(cell.bucket || 'none')
+      const dayKey = String(cell.day || '')
+      if (!dayKey) continue
       if (cell.count > maxCount) maxCount = cell.count
-      let dayMap = byBucket.get(cell.bucket)
+      let dayMap = byBucket.get(bucketKey)
       if (!dayMap) {
         dayMap = new Map()
-        byBucket.set(cell.bucket, dayMap)
+        byBucket.set(bucketKey, dayMap)
       }
-      dayMap.set(cell.day, (dayMap.get(cell.day) ?? 0) + cell.count)
+      dayMap.set(dayKey, (dayMap.get(dayKey) ?? 0) + cell.count)
     }
 
     const rows = [...byBucket.entries()]
       .map(([bucket, dayMap]) => {
-        const meta = bucketLabels.get(bucket) ?? { label: bucket.slice(0, 12) }
+        const meta = bucketLabels.get(bucket) ?? { label: String(bucket).slice(0, 12) }
         const total = [...dayMap.values()].reduce((acc, v) => acc + v, 0)
         return { bucket, label: meta.label, badge: meta.badge, dayMap, total }
       })

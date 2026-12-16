@@ -1722,10 +1722,24 @@ export default {
       if (!wsId || !(await getMemberRole(env, wsId, principal.id))) {
         return problem(403, 'forbidden', 'Workspace access denied.')
       }
+      const filterPrincipal = url.searchParams.get('principalId') || ''
+      const filterType = url.searchParams.get('type') || ''
+      const limit = Math.max(1, Math.min(200, Number(url.searchParams.get('limit') || 150) || 150))
+      const clauses = ['workspace_id = ?']
+      const params: unknown[] = [wsId]
+      if (filterPrincipal) {
+        clauses.push('actor_id = ?')
+        params.push(filterPrincipal)
+      }
+      if (filterType) {
+        clauses.push('action = ?')
+        params.push(filterType)
+      }
+      params.push(limit)
       const rows = await env.DB.prepare(
-        `SELECT * FROM ledger_events WHERE workspace_id = ? ORDER BY created_at DESC LIMIT 150`
+        `SELECT * FROM ledger_events WHERE ${clauses.join(' AND ')} ORDER BY created_at DESC LIMIT ?`
       )
-        .bind(wsId)
+        .bind(...params)
         .all<{
           id: string
           workspace_id: string
@@ -1742,29 +1756,30 @@ export default {
         }>()
       return json({
         items: rows.results.map((r, idx) => ({
-          id: r.id,
+          id: String(r.id),
           seq: rows.results.length - idx,
-          workspaceId: r.workspace_id,
-          type: r.action,
-          principalId: r.actor_id,
-          principalName: r.actor_name,
-          principalKind: r.actor_kind,
-          actorId: r.actor_id,
-          actorName: r.actor_name,
-          actorKind: r.actor_kind,
-          action: r.action,
-          nodeId: r.target_id,
-          nodeTitle: r.summary,
-          nodeKey: r.target_id,
-          nodeType: r.target_type,
+          workspaceId: String(r.workspace_id || wsId),
+          type: String(r.action || 'workspace.event'),
+          principalId: String(r.actor_id || 'system'),
+          principalName: String(r.actor_name || 'System'),
+          principalKind: String(r.actor_kind || 'human'),
+          actorId: String(r.actor_id || 'system'),
+          actorName: String(r.actor_name || 'System'),
+          actorKind: String(r.actor_kind || 'human'),
+          action: String(r.action || 'workspace.event'),
+          nodeId: r.target_id || null,
+          nodeTitle: r.summary || null,
+          nodeKey: r.target_id || null,
+          nodeType: r.target_type || null,
           moduleId: null,
-          targetType: r.target_type,
-          targetId: r.target_id,
-          summary: r.summary,
-          payload: { summary: r.summary },
-          prevHash: r.prev_hash,
-          eventHash: r.event_hash,
-          createdAt: r.created_at
+          targetType: r.target_type || null,
+          targetId: r.target_id || null,
+          summary: String(r.summary || ''),
+          payload: { summary: String(r.summary || '') },
+          hash: String(r.event_hash || ''),
+          prevHash: String(r.prev_hash || ''),
+          eventHash: String(r.event_hash || ''),
+          createdAt: String(r.created_at || new Date().toISOString())
         }))
       })
     }
@@ -1787,6 +1802,9 @@ export default {
     if (pathname === '/api/v1/ledger/heatmap' && request.method === 'GET') {
       const scope = await getDefaultScope(env, principal.id)
       const wsId = url.searchParams.get('workspaceId') || scope?.workspace.id || ''
+      const groupBy = url.searchParams.get('groupBy') === 'module' ? 'module' : 'principal'
+      const toDate = new Date().toISOString().slice(0, 10)
+      const fromDate = new Date(Date.now() - 29 * 86_400_000).toISOString().slice(0, 10)
       const rows = await env.DB.prepare(
         `SELECT actor_id, actor_name, substr(created_at, 1, 10) AS day, COUNT(*) AS cnt
          FROM ledger_events WHERE workspace_id = ?
@@ -1794,13 +1812,17 @@ export default {
       )
         .bind(wsId)
         .all<{ actor_id: string; actor_name: string; day: string; cnt: number }>()
-      const items = rows.results.map((r) => ({
-        bucketKey: r.actor_id,
-        bucketLabel: r.actor_name,
-        day: r.day,
-        count: Number(r.cnt ?? 0)
-      }))
-      return json({ workspaceId: wsId, groupBy: url.searchParams.get('groupBy') || 'principal', items, buckets: items })
+      const items = rows.results.map((r) => {
+        const bucket = groupBy === 'module' ? 'none' : String(r.actor_id || 'system')
+        return {
+          bucket,
+          bucketKey: bucket,
+          bucketLabel: groupBy === 'module' ? 'Workspace-wide' : String(r.actor_name || 'System'),
+          day: String(r.day || toDate),
+          count: Number(r.cnt ?? 0)
+        }
+      })
+      return json({ workspaceId: wsId, from: fromDate, to: toDate, groupBy, items })
     }
 
     // -------------------------------------------------------------------------
