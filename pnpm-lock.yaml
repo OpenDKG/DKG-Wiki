@@ -56,6 +56,9 @@ importers:
       '@opendkg/identity':
         specifier: workspace:*
         version: link:../../packages/identity
+      '@opendkg/mcp':
+        specifier: workspace:*
+        version: link:../../packages/mcp
       '@opendkg/shared':
         specifier: workspace:*
         version: link:../../packages/shared

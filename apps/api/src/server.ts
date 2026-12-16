@@ -62,6 +62,7 @@ import { handleLedgerVerify } from './routes/ledger-verify.js'
 import { handleMemoryRoutes, resolveNodeProvenance } from './routes/memory.js'
 import { createAiHarnessController } from './ai-harnesses.js'
 import { handleAiHarnessRoutes } from './routes/ai-harnesses.js'
+import { createMcpOAuthController, handleMcpHttpRoutes } from './routes/mcp-http.js'
 import { createRelayController, handleRelayRoutes } from './routes/relay.js'
 import { handleNotebookRoutes } from './routes/notebooks.js'
 import { handleTaskDelegationRoutes } from './routes/tasks-delegation.js'
@@ -216,6 +217,17 @@ export function createApiServer(options: ApiOptions): Server {
     dataDir: options.relayDataDir,
     detectOptions: options.aiHarnessDetectOptions
   })
+  const mcpOAuthController = createMcpOAuthController({
+    identity,
+    dataDir: options.relayDataDir,
+    publicUrl: options.publicUrl ?? process.env.OPENDKG_PUBLIC_URL,
+    publicAllowedHosts:
+      options.publicAllowedHosts ??
+      (process.env.OPENDKG_PUBLIC_HOSTS ?? '')
+        .split(',')
+        .map((s) => s.trim())
+        .filter(Boolean)
+  })
 
   const server = createServer((request, response) => {
     response.setHeader('x-content-type-options', 'nosniff')
@@ -223,7 +235,11 @@ export function createApiServer(options: ApiOptions): Server {
     response.setHeader('referrer-policy', 'no-referrer')
     response.setHeader('permissions-policy', 'camera=(), microphone=(), geolocation=()')
 
-    if (options.corsOrigin) {
+    const parsedPath = (request.url ?? '/').split('?')[0] ?? '/'
+    const isMcpEndpoint =
+      parsedPath === '/mcp' || parsedPath.startsWith('/.well-known/oauth-') || parsedPath.startsWith('/oauth/')
+
+    if (options.corsOrigin && !isMcpEndpoint) {
       response.setHeader('access-control-allow-origin', options.corsOrigin)
       response.setHeader('access-control-allow-methods', 'GET,POST,PATCH,PUT,DELETE,OPTIONS')
       response.setHeader('access-control-allow-headers', 'authorization,content-type,if-match')
@@ -235,9 +251,33 @@ export function createApiServer(options: ApiOptions): Server {
       }
     }
 
+    const getLocalApiBaseUrl = (): string => {
+      const addr = server.address()
+      if (addr && typeof addr !== 'string') {
+        const h = addr.address === '0.0.0.0' || addr.address === '::' ? '127.0.0.1' : addr.address
+        const formattedHost = h.includes(':') ? `[${h}]` : h
+        return `http://${formattedHost}:${addr.port}`
+      }
+      return 'http://127.0.0.1:3929'
+    }
+
     void (async () => {
       const url = new URL(request.url ?? '/', 'http://localhost')
       const segments = url.pathname.split('/').filter(Boolean)
+
+      if (
+        await handleMcpHttpRoutes({
+          request,
+          response,
+          url,
+          identity,
+          controller: mcpOAuthController,
+          getLocalApiBaseUrl,
+          version: options.version
+        })
+      ) {
+        return
+      }
 
       const principal = await authenticate(request, identity)
 

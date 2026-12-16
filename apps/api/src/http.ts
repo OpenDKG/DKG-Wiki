@@ -67,6 +67,10 @@ export interface ApiOptions {
   readonly allowInsecureFederationDev?: boolean
   /** Optional one-time setup token required for non-loopback first-run bootstrap requests. */
   readonly bootstrapToken?: string
+  /** Optional canonical external base URL (e.g. `https://wiki-mcp.example.com`) for OAuth/MCP discovery metadata. */
+  readonly publicUrl?: string
+  /** Optional allowlist of external hostnames accepted when inferring HTTPS origin from `Host`. */
+  readonly publicAllowedHosts?: string[]
   /** Optional directory for persisting thin-layer relay settings and cached Blackbox ruleset. */
   readonly relayDataDir?: string
   /** Optional initial DKG transport mode (defaults to `'cloud-relay'`). */
