@@ -72,7 +72,11 @@ const SECURITY_HEADERS: Record<string, string> = {
 const AUTH_RATE_WINDOW_MS = 15 * 60 * 1000
 const authRateBuckets = new Map<string, { count: number; resetAt: number }>()
 
-function checkRateLimit(key: string, maxAttempts: number): { allowed: boolean; retryAfterSec: number } {
+function checkRateLimit(
+  key: string,
+  maxAttempts: number,
+  windowMs = AUTH_RATE_WINDOW_MS
+): { allowed: boolean; retryAfterSec: number } {
   const now = Date.now()
   if (authRateBuckets.size > 2000) {
     for (const [k, v] of authRateBuckets) {
@@ -81,7 +85,7 @@ function checkRateLimit(key: string, maxAttempts: number): { allowed: boolean; r
   }
   const bucket = authRateBuckets.get(key)
   if (!bucket || bucket.resetAt <= now) {
-    authRateBuckets.set(key, { count: 1, resetAt: now + AUTH_RATE_WINDOW_MS })
+    authRateBuckets.set(key, { count: 1, resetAt: now + windowMs })
     return { allowed: true, retryAfterSec: 0 }
   }
   if (bucket.count >= maxAttempts) {
@@ -557,6 +561,14 @@ export default {
     }
 
     const clientIp = request.headers.get('cf-connecting-ip') || 'anon'
+
+    // Global per-IP quota shield (120 API/MCP req/min) so no runaway tab or bot can eat shared Cloudflare quota (ThreatBridge/Axiom)
+    const apiLimit = checkRateLimit(`api:${clientIp}`, 120, 60_000)
+    if (!apiLimit.allowed) {
+      return problem(429, 'rate_limited', 'Rate limit reached to protect shared Cloudflare quota. Please pause a moment.', {
+        'retry-after': String(apiLimit.retryAfterSec)
+      })
+    }
 
     // -------------------------------------------------------------------------
     // Public Bootstrap & Auth Routes

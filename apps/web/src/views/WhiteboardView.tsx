@@ -412,15 +412,33 @@ export function WhiteboardView(props: WhiteboardViewProps) {
       undoManager.on('stack-item-popped', refreshUndoFlags)
       undoManager.on('stack-cleared', refreshUndoFlags)
 
+      let cloudSaveTimer: number | undefined
+      const isCloudHost =
+        typeof window !== 'undefined' &&
+        !['localhost', '127.0.0.1', '::1', ''].includes(window.location.hostname.toLowerCase())
+
       doc.on('update', (update: Uint8Array, origin: unknown) => {
         setElements(readSceneElements(doc))
         if (origin === LOCAL_ORIGIN || origin === undoManager) {
           const updateBase64 = bytesToBase64(update)
           const sent = streamRef.current?.sendUpdate(updateBase64) ?? false
           if (!sent && activeBoardIdRef.current === boardId) {
-            void props.api.appendWhiteboardUpdate(boardId, updateBase64).catch((err) => {
-              setError(formatErrorSentence(err))
-            })
+            if (isCloudHost) {
+              // Batch rapid drags/typing into 1 full-state save every 3s to protect Cloudflare free-tier quota
+              if (cloudSaveTimer !== undefined) window.clearTimeout(cloudSaveTimer)
+              cloudSaveTimer = window.setTimeout(() => {
+                cloudSaveTimer = undefined
+                if (activeBoardIdRef.current !== boardId) return
+                const fullStateB64 = bytesToBase64(Y.encodeStateAsUpdate(doc))
+                void props.api.appendWhiteboardUpdate(boardId, fullStateB64).catch((err) => {
+                  setError(formatErrorSentence(err))
+                })
+              }, 3_000)
+            } else {
+              void props.api.appendWhiteboardUpdate(boardId, updateBase64).catch((err) => {
+                setError(formatErrorSentence(err))
+              })
+            }
           }
         }
       })
