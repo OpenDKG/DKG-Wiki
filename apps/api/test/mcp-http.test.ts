@@ -122,6 +122,7 @@ describe('Streamable HTTP /mcp & OAuth 2.1 PKCE + DCR', () => {
       authorization_endpoint: 'https://wiki-mcp.example.com/oauth/authorize',
       token_endpoint: 'https://wiki-mcp.example.com/oauth/token',
       registration_endpoint: 'https://wiki-mcp.example.com/oauth/register',
+      grant_types_supported: ['authorization_code', 'refresh_token'],
       code_challenge_methods_supported: ['S256']
     })
   })
@@ -196,6 +197,10 @@ describe('Streamable HTTP /mcp & OAuth 2.1 PKCE + DCR', () => {
       `${base}/oauth/authorize?response_type=code&client_id=${encodeURIComponent(registered.client_id)}&redirect_uri=${encodeURIComponent(redirectUri)}&code_challenge=${encodeURIComponent(challenge)}&code_challenge_method=S256&state=${encodeURIComponent(state)}`
     )
     expect(authGet.status).toBe(200)
+    const csp = authGet.headers.get('content-security-policy') ?? ''
+    expect(csp).toContain("default-src 'none'")
+    expect(csp).toContain("frame-ancestors 'none'")
+    expect(csp).not.toContain('form-action')
     const html = await authGet.text()
     expect(html).toContain('Gemini Connector')
     expect(html).not.toContain('<script')
@@ -418,6 +423,10 @@ describe('Streamable HTTP /mcp & OAuth 2.1 PKCE + DCR', () => {
       `${base}/oauth/authorize?response_type=code&client_id=${encodeURIComponent(reg.client_id)}&redirect_uri=${encodeURIComponent(redirectUri)}&code_challenge=${encodeURIComponent(challenge)}&code_challenge_method=S256&state=${encodeURIComponent(longState)}`
     )
     expect(authGet.status).toBe(200)
+    const csp = authGet.headers.get('content-security-policy') ?? ''
+    expect(csp).toContain("default-src 'none'")
+    expect(csp).toContain("frame-ancestors 'none'")
+    expect(csp).not.toContain('form-action')
 
     const authPost = await fetch(`${base}/oauth/authorize`, {
       method: 'POST',
@@ -468,12 +477,61 @@ describe('Streamable HTTP /mcp & OAuth 2.1 PKCE + DCR', () => {
       })
     })
     expect(okTok.status).toBe(200)
-    const minted = (await okTok.json()) as { access_token: string }
+    const minted = (await okTok.json()) as {
+      access_token: string
+      expires_in?: number
+      refresh_token?: string
+    }
+    expect(minted.expires_in).toBe(3600)
+    expect(minted.refresh_token).toMatch(/^opdr_/)
+
+    // Refresh token grant: wrong client_secret -> 401
+    const badRefreshSecret = await fetch(`${base}/oauth/token`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/x-www-form-urlencoded' },
+      body: new URLSearchParams({
+        grant_type: 'refresh_token',
+        refresh_token: minted.refresh_token!,
+        client_id: reg.client_id,
+        client_secret: 'wrong-secret'
+      })
+    })
+    expect(badRefreshSecret.status).toBe(401)
+
+    // Refresh token grant: wrong refresh_token -> 400
+    const badRefreshTok = await fetch(`${base}/oauth/token`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/x-www-form-urlencoded' },
+      body: new URLSearchParams({
+        grant_type: 'refresh_token',
+        refresh_token: 'opdr_not_a_real_refresh_token',
+        client_id: reg.client_id,
+        client_secret: reg.client_secret!
+      })
+    })
+    expect(badRefreshTok.status).toBe(400)
+
+    // Refresh token grant: valid credentials -> 200 with fresh access_token usable on /mcp
+    const okRefresh = await fetch(`${base}/oauth/token`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/x-www-form-urlencoded' },
+      body: new URLSearchParams({
+        grant_type: 'refresh_token',
+        refresh_token: minted.refresh_token!,
+        client_id: reg.client_id,
+        client_secret: reg.client_secret!
+      })
+    })
+    expect(okRefresh.status).toBe(200)
+    const refreshed = (await okRefresh.json()) as { access_token: string; expires_in?: number }
+    expect(refreshed.access_token).toMatch(/^opd_/)
+    expect(refreshed.access_token).not.toBe(minted.access_token)
+    expect(refreshed.expires_in).toBe(3600)
 
     const ctxRes = await fetch(`${base}/mcp`, {
       method: 'POST',
       headers: {
-        authorization: `Bearer ${minted.access_token}`,
+        authorization: `Bearer ${refreshed.access_token}`,
         'content-type': 'application/json',
         accept: 'application/json'
       },

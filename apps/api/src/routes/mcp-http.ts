@@ -10,7 +10,11 @@ import { handleMcpHttpRequest } from '@opendkg/mcp'
 import { readRawBody, sendJson } from '../http.js'
 
 const OAUTH_CLIENTS_FILENAME = 'mcp-oauth-clients.json'
+const OAUTH_REFRESH_TOKENS_FILENAME = 'mcp-oauth-refresh-tokens.json'
 const CODE_TTL_MS = 5 * 60 * 1000
+const ACCESS_TOKEN_TTL_SEC = 3600
+const REFRESH_TOKEN_TTL_MS = 90 * 24 * 60 * 60 * 1000
+const MAX_REFRESH_TOKENS = 1000
 const MAX_PENDING_CODES = 1000
 const MAX_REGISTERED_CLIENTS = 500
 const REGISTER_WINDOW_MS = 60 * 60 * 1000
@@ -21,8 +25,13 @@ const MAX_STATE_LENGTH = 8192
 const MAX_REDIRECT_URI_LENGTH = 2048
 const DEFAULT_SCOPE = 'mcp:tools'
 const FORBIDDEN_REDIRECT_SCHEMES = new Set(['javascript:', 'data:', 'vbscript:', 'file:', 'about:', 'blob:'])
+// Omit `form-action` because Chromium enforces it across the entire 302 redirect chain
+// (e.g. /oauth/authorize -> oauth-redirect.googleusercontent.com -> client callback),
+// silently aborting OAuth redirects. Server-side validation still enforces exact
+// registered redirect_uri matching, and `default-src 'none'; base-uri 'none'` blocks scripts
+// and relative-URL hijacking.
 const AUTHORIZE_HTML_CSP =
-  "default-src 'none'; style-src 'unsafe-inline'; base-uri 'none'; frame-ancestors 'none'; form-action 'self'"
+  "default-src 'none'; style-src 'unsafe-inline'; base-uri 'none'; frame-ancestors 'none'"
 
 interface RegisteredOAuthClient {
   client_id: string
@@ -30,6 +39,16 @@ interface RegisteredOAuthClient {
   redirect_uris: string[]
   token_endpoint_auth_method: 'none' | 'client_secret_post' | 'client_secret_basic'
   client_secret_hash?: string
+  created_at: string
+}
+
+interface StoredRefreshToken {
+  token_hash: string
+  client_id: string
+  principal_id: string
+  client_name: string
+  scope: string
+  expires_at: number
   created_at: string
 }
 
@@ -198,6 +217,9 @@ function sendOAuthError(
   errorDescription: string,
   extraHeaders: Record<string, string> = {}
 ): void {
+  if (!process.env.VITEST) {
+    console.error(`[mcp-oauth] ${status} ${error}: ${errorDescription}`)
+  }
   sendJson(
     response,
     status,
@@ -316,8 +338,10 @@ export function createMcpOAuthController(options: McpOAuthControllerOptions): Mc
     (options.publicAllowedHosts ?? []).map((h) => h.trim().toLowerCase()).filter(Boolean)
   )
   const clientsPath = options.dataDir ? path.join(options.dataDir, OAUTH_CLIENTS_FILENAME) : undefined
+  const refreshTokensPath = options.dataDir ? path.join(options.dataDir, OAUTH_REFRESH_TOKENS_FILENAME) : undefined
   const clients = new Map<string, RegisteredOAuthClient>()
   const codes = new Map<string, PendingAuthCode>()
+  const refreshTokens = new Map<string, StoredRefreshToken>()
   const registerBuckets = new Map<string, RateBucket>()
   const authFailureBuckets = new Map<string, RateBucket>()
 
@@ -342,19 +366,79 @@ export function createMcpOAuthController(options: McpOAuthControllerOptions): Mc
     }
   }
 
-  const persistClients = () => {
-    if (!clientsPath) return
+  if (refreshTokensPath && fs.existsSync(refreshTokensPath)) {
     try {
-      fs.mkdirSync(path.dirname(clientsPath), { recursive: true })
-      const tmp = `${clientsPath}.${process.pid}.tmp`
-      fs.writeFileSync(tmp, JSON.stringify(Array.from(clients.values()), null, 2), {
+      const now = Date.now()
+      const saved = JSON.parse(fs.readFileSync(refreshTokensPath, 'utf8')) as unknown
+      if (Array.isArray(saved)) {
+        for (const item of saved) {
+          if (
+            item &&
+            typeof item === 'object' &&
+            typeof (item as StoredRefreshToken).token_hash === 'string' &&
+            typeof (item as StoredRefreshToken).client_id === 'string' &&
+            typeof (item as StoredRefreshToken).principal_id === 'string' &&
+            typeof (item as StoredRefreshToken).client_name === 'string' &&
+            typeof (item as StoredRefreshToken).scope === 'string' &&
+            typeof (item as StoredRefreshToken).expires_at === 'number' &&
+            (item as StoredRefreshToken).expires_at > now
+          ) {
+            const rec = item as StoredRefreshToken
+            refreshTokens.set(rec.token_hash, rec)
+          }
+        }
+      }
+    } catch {
+      // Ignore corrupt local OAuth refresh token cache; start fresh.
+    }
+  }
+
+  const persistJsonCache = (filePath: string | undefined, value: unknown) => {
+    if (!filePath) return
+    try {
+      fs.mkdirSync(path.dirname(filePath), { recursive: true })
+      const tmp = `${filePath}.${process.pid}.tmp`
+      fs.writeFileSync(tmp, JSON.stringify(value, null, 2), {
         encoding: 'utf8',
         mode: 0o600
       })
-      fs.renameSync(tmp, clientsPath)
+      fs.renameSync(tmp, filePath)
     } catch {
       // Best-effort persistence.
     }
+  }
+
+  const persistClients = () => persistJsonCache(clientsPath, Array.from(clients.values()))
+  const persistRefreshTokens = () => persistJsonCache(refreshTokensPath, Array.from(refreshTokens.values()))
+
+  const pruneExpiredRefreshTokens = (): boolean => {
+    const now = Date.now()
+    let changed = false
+    for (const [k, v] of refreshTokens) {
+      if (v.expires_at <= now) {
+        refreshTokens.delete(k)
+        changed = true
+      }
+    }
+    return changed
+  }
+
+  const issueOAuthAccessToken = async (
+    principalId: string,
+    clientName: string
+  ): Promise<string | null> => {
+    const principal = await identity.getPrincipal(principalId)
+    if (!principal || principal.status !== 'active') return null
+
+    const accessToken = generateToken()
+    const label = `oauth-mcp:${clientName.slice(0, 40)}`
+    await identity.createToken({
+      principalId: principal.id,
+      tokenHash: hashToken(accessToken),
+      label,
+      expiresAt: new Date(Date.now() + ACCESS_TOKEN_TTL_SEC * 1000).toISOString()
+    })
+    return accessToken
   }
 
   const pruneExpiredCodes = () => {
@@ -504,7 +588,7 @@ export function createMcpOAuthController(options: McpOAuthControllerOptions): Mc
           client_name: record.client_name,
           redirect_uris: record.redirect_uris,
           token_endpoint_auth_method: record.token_endpoint_auth_method,
-          grant_types: ['authorization_code'],
+          grant_types: ['authorization_code', 'refresh_token'],
           response_types: ['code'],
           client_id_issued_at: issuedAt
         },
@@ -644,20 +728,64 @@ export function createMcpOAuthController(options: McpOAuthControllerOptions): Mc
         return
       }
 
-      if (form.grant_type !== 'authorization_code') {
-        sendOAuthError(response, 400, 'unsupported_grant_type', 'Only authorization_code grant_type is supported')
+      if (form.grant_type !== 'authorization_code' && form.grant_type !== 'refresh_token') {
+        sendOAuthError(
+          response,
+          400,
+          'unsupported_grant_type',
+          'Only authorization_code and refresh_token grant_type are supported'
+        )
         return
       }
 
       const basicCreds = parseBasicClientCredentials(request.headers.authorization)
-      const clientId = form.client_id ?? basicCreds?.clientId ?? ''
-      const submittedSecret = form.client_secret ?? basicCreds?.clientSecret ?? ''
+      const clientId = (form.client_id || basicCreds?.clientId) ?? ''
+      const submittedSecret = (form.client_secret || basicCreds?.clientSecret) ?? ''
       const registeredClient = clientId ? clients.get(clientId) : undefined
       if (registeredClient?.client_secret_hash) {
         if (!submittedSecret || !safeEqualText(hashToken(submittedSecret), registeredClient.client_secret_hash)) {
           sendOAuthError(response, 401, 'invalid_client', 'Client authentication failed')
           return
         }
+      }
+
+      if (form.grant_type === 'refresh_token') {
+        const submittedRefresh = (form.refresh_token ?? '').trim()
+        const refreshHash = submittedRefresh ? hashToken(submittedRefresh) : ''
+        const stored = refreshHash ? refreshTokens.get(refreshHash) : undefined
+        if (!stored || stored.expires_at <= Date.now() || stored.client_id !== clientId) {
+          let changed = pruneExpiredRefreshTokens()
+          if (stored && stored.expires_at <= Date.now() && refreshTokens.delete(refreshHash)) {
+            changed = true
+          }
+          if (changed) persistRefreshTokens()
+          sendOAuthError(response, 400, 'invalid_grant', 'Invalid or expired refresh token')
+          return
+        }
+
+        const accessToken = await issueOAuthAccessToken(stored.principal_id, stored.client_name)
+        if (!accessToken) {
+          sendOAuthError(response, 400, 'invalid_grant', 'Authorizing principal is no longer active')
+          return
+        }
+
+        // Rolling TTL without rotating avoids races if distributed clients refresh concurrently.
+        stored.expires_at = Date.now() + REFRESH_TOKEN_TTL_MS
+        pruneExpiredRefreshTokens()
+        persistRefreshTokens()
+
+        sendJson(
+          response,
+          200,
+          {
+            access_token: accessToken,
+            token_type: 'Bearer',
+            expires_in: ACCESS_TOKEN_TTL_SEC,
+            scope: stored.scope
+          },
+          { 'cache-control': 'no-store', pragma: 'no-cache' }
+        )
+        return
       }
 
       const code = form.code ?? ''
@@ -685,19 +813,31 @@ export function createMcpOAuthController(options: McpOAuthControllerOptions): Mc
         return
       }
 
-      const principal = await identity.getPrincipal(record.principalId)
-      if (!principal || principal.status !== 'active') {
+      const accessToken = await issueOAuthAccessToken(record.principalId, record.clientName)
+      if (!accessToken) {
         sendOAuthError(response, 400, 'invalid_grant', 'Authorizing principal is no longer active')
         return
       }
 
-      const accessToken = generateToken()
-      const label = `oauth-mcp:${record.clientName.slice(0, 40)}`
-      await identity.createToken({
-        principalId: principal.id,
-        tokenHash: hashToken(accessToken),
-        label
+      pruneExpiredRefreshTokens()
+      while (refreshTokens.size >= MAX_REFRESH_TOKENS) {
+        const oldestKey = refreshTokens.keys().next().value
+        if (oldestKey === undefined) break
+        refreshTokens.delete(oldestKey)
+      }
+      const refreshToken = `opdr_${randomBytes(32).toString('base64url')}`
+      const refreshTokenHash = hashToken(refreshToken)
+      const nowMs = Date.now()
+      refreshTokens.set(refreshTokenHash, {
+        token_hash: refreshTokenHash,
+        client_id: clientId,
+        principal_id: record.principalId,
+        client_name: record.clientName,
+        scope: record.scope,
+        expires_at: nowMs + REFRESH_TOKEN_TTL_MS,
+        created_at: new Date(nowMs).toISOString()
       })
+      persistRefreshTokens()
 
       sendJson(
         response,
@@ -705,6 +845,8 @@ export function createMcpOAuthController(options: McpOAuthControllerOptions): Mc
         {
           access_token: accessToken,
           token_type: 'Bearer',
+          expires_in: ACCESS_TOKEN_TTL_SEC,
+          refresh_token: refreshToken,
           scope: record.scope
         },
         { 'cache-control': 'no-store', pragma: 'no-cache' }
@@ -803,7 +945,7 @@ export async function handleMcpHttpRoutes(input: {
       token_endpoint: `${base}/oauth/token`,
       registration_endpoint: `${base}/oauth/register`,
       response_types_supported: ['code'],
-      grant_types_supported: ['authorization_code'],
+      grant_types_supported: ['authorization_code', 'refresh_token'],
       code_challenge_methods_supported: ['S256'],
       token_endpoint_auth_methods_supported: ['none', 'client_secret_post', 'client_secret_basic'],
       scopes_supported: [DEFAULT_SCOPE],
