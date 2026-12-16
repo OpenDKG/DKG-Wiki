@@ -69,11 +69,12 @@ export function GroupsView(props: GroupsViewProps) {
     setError(null)
     try {
       const res = await props.api.listGroups(props.workspaceId)
-      setSidekickReachable(res.sidekickReachable)
-      setGroups(res.items)
+      const list = Array.isArray(res.items) ? res.items : []
+      setSidekickReachable(Boolean(res.sidekickReachable))
+      setGroups(list)
       setActiveGroup((prev) => {
-        if (prev && res.items.some((g) => g.id === prev.id && g.source === prev.source)) return prev
-        return res.items[0] ?? null
+        if (prev && list.some((g) => g.id === prev.id && g.source === prev.source)) return prev
+        return list[0] ?? null
       })
     } catch (err) {
       setError(formatErrorSentence(err))

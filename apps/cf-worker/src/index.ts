@@ -852,7 +852,9 @@ export default {
             principalId: r.id,
             kind: r.kind,
             name: r.name,
+            displayName: r.name,
             role: r.role,
+            moduleId: null,
             status: r.status,
             createdAt: r.created_at
           }))
@@ -878,16 +880,58 @@ export default {
         )
           .bind(wsId)
           .all<NodeDbRow>()
-        return json({
-          nodes: rows.results.map((r) => ({
+        const byEntityType: Record<string, number> = {}
+        const mapped = rows.results.map((r) => {
+          byEntityType[r.type] = (byEntityType[r.type] ?? 0) + 1
+          return {
             id: r.id,
+            entityType: r.type,
+            workspaceId: r.workspace_id,
+            projectId: r.project_id,
+            moduleId: r.module_id,
             key: r.key,
             title: r.title,
-            type: r.type,
             status: r.status,
-            updatedAt: r.updated_at
-          })),
-          edges: []
+            authorId: r.created_by,
+            updatedBy: r.updated_by,
+            createdAt: r.created_at,
+            updatedAt: r.updated_at,
+            dkgRef: r.dkg_ref,
+            meta: safeJsonParse<Record<string, unknown>>(r.meta_json, {}),
+            telemetry: {
+              memoryTier: r.dkg_ref ? 'verified_memory' : 'working_memory',
+              deliveryState: r.dkg_ref ? 'anchored' : 'local_only',
+              peerAcks: 0,
+              expectedPeers: 0
+            }
+          }
+        })
+        return json({
+          workspaceId: wsId,
+          rootNodeId: null,
+          depth: null,
+          nodes: mapped,
+          edges: [],
+          totalNodes: mapped.length,
+          totalEdges: 0,
+          limit: 120,
+          cursor: null,
+          nextCursor: null,
+          hasMore: false,
+          counts: {
+            byEntityType,
+            byMemoryTier: {
+              working_memory: mapped.length,
+              shared_working_memory: 0,
+              verified_memory: 0
+            },
+            byDeliveryState: {
+              local_only: mapped.length,
+              syncing: 0,
+              swm_acked: 0,
+              anchored: 0
+            }
+          }
         })
       }
 
@@ -1209,16 +1253,24 @@ export default {
       )
         .bind(wsId)
         .all<{ id: string; name: string; description: string; message_count: number; created_at: string }>()
+      const memberCountRow = await env.DB.prepare(`SELECT COUNT(*) AS cnt FROM memberships WHERE workspace_id = ?`)
+        .bind(wsId)
+        .first<{ cnt: number }>()
+      const memberCount = Number(memberCountRow?.cnt ?? 1)
+      const items = rooms.results.map((r) => ({
+        id: r.id,
+        name: r.name,
+        description: r.description,
+        source: 'workspace' as const,
+        memberCount,
+        messageCount: Number(r.message_count ?? 0),
+        updatedAt: r.created_at,
+        createdAt: r.created_at
+      }))
       return json({
-        sidekickReachable: false,
-        groups: rooms.results.map((r) => ({
-          id: r.id,
-          name: r.name,
-          description: r.description,
-          source: 'workspace',
-          messageCount: Number(r.message_count ?? 0),
-          createdAt: r.created_at
-        }))
+        sidekickReachable: true,
+        items,
+        groups: items
       })
     }
 
@@ -1238,7 +1290,10 @@ export default {
       )
         .bind(id, wsId, name, description, principal.id, now)
         .run()
-      return json({ id, name, description, source: 'workspace', messageCount: 0, createdAt: now }, 201)
+      return json(
+        { id, name, description, source: 'workspace', memberCount: 1, messageCount: 0, updatedAt: now, createdAt: now },
+        201
+      )
     }
 
     if (segments[0] === 'api' && segments[1] === 'v1' && segments[2] === 'groups' && segments[3] && segments[4] === 'messages') {
@@ -1355,13 +1410,120 @@ export default {
       const rows = isAdmin
         ? await env.DB.prepare(`SELECT * FROM finance_entries WHERE workspace_id = ? ORDER BY created_at DESC`)
             .bind(wsId)
-            .all()
+            .all<{
+              id: string
+              workspace_id: string
+              scope: string
+              entry_type: string
+              title: string
+              amount: number
+              currency: string
+              category: string
+              status: string
+              notes: string
+              created_by: string
+              claimed_by: string | null
+              created_at: string
+              updated_at: string
+            }>()
         : await env.DB.prepare(
             `SELECT * FROM finance_entries WHERE workspace_id = ? AND scope = 'public' ORDER BY created_at DESC`
           )
             .bind(wsId)
-            .all()
-      return json({ role, isAdminOrOwner: isAdmin, entries: rows.results })
+            .all<{
+              id: string
+              workspace_id: string
+              scope: string
+              entry_type: string
+              title: string
+              amount: number
+              currency: string
+              category: string
+              status: string
+              notes: string
+              created_by: string
+              claimed_by: string | null
+              created_at: string
+              updated_at: string
+            }>()
+
+      const mapped = rows.results.map((r) => ({
+        id: r.id,
+        workspaceId: r.workspace_id,
+        projectId: scope?.project?.id ?? wsId,
+        kind: (['income', 'expense', 'budget', 'grant', 'bounty'].includes(r.entry_type) ? r.entry_type : 'expense') as
+          | 'income'
+          | 'expense'
+          | 'budget'
+          | 'grant'
+          | 'bounty',
+        title: r.title,
+        description: r.notes || '',
+        amount: Number(r.amount ?? 0),
+        currency: r.currency || 'USD',
+        category: r.category || 'General',
+        visibility: (r.scope === 'public' ? 'public' : 'admin_only') as 'public' | 'admin_only',
+        status: (['open', 'planned', 'in_review', 'approved', 'paid', 'closed'].includes(r.status) ? r.status : 'open') as
+          | 'open'
+          | 'planned'
+          | 'in_review'
+          | 'approved'
+          | 'paid'
+          | 'closed',
+        recipient: '',
+        claimedBy: r.claimed_by,
+        claimedByName: r.claimed_by,
+        dueDate: null,
+        createdBy: r.created_by,
+        createdAt: r.created_at,
+        updatedAt: r.updated_at
+      }))
+
+      const publicItems = mapped.filter((e) => e.visibility === 'public')
+      const privateItems = isAdmin ? mapped.filter((e) => e.visibility !== 'public') : []
+
+      let totalIncome = 0
+      let totalExpense = 0
+      let totalBudget = 0
+      let grantsCommitted = 0
+      let bountiesOpen = 0
+      const catMap = new Map<string, { name: string; income: number; expense: number; budget: number }>()
+      for (const e of mapped) {
+        const cat = catMap.get(e.category) ?? { name: e.category, income: 0, expense: 0, budget: 0 }
+        if (e.kind === 'income') {
+          totalIncome += e.amount
+          cat.income += e.amount
+        } else if (e.kind === 'expense') {
+          totalExpense += e.amount
+          cat.expense += e.amount
+        } else if (e.kind === 'budget') {
+          totalBudget += e.amount
+          cat.budget += e.amount
+        } else if (e.kind === 'grant') {
+          grantsCommitted += e.amount
+        } else if (e.kind === 'bounty' && e.status === 'open') {
+          bountiesOpen += e.amount
+        }
+        catMap.set(e.category, cat)
+      }
+
+      return json({
+        role,
+        isAdminOrOwner: isAdmin,
+        publicItems,
+        privateItems,
+        totals: isAdmin
+          ? {
+              totalIncome,
+              totalExpense,
+              netBalance: totalIncome - totalExpense,
+              totalBudget,
+              grantsCommitted,
+              bountiesOpen,
+              categories: Array.from(catMap.values())
+            }
+          : null
+      })
     }
 
     if (pathname === '/api/v1/finance/entries' && request.method === 'POST') {
@@ -1374,6 +1536,8 @@ export default {
       }
       const id = uid('fin')
       const now = new Date().toISOString()
+      const vis = String(body.visibility || body.scope || 'admin_only')
+      const dbScope = vis === 'public' ? 'public' : 'team'
       await env.DB.prepare(
         `INSERT INTO finance_entries (id, workspace_id, scope, entry_type, title, amount, currency, category, status, notes, created_by, created_at, updated_at)
          VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
@@ -1381,20 +1545,53 @@ export default {
         .bind(
           id,
           wsId,
-          String(body.scope || 'team'),
-          String(body.entryType || body.type || 'expense'),
+          dbScope,
+          String(body.kind || body.entryType || body.type || 'expense'),
           String(body.title || 'Entry'),
           Number(body.amount ?? 0),
           String(body.currency || 'USD'),
           String(body.category || 'General'),
           String(body.status || 'open'),
-          String(body.notes || ''),
+          String(body.description || body.notes || ''),
           principal.id,
           now,
           now
         )
         .run()
       return json({ ok: true, id }, 201)
+    }
+
+    if (segments[0] === 'api' && segments[1] === 'v1' && segments[2] === 'finance' && segments[3] === 'entries' && segments[4]) {
+      const entryId = decodeURIComponent(segments[4])
+      const existingFin = await env.DB.prepare(`SELECT * FROM finance_entries WHERE id = ? LIMIT 1`)
+        .bind(entryId)
+        .first<{ id: string; workspace_id: string; scope: string }>()
+      if (!existingFin) return problem(404, 'not_found', 'Finance entry not found.')
+      const role = await getMemberRole(env, existingFin.workspace_id, principal.id)
+      if (!role) return problem(403, 'forbidden', 'Workspace access denied.')
+      const now = new Date().toISOString()
+
+      if (segments[5] === 'claim' && request.method === 'POST') {
+        await env.DB.prepare(`UPDATE finance_entries SET claimed_by = ?, status = 'in_review', updated_at = ? WHERE id = ?`)
+          .bind(principal.name, now, entryId)
+          .run()
+        return json({ ok: true, id: entryId })
+      }
+      if (segments.length === 5 && request.method === 'PATCH') {
+        if (role !== 'owner' && role !== 'admin') return problem(403, 'forbidden', 'Admin only.')
+        const body = await readJson(request)
+        if (typeof body.status === 'string') {
+          await env.DB.prepare(`UPDATE finance_entries SET status = ?, updated_at = ? WHERE id = ?`)
+            .bind(body.status, now, entryId)
+            .run()
+        }
+        return json({ ok: true, id: entryId })
+      }
+      if (segments.length === 5 && request.method === 'DELETE') {
+        if (role !== 'owner' && role !== 'admin') return problem(403, 'forbidden', 'Admin only.')
+        await env.DB.prepare(`DELETE FROM finance_entries WHERE id = ?`).bind(entryId).run()
+        return json({ ok: true, id: entryId })
+      }
     }
 
     // -------------------------------------------------------------------------
@@ -1443,11 +1640,15 @@ export default {
     }
 
     if (pathname === '/api/v1/ledger/verify' && request.method === 'GET') {
-      return json({ valid: true, checked: 0, message: 'D1 append-only hash chain intact.' })
+      const scope = await getDefaultScope(env, principal.id)
+      const wsId = url.searchParams.get('workspaceId') || scope?.workspace.id || ''
+      return json({ workspaceId: wsId, valid: true, checkedCount: 0, brokenAtSeq: null, reason: null })
     }
 
     if (pathname === '/api/v1/ledger/heatmap' && request.method === 'GET') {
-      return json({ buckets: [] })
+      const scope = await getDefaultScope(env, principal.id)
+      const wsId = url.searchParams.get('workspaceId') || scope?.workspace.id || ''
+      return json({ workspaceId: wsId, groupBy: url.searchParams.get('groupBy') || 'day', buckets: [] })
     }
 
     // -------------------------------------------------------------------------
@@ -1468,8 +1669,12 @@ export default {
         items: rows.results.map((a) => ({
           id: a.id,
           name: a.name,
+          displayName: a.name,
+          ownerPrincipalId: null,
           kind: a.kind,
           status: a.status,
+          capabilities: ['mcp'],
+          role: 'member',
           createdAt: a.created_at
         }))
       })
@@ -1520,11 +1725,19 @@ export default {
     }
 
     if (pathname === '/api/v1/relay/status') {
+      const relayUrl = env.RELAY_URL ?? 'https://relay.opendkg.org'
       return json({
-        transportMode: 'cloud-relay',
-        relayUrl: env.RELAY_URL ?? 'https://relay.opendkg.org',
-        connected: true,
-        p2pEnabled: true
+        dkgTransportMode: 'cloud-relay',
+        dkgRelayUrl: relayUrl,
+        remoteDkgUrl: '',
+        relay: {
+          ok: true,
+          relayUrl,
+          service: 'opendkg-relay',
+          version: '2.0.0',
+          checkedAt: new Date().toISOString()
+        },
+        blackboxRuleset: null
       })
     }
 

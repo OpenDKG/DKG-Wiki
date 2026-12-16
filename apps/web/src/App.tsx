@@ -20,6 +20,7 @@ import { SidekickChatDrawer } from './components/SidekickChatDrawer'
 import { Sidebar } from './components/Sidebar'
 import { StagingTray } from './components/StagingTray'
 import { Topbar } from './components/Topbar'
+import { ViewErrorBoundary } from './components/ViewErrorBoundary'
 import { useKeyboardShortcuts } from './hooks/useKeyboardShortcuts'
 import { slugifyKey, type DragItemPayload } from './lib/dnd'
 import { parseRoute, routeToPath, type AppRoute } from './lib/routes'
@@ -640,6 +641,7 @@ export function App() {
         />
 
         <main className="flex-1 overflow-y-auto min-w-0">
+          <ViewErrorBoundary resetKey={`${route.view}:${selectedWorkspaceId}`}>
           {loadError && !moduleHomeShowsError && (
             <div
               role="alert"
@@ -892,6 +894,7 @@ export function App() {
               onUpdated={refreshWorkspace}
             />
           )}
+          </ViewErrorBoundary>
         </main>
 
         <SidekickChatDrawer
