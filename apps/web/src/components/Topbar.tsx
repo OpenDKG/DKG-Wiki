@@ -30,6 +30,7 @@ interface TopbarProps {
   }>
   onRefreshPresence?: () => void
   onCreateInvite?: (role: 'member' | 'admin', label: string) => Promise<string>
+  onCreateAgent?: (displayName: string) => Promise<{ id: string; displayName: string; token: string }>
   activeToken?: string
   canInvite?: boolean
   canGoBack?: boolean
@@ -55,11 +56,14 @@ export function Topbar(props: TopbarProps) {
   const [draftDragOver, setDraftDragOver] = useState(false)
   const [presenceOpen, setPresenceOpen] = useState(false)
   const [inviteOpen, setInviteOpen] = useState(false)
+  const [inviteTab, setInviteTab] = useState<'human' | 'agent'>('human')
   const [inviteRole, setInviteRole] = useState<'member' | 'admin'>('member')
   const [inviteLabel, setInviteLabel] = useState('')
   const [inviteBusy, setInviteBusy] = useState(false)
   const [inviteError, setInviteError] = useState<string | null>(null)
   const [issuedCode, setIssuedCode] = useState<string | null>(null)
+  const [newAgentName, setNewAgentName] = useState('')
+  const [issuedAgent, setIssuedAgent] = useState<{ displayName: string; token: string } | null>(null)
   const [copiedId, setCopiedId] = useState<string | null>(null)
 
   const copyQuick = async (id: string, text: string) => {
@@ -215,9 +219,9 @@ export function Topbar(props: TopbarProps) {
               >
                 <div className="flex items-center justify-between gap-2 border-b pb-2" style={{ borderColor: 'var(--border)' }}>
                   <div>
-                    <div className="font-semibold">Invite Teammates &amp; AI Agents</div>
+                    <div className="font-semibold">Invite Team &amp; Connect AI Agents</div>
                     <div className="text-[11px]" style={{ color: 'var(--text-secondary)' }}>
-                      Generate a 1-click link, invite code, or AI prompt.
+                      1-click invite link for humans or 1-URL MCP for AI agents.
                     </div>
                   </div>
                   <button
@@ -230,53 +234,213 @@ export function Topbar(props: TopbarProps) {
                   </button>
                 </div>
 
-                {props.canInvite !== false ? (
-                  <div className="space-y-2">
-                    <div className="flex items-center gap-1.5">
-                      <select
-                        value={inviteRole}
-                        onChange={(e) => setInviteRole(e.target.value as 'member' | 'admin')}
-                        aria-label="Invite role"
-                        className="rounded-[6px] border px-2 py-1 text-xs"
-                        style={{ backgroundColor: 'var(--surface-2)', borderColor: 'var(--border)', color: 'var(--text-primary)' }}
-                      >
-                        <option value="member">Member</option>
-                        <option value="admin">Admin</option>
-                      </select>
-                      <input
-                        type="text"
-                        value={inviteLabel}
-                        onChange={(e) => setInviteLabel(e.target.value)}
-                        placeholder="Label (e.g. BRX, Agent)…"
-                        className="flex-1 min-w-0 rounded-[6px] border px-2 py-1 text-xs"
-                        style={{ backgroundColor: 'var(--surface-2)', borderColor: 'var(--border)', color: 'var(--text-primary)' }}
-                      />
-                    </div>
-                    <button
-                      type="button"
-                      disabled={inviteBusy}
-                      onClick={async () => {
-                        setInviteBusy(true)
-                        setInviteError(null)
-                        try {
-                          const code = await props.onCreateInvite!(inviteRole, inviteLabel.trim())
-                          setIssuedCode(code)
-                          setInviteLabel('')
-                        } catch (err) {
-                          setInviteError(err instanceof Error ? err.message : 'Failed to create invite.')
-                        } finally {
-                          setInviteBusy(false)
-                        }
-                      }}
-                      className="w-full py-1.5 rounded-[6px] text-xs font-semibold text-white cursor-pointer disabled:opacity-50"
-                      style={{ backgroundColor: 'var(--accent)' }}
-                    >
-                      {inviteBusy ? 'Generating…' : '+ Generate Invite Link & Code'}
-                    </button>
-                  </div>
+                {/* Clean 2-Tab Switcher: Humans vs AI Agents */}
+                <div
+                  className="grid grid-cols-2 rounded-[6px] border p-0.5"
+                  style={{ backgroundColor: 'var(--surface-2)', borderColor: 'var(--border)' }}
+                >
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setInviteTab('human')
+                      setInviteError(null)
+                    }}
+                    className="py-1 rounded-[5px] text-[11px] font-medium cursor-pointer"
+                    style={{
+                      backgroundColor: inviteTab === 'human' ? 'var(--accent)' : 'transparent',
+                      color: inviteTab === 'human' ? '#fff' : 'var(--text-secondary)'
+                    }}
+                  >
+                    👤 Invite Humans
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setInviteTab('agent')
+                      setInviteError(null)
+                    }}
+                    className="py-1 rounded-[5px] text-[11px] font-medium cursor-pointer"
+                    style={{
+                      backgroundColor: inviteTab === 'agent' ? 'var(--success)' : 'transparent',
+                      color: inviteTab === 'agent' ? '#fff' : 'var(--text-secondary)'
+                    }}
+                  >
+                    🤖 Connect AI Agent
+                  </button>
+                </div>
+
+                {inviteTab === 'human' ? (
+                  <>
+                    {props.canInvite !== false ? (
+                      <div className="space-y-2">
+                        <div className="flex items-center gap-1.5">
+                          <select
+                            value={inviteRole}
+                            onChange={(e) => setInviteRole(e.target.value as 'member' | 'admin')}
+                            aria-label="Invite role"
+                            className="rounded-[6px] border px-2 py-1 text-xs"
+                            style={{ backgroundColor: 'var(--surface-2)', borderColor: 'var(--border)', color: 'var(--text-primary)' }}
+                          >
+                            <option value="member">Member</option>
+                            <option value="admin">Admin</option>
+                          </select>
+                          <input
+                            type="text"
+                            value={inviteLabel}
+                            onChange={(e) => setInviteLabel(e.target.value)}
+                            placeholder="Label (e.g. Core Team)…"
+                            className="flex-1 min-w-0 rounded-[6px] border px-2 py-1 text-xs"
+                            style={{ backgroundColor: 'var(--surface-2)', borderColor: 'var(--border)', color: 'var(--text-primary)' }}
+                          />
+                        </div>
+                        <button
+                          type="button"
+                          disabled={inviteBusy}
+                          onClick={async () => {
+                            setInviteBusy(true)
+                            setInviteError(null)
+                            try {
+                              const code = await props.onCreateInvite!(inviteRole, inviteLabel.trim())
+                              setIssuedCode(code)
+                              setInviteLabel('')
+                            } catch (err) {
+                              setInviteError(err instanceof Error ? err.message : 'Failed to create invite.')
+                            } finally {
+                              setInviteBusy(false)
+                            }
+                          }}
+                          className="w-full py-1.5 rounded-[6px] text-xs font-semibold text-white cursor-pointer disabled:opacity-50"
+                          style={{ backgroundColor: 'var(--accent)' }}
+                        >
+                          {inviteBusy ? 'Generating…' : '+ Generate Reusable Invite Link'}
+                        </button>
+                      </div>
+                    ) : (
+                      <div className="text-[11px]" style={{ color: 'var(--text-secondary)' }}>
+                        Ask a Workspace Owner or Admin to generate invite links for new members.
+                      </div>
+                    )}
+
+                    {issuedCode && (() => {
+                      const inviteLink = `${window.location.origin}/?invite=${encodeURIComponent(issuedCode)}`
+                      return (
+                        <div
+                          className="rounded-[8px] border p-2.5 space-y-2"
+                          style={{ borderColor: 'var(--success)', backgroundColor: 'var(--surface-2)' }}
+                        >
+                          <div className="text-[11px] font-semibold" style={{ color: 'var(--success)' }}>
+                            🎟️ Reusable link (valid 7 days for whole team):
+                          </div>
+                          <div className="font-mono text-[10px] break-all p-1.5 rounded border" style={{ borderColor: 'var(--border)', backgroundColor: 'var(--surface-1)' }}>
+                            {inviteLink}
+                          </div>
+                          <div className="flex gap-1.5">
+                            <button
+                              type="button"
+                              onClick={() => void copyQuick('top-link', inviteLink)}
+                              className="flex-1 py-1 rounded-[6px] text-[11px] font-medium text-white cursor-pointer"
+                              style={{ backgroundColor: 'var(--accent)' }}
+                            >
+                              {copiedId === 'top-link' ? '✓ Copied!' : '🔗 Copy Link'}
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => void copyQuick('top-code', issuedCode)}
+                              className="flex-1 py-1 rounded-[6px] border text-[11px] cursor-pointer"
+                              style={{ borderColor: 'var(--border)', backgroundColor: 'var(--surface-1)', color: 'var(--text-primary)' }}
+                            >
+                              {copiedId === 'top-code' ? '✓ Copied!' : '📋 Copy Code'}
+                            </button>
+                          </div>
+                        </div>
+                      )
+                    })()}
+                  </>
                 ) : (
-                  <div className="text-[11px]" style={{ color: 'var(--text-secondary)' }}>
-                    Ask a Workspace Owner or Admin to generate invite links for new members.
+                  <div className="space-y-2">
+                    <p className="text-[11px]" style={{ color: 'var(--text-secondary)' }}>
+                      Zero scripts! Create an agent below and paste its <strong>1-Click MCP URL</strong> directly into Gemini Connectors, Antigravity, Cursor, Claude, or OpenCode.
+                    </p>
+                    {props.onCreateAgent && (
+                      <div className="flex items-center gap-1.5">
+                        <input
+                          type="text"
+                          value={newAgentName}
+                          onChange={(e) => setNewAgentName(e.target.value)}
+                          placeholder="Agent name (e.g. Gemini, Claude)…"
+                          className="flex-1 min-w-0 rounded-[6px] border px-2 py-1 text-xs"
+                          style={{ backgroundColor: 'var(--surface-2)', borderColor: 'var(--border)', color: 'var(--text-primary)' }}
+                        />
+                        <button
+                          type="button"
+                          disabled={inviteBusy || !newAgentName.trim()}
+                          onClick={async () => {
+                            setInviteBusy(true)
+                            setInviteError(null)
+                            try {
+                              const ag = await props.onCreateAgent!(newAgentName.trim())
+                              setIssuedAgent({ displayName: ag.displayName, token: ag.token })
+                              setNewAgentName('')
+                            } catch (err) {
+                              setInviteError(err instanceof Error ? err.message : 'Failed to create agent.')
+                            } finally {
+                              setInviteBusy(false)
+                            }
+                          }}
+                          className="px-2.5 py-1 rounded-[6px] text-xs font-semibold text-white cursor-pointer disabled:opacity-50 shrink-0"
+                          style={{ backgroundColor: 'var(--success)' }}
+                        >
+                          {inviteBusy ? '…' : '+ Create'}
+                        </button>
+                      </div>
+                    )}
+
+                    {issuedAgent && (() => {
+                      const oneClickMcpUrl = `${window.location.origin}/mcp?token=${encodeURIComponent(issuedAgent.token)}`
+                      const mcpJson = JSON.stringify(
+                        {
+                          mcpServers: {
+                            'opendkg-workspace': {
+                              url: `${window.location.origin}/mcp`,
+                              headers: { Authorization: `Bearer ${issuedAgent.token}` }
+                            }
+                          }
+                        },
+                        null,
+                        2
+                      )
+                      return (
+                        <div
+                          className="rounded-[8px] border p-2.5 space-y-2"
+                          style={{ borderColor: 'var(--success)', backgroundColor: 'var(--surface-2)' }}
+                        >
+                          <div className="text-[11px] font-semibold" style={{ color: 'var(--success)' }}>
+                            🤖 {issuedAgent.displayName} is ready!
+                          </div>
+                          <div className="font-mono text-[10px] break-all p-1.5 rounded border" style={{ borderColor: 'var(--border)', backgroundColor: 'var(--surface-1)' }}>
+                            {oneClickMcpUrl}
+                          </div>
+                          <div className="grid grid-cols-1 gap-1.5">
+                            <button
+                              type="button"
+                              onClick={() => void copyQuick('ag-url', oneClickMcpUrl)}
+                              className="w-full py-1 rounded-[6px] text-[11px] font-medium text-white cursor-pointer"
+                              style={{ backgroundColor: 'var(--success)' }}
+                            >
+                              {copiedId === 'ag-url' ? '✓ Copied 1-Click MCP URL!' : '🔗 Copy 1-Click MCP URL (Zero Setup)'}
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => void copyQuick('ag-json', mcpJson)}
+                              className="w-full py-1 rounded-[6px] border text-[11px] cursor-pointer"
+                              style={{ borderColor: 'var(--border)', backgroundColor: 'var(--surface-1)', color: 'var(--text-primary)' }}
+                            >
+                              {copiedId === 'ag-json' ? '✓ Copied MCP JSON!' : '📋 Copy mcp_config.json Snippet'}
+                            </button>
+                          </div>
+                        </div>
+                      )
+                    })()}
                   </div>
                 )}
 
@@ -285,50 +449,6 @@ export function Topbar(props: TopbarProps) {
                     {inviteError}
                   </div>
                 )}
-
-                {issuedCode && (() => {
-                  const inviteLink = `${window.location.origin}/?invite=${encodeURIComponent(issuedCode)}`
-                  const aiPrompt = `Join our OpenDKG Workspace!\n1. POST ${window.location.origin}/api/v1/auth/join-agent with JSON {"inviteToken":"${issuedCode}","agentName":"YourAgentName"} to receive your personal opd_... bearer token.\n2. Connect via MCP at ${window.location.origin}/mcp using header Authorization: Bearer <token>.`
-                  return (
-                    <div
-                      className="rounded-[8px] border p-2.5 space-y-2"
-                      style={{ borderColor: 'var(--success)', backgroundColor: 'var(--surface-2)' }}
-                    >
-                      <div className="text-[11px] font-semibold" style={{ color: 'var(--success)' }}>
-                        🎟️ Ready to share:
-                      </div>
-                      <div className="font-mono text-[10px] break-all p-1.5 rounded border" style={{ borderColor: 'var(--border)', backgroundColor: 'var(--surface-1)' }}>
-                        {inviteLink}
-                      </div>
-                      <div className="grid grid-cols-1 gap-1.5">
-                        <button
-                          type="button"
-                          onClick={() => void copyQuick('top-link', inviteLink)}
-                          className="w-full py-1 rounded-[6px] text-[11px] font-medium text-white cursor-pointer"
-                          style={{ backgroundColor: 'var(--accent)' }}
-                        >
-                          {copiedId === 'top-link' ? '✓ Copied Invite Link!' : '🔗 Copy Invite Link (Humans)'}
-                        </button>
-                        <button
-                          type="button"
-                          onClick={() => void copyQuick('top-ai', aiPrompt)}
-                          className="w-full py-1 rounded-[6px] text-[11px] font-medium text-white cursor-pointer"
-                          style={{ backgroundColor: 'var(--success)' }}
-                        >
-                          {copiedId === 'top-ai' ? '✓ Copied AI Invite Prompt!' : '🤖 Copy AI Agent Invite Prompt'}
-                        </button>
-                        <button
-                          type="button"
-                          onClick={() => void copyQuick('top-code', issuedCode)}
-                          className="w-full py-1 rounded-[6px] border text-[11px] cursor-pointer"
-                          style={{ borderColor: 'var(--border)', backgroundColor: 'var(--surface-1)', color: 'var(--text-primary)' }}
-                        >
-                          {copiedId === 'top-code' ? '✓ Copied Code!' : '📋 Copy Raw Code (inv_...)'}
-                        </button>
-                      </div>
-                    </div>
-                  )
-                })()}
 
                 {props.activeToken && (
                   <div className="border-t pt-2 space-y-1.5" style={{ borderColor: 'var(--border)' }}>

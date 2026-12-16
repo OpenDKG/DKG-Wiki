@@ -293,8 +293,17 @@ async function appendLedger(
 
 async function authenticate(request: Request, env: Env): Promise<PrincipalRow | null> {
   const auth = request.headers.get('authorization')?.trim() ?? ''
-  if (!auth.startsWith('Bearer ')) return null
-  const token = auth.slice(7).trim()
+  let token = auth.startsWith('Bearer ') ? auth.slice(7).trim() : ''
+  if (!token) {
+    try {
+      const u = new URL(request.url)
+      if (u.pathname === '/mcp') {
+        token = u.searchParams.get('token')?.trim() ?? ''
+      }
+    } catch {
+      // ignore
+    }
+  }
   if (!token) return null
   const hash = await sha256Hex(token)
   const tok = await env.DB.prepare(`SELECT principal_id FROM tokens WHERE token_hash = ? LIMIT 1`)

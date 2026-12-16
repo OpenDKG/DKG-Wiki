@@ -622,6 +622,15 @@ export function App() {
           const res = await api.createInvitation(selectedWorkspaceId, { role, label })
           return res.token
         }}
+        onCreateAgent={async (displayName) => {
+          const res = await api.registerAgent({
+            workspaceId: selectedWorkspaceId,
+            displayName,
+            role: 'member'
+          })
+          void refreshPresence()
+          return { id: res.agent.id, displayName: res.agent.displayName, token: res.token }
+        }}
         onToggleSidebar={() => {
           setSidebarCollapsed((prev) => {
             const next = !prev
