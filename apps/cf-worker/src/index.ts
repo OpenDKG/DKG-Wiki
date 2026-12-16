@@ -2968,19 +2968,35 @@ export default {
     }
 
     // -------------------------------------------------------------------------
-    // GitHub & Remaining Compatible Endpoints (Exact DTO Shapes)
+    // GitHub & Remaining Compatible Endpoints (Exact DTO Shapes + Live Browser)
     // -------------------------------------------------------------------------
     if (pathname.startsWith('/api/v1/github/')) {
       const scope = await getDefaultScope(env, principal.id)
       const wsId = url.searchParams.get('workspaceId') || scope?.workspace.id || ''
-      if (pathname === '/api/v1/github/connection') return json({ connected: false, login: null, mode: 'none' })
+      if (pathname === '/api/v1/github/connection') {
+        if (request.method === 'PATCH') {
+          const body = await readJson(request)
+          const mode =
+            body.agentGithubMode === 'branch_pr' || body.agentGithubMode === 'direct_push'
+              ? body.agentGithubMode
+              : 'read_stage'
+          return json({ authenticated: false, connected: false, login: null, mode: 'public', agentGithubMode: mode })
+        }
+        return json({ authenticated: false, connected: false, login: null, mode: 'public', agentGithubMode: 'read_stage' })
+      }
       if (pathname === '/api/v1/github/capabilities') {
-        return json({ enabled: false, configured: false, items: [], actions: [], allowedActions: [] })
+        return json({
+          enabled: true,
+          configured: false,
+          items: ['repo:read', 'files:browse', 'files:import_to_wiki'],
+          actions: ['browse', 'import'],
+          allowedActions: ['browse', 'import']
+        })
       }
       if (pathname === '/api/v1/github/reconciler/status') {
         return json({
           workspaceId: wsId,
-          budget: { limit: 5000, remaining: 5000, resetAt: null, paused: false, pausedUntil: null, minRemaining: 100 },
+          budget: { limit: 60, remaining: 60, resetAt: null, paused: false, pausedUntil: null, minRemaining: 10 },
           etagCount: 0,
           lastRunAt: null
         })
@@ -2995,7 +3011,138 @@ export default {
           recentEvents: []
         })
       }
-      if (pathname === '/api/v1/github/files') return json({ items: [], entries: [], repo: '', branch: 'main', path: '' })
+      if (pathname === '/api/v1/github/files' && request.method === 'GET') {
+        const repo = String(url.searchParams.get('repo') || '').trim()
+        const filePath = String(url.searchParams.get('path') || '').replace(/^\/+|\/+$/g, '')
+        const ref = String(url.searchParams.get('ref') || url.searchParams.get('branch') || 'main').trim()
+        if (!/^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/.test(repo)) {
+          return problem(400, 'invalid_repo', 'Enter a valid GitHub repository in owner/repo format (e.g. OpenDKG/DKG-Wiki).')
+        }
+        const encodedPath = filePath
+          ? '/' + filePath.split('/').map((seg) => encodeURIComponent(seg)).join('/')
+          : ''
+        const ghUrl = `https://api.github.com/repos/${repo}/contents${encodedPath}${ref ? `?ref=${encodeURIComponent(ref)}` : ''}`
+        try {
+          const ghRes = await fetch(ghUrl, {
+            headers: {
+              Accept: 'application/vnd.github+json',
+              'User-Agent': 'OpenDKG-Workspace-Cloudflare'
+            }
+          })
+          if (!ghRes.ok) {
+            const errTxt = await ghRes.text().catch(() => '')
+            return problem(
+              ghRes.status === 404 ? 404 : 502,
+              'github_fetch_failed',
+              ghRes.status === 404
+                ? `Repository or path not found: ${repo}/${filePath || '(root)'} (${ref}). Only public repositories can be browsed in Public Read-Only mode.`
+                : `GitHub API returned HTTP ${ghRes.status}. ${errTxt.slice(0, 120)}`
+            )
+          }
+          const data = (await ghRes.json()) as unknown
+          if (Array.isArray(data)) {
+            const entries = data
+              .map((item: Record<string, unknown>) => ({
+                name: String(item.name || ''),
+                path: String(item.path || ''),
+                type: item.type === 'dir' ? 'dir' : 'file',
+                size: Number(item.size || 0),
+                sha: String(item.sha || ''),
+                htmlUrl: typeof item.html_url === 'string' ? item.html_url : null
+              }))
+              .sort((a, b) => (a.type === b.type ? a.name.localeCompare(b.name) : a.type === 'dir' ? -1 : 1))
+            return json({ kind: 'dir', repo, path: filePath, branch: ref, entries })
+          }
+          const fileObj = data as Record<string, unknown>
+          let decoded = ''
+          if (typeof fileObj.content === 'string') {
+            const cleaned = fileObj.content.replace(/\s+/g, '')
+            try {
+              const binary = atob(cleaned)
+              const bytes = Uint8Array.from(binary, (c) => c.charCodeAt(0))
+              decoded = new TextDecoder('utf-8', { fatal: false }).decode(bytes)
+            } catch {
+              decoded = fileObj.content
+            }
+          }
+          return json({
+            kind: 'file',
+            repo,
+            path: String(fileObj.path || filePath),
+            branch: ref,
+            sha: String(fileObj.sha || ''),
+            size: Number(fileObj.size || decoded.length),
+            htmlUrl: typeof fileObj.html_url === 'string' ? fileObj.html_url : null,
+            content: decoded
+          })
+        } catch (err) {
+          return problem(502, 'github_network_error', `Could not reach GitHub API: ${String(err)}`)
+        }
+      }
+      if (pathname === '/api/v1/github/files/import' && request.method === 'POST') {
+        const body = await readJson(request)
+        const targetWsId = String(body.workspaceId || wsId)
+        const targetProjId = String(body.projectId || scope?.project.id || '')
+        const repo = String(body.repo || '').trim()
+        const filePath = String(body.path || '').trim()
+        const content = String(body.content || '')
+        if (!targetWsId || !(await getMemberRole(env, targetWsId, principal.id))) {
+          return problem(403, 'forbidden', 'Workspace access denied.')
+        }
+        if (!repo || !filePath) {
+          return problem(400, 'invalid_input', 'Repository and file path are required.')
+        }
+        const nodeKey = `gh-${slugify(repo)}-${slugify(filePath)}`
+        const now = new Date().toISOString()
+        const existing = await env.DB.prepare(
+          `SELECT * FROM nodes WHERE workspace_id = ? AND key = ? AND deleted_at IS NULL LIMIT 1`
+        )
+          .bind(targetWsId, nodeKey)
+          .first<NodeDbRow>()
+        if (existing) {
+          const nextVersion = Number(existing.version || 1) + 1
+          await env.DB.prepare(
+            `UPDATE nodes SET title = ?, body = ?, version = ?, updated_by = ?, updated_at = ? WHERE id = ?`
+          )
+            .bind(filePath, content, nextVersion, principal.id, now, existing.id)
+            .run()
+          const updatedRow = await env.DB.prepare(`SELECT * FROM nodes WHERE id = ?`).bind(existing.id).first<NodeDbRow>()
+          await appendLedger(env, {
+            workspaceId: targetWsId,
+            principal,
+            action: 'node.updated',
+            targetType: 'page',
+            targetId: existing.id,
+            summary: `Updated from GitHub: ${repo}/${filePath}`
+          })
+          return json({ updated: true, node: mapNode(updatedRow ?? existing) })
+        }
+        const newId = uid('nod')
+        const meta = JSON.stringify({ githubRepo: repo, githubPath: filePath, githubBranch: String(body.branch || 'main'), githubSha: String(body.sha || '') })
+        await env.DB.prepare(
+          `INSERT INTO nodes (id, workspace_id, project_id, module_id, type, key, title, body, status, version, meta_json, created_by, updated_by, created_at, updated_at)
+           VALUES (?, ?, ?, NULL, 'page', ?, ?, ?, 'active', 1, ?, ?, ?, ?, ?)`
+        )
+          .bind(newId, targetWsId, targetProjId, nodeKey, filePath, content, meta, principal.id, principal.id, now, now)
+          .run()
+        const inserted = await env.DB.prepare(`SELECT * FROM nodes WHERE id = ?`).bind(newId).first<NodeDbRow>()
+        await appendLedger(env, {
+          workspaceId: targetWsId,
+          principal,
+          action: 'node.created',
+          targetType: 'page',
+          targetId: newId,
+          summary: `Imported from GitHub: ${repo}/${filePath}`
+        })
+        return json({ updated: false, node: mapNode(inserted!) }, 201)
+      }
+      if (pathname === '/api/v1/github/files/push' && request.method === 'POST') {
+        return problem(
+          400,
+          'github_push_unconfigured',
+          'Direct GitHub push is disabled in Public Read-Only cloud mode. Import the file into Wiki, edit it with your team, or use local Desktop Workspace with gh auth to push commits.'
+        )
+      }
       return json({ items: [], ok: true })
     }
 
