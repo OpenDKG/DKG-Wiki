@@ -26,7 +26,7 @@ describe('Streamable HTTP /mcp & OAuth 2.1 PKCE + DCR', () => {
     }
   })
 
-  async function startTestServer(options: { publicUrl?: string } = {}) {
+  async function startTestServer(options: { publicUrl?: string; publicMcpOnly?: boolean } = {}) {
     const db = openSqliteDatabase(':memory:')
     await migrate(db)
     const store = createNodeStore(db)
@@ -42,7 +42,8 @@ describe('Streamable HTTP /mcp & OAuth 2.1 PKCE + DCR', () => {
       github: createGithubStore(db),
       ledger: createLedgerStore(db),
       relayDataDir,
-      publicUrl: options.publicUrl
+      publicUrl: options.publicUrl,
+      publicMcpOnly: options.publicMcpOnly
     })
 
     await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve))
@@ -330,5 +331,56 @@ describe('Streamable HTTP /mcp & OAuth 2.1 PKCE + DCR', () => {
       id: agent.id,
       displayName: 'Gemini Cloud Connector'
     })
+  })
+
+  it('enforces publicMcpOnly by returning 404 on proxied UI/API routes while keeping loopback local access', async () => {
+    const { base, agentToken } = await startTestServer({
+      publicUrl: 'https://wiki-mcp.example.com',
+      publicMcpOnly: true
+    })
+
+    // Direct loopback retains full API access
+    const localBoot = await fetch(`${base}/api/v1/bootstrap/status`)
+    expect(localBoot.status).toBe(200)
+
+    const cfHeaders = { 'cf-connecting-ip': '203.0.113.10' }
+
+    // Proxied requests to Web UI / API / register fail closed with 404
+    expect((await fetch(`${base}/`, { headers: cfHeaders })).status).toBe(404)
+    expect((await fetch(`${base}/api/v1/bootstrap/status`, { headers: cfHeaders })).status).toBe(404)
+    expect(
+      (
+        await fetch(`${base}/api/v1/auth/register`, {
+          method: 'POST',
+          headers: { ...cfHeaders, 'content-type': 'application/json' },
+          body: JSON.stringify({ username: 'attacker', password: 'password1234' })
+        })
+      ).status
+    ).toBe(404)
+
+    // Proxied requests to /healthz, OAuth metadata, and /mcp work as expected
+    expect((await fetch(`${base}/healthz`, { headers: cfHeaders })).status).toBe(200)
+    const prm = await fetch(`${base}/.well-known/oauth-protected-resource`, { headers: cfHeaders })
+    expect(prm.status).toBe(200)
+    expect(((await prm.json()) as { resource: string }).resource).toBe('https://wiki-mcp.example.com/mcp')
+
+    const unauthMcp = await fetch(`${base}/mcp`, {
+      method: 'POST',
+      headers: { ...cfHeaders, 'content-type': 'application/json', accept: 'application/json' },
+      body: JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'tools/list', params: {} })
+    })
+    expect(unauthMcp.status).toBe(401)
+
+    const authMcp = await fetch(`${base}/mcp`, {
+      method: 'POST',
+      headers: {
+        ...cfHeaders,
+        authorization: `Bearer ${agentToken}`,
+        'content-type': 'application/json',
+        accept: 'application/json'
+      },
+      body: JSON.stringify({ jsonrpc: '2.0', id: 2, method: 'tools/list', params: {} })
+    })
+    expect(authMcp.status).toBe(200)
   })
 })

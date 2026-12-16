@@ -10,6 +10,7 @@ import {
   createEventBus,
   createMemoryOutboxHandlers,
   createObjectStorageFromEnv,
+  isPublicForwardedRequest,
   startOutboxWorker
 } from '@opendkg/api'
 import {
@@ -61,6 +62,7 @@ export interface ServeOptions {
   allowInsecureFederationDev?: boolean
   publicUrl?: string
   publicAllowedHosts?: string[]
+  publicMcpOnly?: boolean
 }
 
 export interface ServeHandle {
@@ -214,6 +216,7 @@ export async function serve(options: ServeOptions = {}): Promise<ServeHandle> {
     memoryStore,
     memoryService: memory
   })
+  const publicMcpOnly = options.publicMcpOnly ?? process.env.OPENDKG_PUBLIC_MCP_ONLY === 'true'
   const bus = createEventBus()
 
   const server = createApiServer({
@@ -246,6 +249,7 @@ export async function serve(options: ServeOptions = {}): Promise<ServeHandle> {
         .split(',')
         .map((s) => s.trim())
         .filter(Boolean),
+    publicMcpOnly,
     relayDataDir,
     initialDkgTransportMode: dkgUrl ? 'local-node' : 'cloud-relay',
     initialRelayUrl: process.env.DKG_RELAY_URL,
@@ -268,7 +272,7 @@ export async function serve(options: ServeOptions = {}): Promise<ServeHandle> {
     if (apiHandler) {
       server.removeAllListeners('request')
       server.on('request', (request, response) => {
-        if (request.method === 'GET' || request.method === 'HEAD') {
+        if ((request.method === 'GET' || request.method === 'HEAD') && !(publicMcpOnly && isPublicForwardedRequest(request))) {
           const url = new URL(request.url ?? '/', 'http://localhost')
           if (
             url.pathname !== '/healthz' &&

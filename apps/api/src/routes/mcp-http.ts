@@ -684,6 +684,36 @@ export function createMcpOAuthController(options: McpOAuthControllerOptions): Mc
   }
 }
 
+const PUBLIC_MCP_ONLY_PATHS = new Set([
+  '/mcp',
+  '/.well-known/oauth-protected-resource',
+  '/.well-known/oauth-protected-resource/mcp',
+  '/.well-known/oauth-authorization-server',
+  '/oauth/register',
+  '/oauth/authorize',
+  '/oauth/token',
+  '/healthz'
+])
+
+export function isAllowedPublicMcpPath(pathname: string): boolean {
+  return PUBLIC_MCP_ONLY_PATHS.has(pathname)
+}
+
+export function isPublicForwardedRequest(request: IncomingMessage): boolean {
+  if (
+    request.headers['cf-connecting-ip'] !== undefined ||
+    request.headers['x-forwarded-for'] !== undefined ||
+    request.headers.forwarded !== undefined
+  ) {
+    return true
+  }
+  const parsedHost = parseHostHeader(request.headers.host)
+  if (parsedHost && !isLoopbackHostname(parsedHost.hostname)) {
+    return true
+  }
+  return false
+}
+
 const MCP_CORS_PATHS = new Set([
   '/mcp',
   '/.well-known/oauth-protected-resource',

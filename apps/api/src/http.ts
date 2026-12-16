@@ -71,6 +71,8 @@ export interface ApiOptions {
   readonly publicUrl?: string
   /** Optional allowlist of external hostnames accepted when inferring HTTPS origin from `Host`. */
   readonly publicAllowedHosts?: string[]
+  /** When true, proxied/non-loopback requests can only reach MCP, OAuth discovery/flows, and /healthz (404 elsewhere). */
+  readonly publicMcpOnly?: boolean
   /** Optional directory for persisting thin-layer relay settings and cached Blackbox ruleset. */
   readonly relayDataDir?: string
   /** Optional initial DKG transport mode (defaults to `'cloud-relay'`). */

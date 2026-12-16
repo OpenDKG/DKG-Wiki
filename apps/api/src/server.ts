@@ -62,7 +62,12 @@ import { handleLedgerVerify } from './routes/ledger-verify.js'
 import { handleMemoryRoutes, resolveNodeProvenance } from './routes/memory.js'
 import { createAiHarnessController } from './ai-harnesses.js'
 import { handleAiHarnessRoutes } from './routes/ai-harnesses.js'
-import { createMcpOAuthController, handleMcpHttpRoutes } from './routes/mcp-http.js'
+import {
+  createMcpOAuthController,
+  handleMcpHttpRoutes,
+  isAllowedPublicMcpPath,
+  isPublicForwardedRequest
+} from './routes/mcp-http.js'
 import { createRelayController, handleRelayRoutes } from './routes/relay.js'
 import { handleNotebookRoutes } from './routes/notebooks.js'
 import { handleTaskDelegationRoutes } from './routes/tasks-delegation.js'
@@ -217,6 +222,7 @@ export function createApiServer(options: ApiOptions): Server {
     dataDir: options.relayDataDir,
     detectOptions: options.aiHarnessDetectOptions
   })
+  const publicMcpOnly = options.publicMcpOnly ?? process.env.OPENDKG_PUBLIC_MCP_ONLY === 'true'
   const mcpOAuthController = createMcpOAuthController({
     identity,
     dataDir: options.relayDataDir,
@@ -236,6 +242,10 @@ export function createApiServer(options: ApiOptions): Server {
     response.setHeader('permissions-policy', 'camera=(), microphone=(), geolocation=()')
 
     const parsedPath = (request.url ?? '/').split('?')[0] ?? '/'
+    if (publicMcpOnly && isPublicForwardedRequest(request) && !isAllowedPublicMcpPath(parsedPath)) {
+      sendJson(response, 404, { error: 'not_found', message: 'Not found' })
+      return
+    }
     const isMcpEndpoint =
       parsedPath === '/mcp' || parsedPath.startsWith('/.well-known/oauth-') || parsedPath.startsWith('/oauth/')
 
