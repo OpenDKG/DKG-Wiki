@@ -29,6 +29,8 @@ export interface Env {
   ALLOW_PUBLIC_REGISTER?: string
   RELAY_URL?: string
   AUTH_REGISTRY_URL?: string
+  MCP_GITHUB_ALLOWED_REPOS?: string
+  GITHUB_READ_TOKEN?: string
 }
 
 interface PrincipalRow {
@@ -344,6 +346,253 @@ async function getDefaultScope(env: Env, principalId: string) {
   return ws ? { workspace: ws, project: proj, module: mod, role: mem.role } : null
 }
 
+const DEFAULT_MCP_GITHUB_ALLOWED_REPOS = [
+  'OpenDKG/IronShroud',
+  'OpenDKG/DKG-Wiki',
+  'OpenDKG/DKG-Sidekick',
+  'OpenDKG/dkgswarm',
+  'OpenDKG/Websites',
+  'OpenDKG/Axiom'
+]
+const GH_CACHE_TTL_MS = 5 * 60 * 1000
+const ghResponseCache = new Map<string, { expiresAt: number; data: unknown }>()
+
+function getCachedGh<T>(key: string): T | null {
+  const hit = ghResponseCache.get(key)
+  if (!hit) return null
+  if (hit.expiresAt <= Date.now()) {
+    ghResponseCache.delete(key)
+    return null
+  }
+  return hit.data as T
+}
+
+function setCachedGh(key: string, data: unknown): void {
+  if (ghResponseCache.size > 80) {
+    const oldestKey = ghResponseCache.keys().next().value
+    if (oldestKey) ghResponseCache.delete(oldestKey)
+  }
+  ghResponseCache.set(key, { expiresAt: Date.now() + GH_CACHE_TTL_MS, data })
+}
+
+function parseAllowedGithubRepos(env: Env): string[] {
+  const raw = env.MCP_GITHUB_ALLOWED_REPOS
+  if (!raw || !raw.trim()) return DEFAULT_MCP_GITHUB_ALLOWED_REPOS
+  return raw
+    .split(',')
+    .map((s) => s.trim())
+    .filter((s) => /^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/.test(s))
+}
+
+function validateGithubRepoInput(repoRaw: unknown, env: Env): { ok: true; repo: string } | { ok: false; error: string } {
+  const repo = typeof repoRaw === 'string' ? repoRaw.trim() : ''
+  if (!/^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/.test(repo)) {
+    return { ok: false, error: 'Invalid repo format. Expected "owner/name" (e.g. "OpenDKG/IronShroud").' }
+  }
+  const allowed = parseAllowedGithubRepos(env)
+  const matched = allowed.find((a) => a.toLowerCase() === repo.toLowerCase())
+  if (!matched) {
+    return {
+      ok: false,
+      error: `Access denied: "${repo}" is not in the MCP GitHub allowlist (${allowed.join(', ')}). Private/internal repositories are blocked.`
+    }
+  }
+  return { ok: true, repo: matched }
+}
+
+function validateGithubPathInput(pathRaw: unknown, allowEmpty = true): { ok: true; path: string } | { ok: false; error: string } {
+  const raw = typeof pathRaw === 'string' ? pathRaw.trim() : ''
+  if (!raw) {
+    return allowEmpty ? { ok: true, path: '' } : { ok: false, error: 'path is required.' }
+  }
+  if (raw.startsWith('/') || raw.includes('\\') || raw.includes('\0') || /[\x00-\x1f\x7f]/.test(raw)) {
+    return { ok: false, error: 'Invalid path: must be a normalized repo-relative path without leading "/", "\\", or control characters.' }
+  }
+  const parts = raw.split('/').filter((p) => p.length > 0)
+  if (parts.some((p) => p === '.' || p === '..')) {
+    return { ok: false, error: 'Invalid path: path traversal segments ("." / "..") are not allowed.' }
+  }
+  return { ok: true, path: parts.join('/') }
+}
+
+function validateGithubRefInput(refRaw: unknown, fallback = 'main'): { ok: true; ref: string } | { ok: false; error: string } {
+  const ref = typeof refRaw === 'string' && refRaw.trim() ? refRaw.trim() : fallback
+  if (!/^[A-Za-z0-9._/-]{1,120}$/.test(ref) || ref.includes('..') || ref.startsWith('/')) {
+    return { ok: false, error: 'Invalid branch/ref format.' }
+  }
+  return { ok: true, ref }
+}
+
+function githubApiHeaders(env: Env): Record<string, string> {
+  const headers: Record<string, string> = {
+    Accept: 'application/vnd.github+json',
+    'X-GitHub-Api-Version': '2022-11-28',
+    'User-Agent': 'OpenDKG-Workspace-Cloudflare'
+  }
+  if (env.GITHUB_READ_TOKEN && env.GITHUB_READ_TOKEN.trim()) {
+    headers.Authorization = `Bearer ${env.GITHUB_READ_TOKEN.trim()}`
+  }
+  return headers
+}
+
+async function ensurePublicGithubRepo(
+  env: Env,
+  repo: string
+): Promise<{ ok: true; defaultBranch: string } | { ok: false; error: string }> {
+  const cacheKey = `repo_meta:${repo.toLowerCase()}`
+  const cached = getCachedGh<{ isPrivate: boolean; defaultBranch: string }>(cacheKey)
+  if (cached) {
+    if (cached.isPrivate) return { ok: false, error: `Access denied: "${repo}" is a private repository.` }
+    return { ok: true, defaultBranch: cached.defaultBranch }
+  }
+  try {
+    const res = await fetch(`https://api.github.com/repos/${repo}`, { headers: githubApiHeaders(env) })
+    if (!res.ok) {
+      return { ok: false, error: `GitHub repo lookup failed for "${repo}" (HTTP ${res.status}).` }
+    }
+    const data = (await res.json()) as { private?: boolean; default_branch?: string }
+    const isPrivate = data.private !== false
+    const defaultBranch = typeof data.default_branch === 'string' && data.default_branch ? data.default_branch : 'main'
+    setCachedGh(cacheKey, { isPrivate, defaultBranch })
+    if (isPrivate) {
+      return { ok: false, error: `Access denied: "${repo}" is a private repository.` }
+    }
+    return { ok: true, defaultBranch }
+  } catch (err) {
+    return { ok: false, error: `Could not reach GitHub API for "${repo}": ${String(err)}` }
+  }
+}
+
+function decodeBase64Utf8(b64: string): { text: string; isBinary: boolean; byteLength: number } {
+  const cleaned = b64.replace(/\s+/g, '')
+  const binary = atob(cleaned)
+  const bytes = new Uint8Array(binary.length)
+  let nulCount = 0
+  let ctrlCount = 0
+  const sampleLen = Math.min(binary.length, 4096)
+  for (let i = 0; i < binary.length; i++) {
+    const c = binary.charCodeAt(i)
+    bytes[i] = c
+    if (i < sampleLen) {
+      if (c === 0) nulCount += 1
+      else if (c < 9 || (c > 13 && c < 32)) ctrlCount += 1
+    }
+  }
+  const isBinary = nulCount > 0 || (sampleLen > 0 && ctrlCount / sampleLen > 0.15)
+  if (isBinary) return { text: '', isBinary: true, byteLength: bytes.length }
+  const text = new TextDecoder('utf-8', { fatal: false }).decode(bytes)
+  return { text, isBinary: false, byteLength: bytes.length }
+}
+
+async function fetchGithubFileRaw(
+  env: Env,
+  repo: string,
+  path: string,
+  ref: string
+): Promise<
+  | {
+      ok: true
+      repo: string
+      branchOrRef: string
+      path: string
+      sha: string
+      sizeBytes: number
+      isBinary: boolean
+      githubUrl: string
+      text: string
+    }
+  | { ok: false; error: string }
+> {
+  const cacheKey = `file:${repo.toLowerCase()}@${ref}:${path}`
+  const cached = getCachedGh<{
+    repo: string
+    branchOrRef: string
+    path: string
+    sha: string
+    sizeBytes: number
+    isBinary: boolean
+    githubUrl: string
+    text: string
+  }>(cacheKey)
+  if (cached) return { ok: true, ...cached }
+
+  const encodedPath = path
+    .split('/')
+    .map((seg) => encodeURIComponent(seg))
+    .join('/')
+  const ghUrl = `https://api.github.com/repos/${repo}/contents/${encodedPath}?ref=${encodeURIComponent(ref)}`
+  try {
+    const res = await fetch(ghUrl, { headers: githubApiHeaders(env) })
+    if (!res.ok) {
+      return {
+        ok: false,
+        error:
+          res.status === 404
+            ? `File not found in ${repo}@${ref}: "${path}".`
+            : `GitHub API returned HTTP ${res.status} reading "${path}".`
+      }
+    }
+    const data = (await res.json()) as Record<string, unknown>
+    if (Array.isArray(data) || data.type === 'dir') {
+      return { ok: false, error: `"${path}" is a directory. Use github_list_files instead.` }
+    }
+    const sha = String(data.sha || '')
+    const githubUrl =
+      typeof data.html_url === 'string'
+        ? data.html_url
+        : `https://github.com/${repo}/blob/${encodeURIComponent(ref)}/${encodedPath}`
+    const declaredSize = Number(data.size || 0)
+    if (declaredSize > 1024 * 1024) {
+      return {
+        ok: true,
+        repo,
+        branchOrRef: ref,
+        path: String(data.path || path),
+        sha,
+        sizeBytes: declaredSize,
+        isBinary: true,
+        githubUrl,
+        text: ''
+      }
+    }
+    let decoded = { text: '', isBinary: false, byteLength: declaredSize }
+    if (typeof data.content === 'string') {
+      decoded = decodeBase64Utf8(data.content)
+    } else if (typeof data.download_url === 'string' && data.download_url.startsWith('https://raw.githubusercontent.com/')) {
+      const rawRes = await fetch(data.download_url, { headers: { 'User-Agent': 'OpenDKG-Workspace-Cloudflare' } })
+      if (rawRes.ok) {
+        const buf = new Uint8Array(await rawRes.arrayBuffer())
+        let hasNull = false
+        for (let i = 0; i < Math.min(buf.length, 4096); i++) {
+          if (buf[i] === 0) {
+            hasNull = true
+            break
+          }
+        }
+        decoded = {
+          text: hasNull ? '' : new TextDecoder('utf-8', { fatal: false }).decode(buf),
+          isBinary: hasNull,
+          byteLength: buf.length
+        }
+      }
+    }
+    const result = {
+      repo,
+      branchOrRef: ref,
+      path: String(data.path || path),
+      sha,
+      sizeBytes: decoded.byteLength || declaredSize,
+      isBinary: decoded.isBinary,
+      githubUrl,
+      text: decoded.text
+    }
+    setCachedGh(cacheKey, result)
+    return { ok: true, ...result }
+  } catch (err) {
+    return { ok: false, error: `Could not reach GitHub API: ${String(err)}` }
+  }
+}
+
 async function handleMcp(request: Request, env: Env, principal: PrincipalRow): Promise<Response> {
   const body = await readJson(request)
   const id = (body.id as string | number | null) ?? null
@@ -375,13 +624,27 @@ async function handleMcp(request: Request, env: Env, principal: PrincipalRow): P
         },
         {
           name: 'list_nodes',
-          description: 'List pages, notes, tasks, or handoffs in the workspace',
+          description: 'List pages, notes, tasks, or handoffs in the workspace with optional filters and lightweight summaries',
           inputSchema: {
             type: 'object',
             properties: {
               type: { type: 'string', enum: ['page', 'note', 'task', 'handoff', 'decision'] },
-              limit: { type: 'number' }
+              status: { type: 'string' },
+              keyPrefix: { type: 'string' },
+              githubRepo: { type: 'string' },
+              includeBody: { type: 'boolean' },
+              limit: { type: 'number' },
+              offset: { type: 'number' }
             }
+          }
+        },
+        {
+          name: 'get_node',
+          description: 'Read a single node (page, note, task, handoff, decision) in full including body and meta',
+          inputSchema: {
+            type: 'object',
+            required: ['nodeId'],
+            properties: { nodeId: { type: 'string' } }
           }
         },
         {
@@ -471,7 +734,7 @@ async function handleMcp(request: Request, env: Env, principal: PrincipalRow): P
         },
         {
           name: 'update_node',
-          description: 'Update an existing Wiki page, note, or task title/body',
+          description: 'Update an existing Wiki page, note, or task title, body, status, or meta (merged into existing meta)',
           inputSchema: {
             type: 'object',
             required: ['nodeId'],
@@ -479,7 +742,88 @@ async function handleMcp(request: Request, env: Env, principal: PrincipalRow): P
               nodeId: { type: 'string' },
               title: { type: 'string' },
               body: { type: 'string' },
-              appendBody: { type: 'string' }
+              appendBody: { type: 'string' },
+              status: { type: 'string' },
+              meta: { type: 'object' }
+            }
+          }
+        },
+        {
+          name: 'resolve_handoff',
+          description: 'Close/resolve a processed handoff record without altering linked task statuses',
+          inputSchema: {
+            type: 'object',
+            required: ['handoffId', 'status'],
+            properties: {
+              handoffId: { type: 'string' },
+              status: { type: 'string', enum: ['approved', 'dismissed', 'done'] },
+              note: { type: 'string' }
+            }
+          }
+        },
+        {
+          name: 'github_list_files',
+          description: 'Browse directories and files in an allowed public GitHub repository (read-only)',
+          inputSchema: {
+            type: 'object',
+            required: ['repo'],
+            properties: {
+              repo: { type: 'string', description: 'owner/name (e.g. OpenDKG/IronShroud)' },
+              branch: { type: 'string', description: 'Branch or ref (defaults to repo default branch / main)' },
+              path: { type: 'string', description: 'Repo-relative directory prefix (default root "")' },
+              recursive: { type: 'boolean', description: 'List recursively via Git Trees API (capped at maxEntries)' },
+              maxEntries: { type: 'number', description: 'Max entries to return (default 200, cap 200)' }
+            }
+          }
+        },
+        {
+          name: 'github_read_file',
+          description: 'Read UTF-8 text from an allowed public GitHub repository with optional line range and byte limit (read-only)',
+          inputSchema: {
+            type: 'object',
+            required: ['repo', 'path'],
+            properties: {
+              repo: { type: 'string', description: 'owner/name (e.g. OpenDKG/IronShroud)' },
+              path: { type: 'string', description: 'Normalized repo-relative path (e.g. README.md)' },
+              branch: { type: 'string' },
+              ref: { type: 'string', description: 'Optional commit SHA or tag (overrides branch)' },
+              startLine: { type: 'number', description: '1-indexed start line' },
+              endLine: { type: 'number', description: '1-indexed inclusive end line' },
+              maxBytes: { type: 'number', description: 'Default 65536, hard cap 131072' }
+            }
+          }
+        },
+        {
+          name: 'github_search_code',
+          description: 'Search exact text across an allowed public GitHub repository (falls back to synced/tree text files if GitHub code index is unavailable)',
+          inputSchema: {
+            type: 'object',
+            required: ['repo', 'query'],
+            properties: {
+              repo: { type: 'string' },
+              query: { type: 'string' },
+              branch: { type: 'string' },
+              pathPrefix: { type: 'string' },
+              maxMatches: { type: 'number', description: 'Default 50, cap 100' }
+            }
+          }
+        },
+        {
+          name: 'github_sync_page',
+          description: 'Pull a file from an allowed public GitHub repo and create or update a Wiki page node in the workspace (supports re-pointing an existing nodeId in place; replaces body with synced content by default unless preserveNotes is true)',
+          inputSchema: {
+            type: 'object',
+            required: ['repo', 'path'],
+            properties: {
+              repo: { type: 'string' },
+              path: { type: 'string' },
+              branch: { type: 'string' },
+              nodeId: { type: 'string', description: 'Existing node ID to update/re-point in place' },
+              title: { type: 'string' },
+              key: { type: 'string' },
+              projectId: { type: 'string' },
+              moduleId: { type: 'string' },
+              replaceBody: { type: 'boolean', description: 'Default true. Set false to preserve existing audit notes by appending a synced snapshot section.' }
             }
           }
         }
@@ -518,17 +862,69 @@ async function handleMcp(request: Request, env: Env, principal: PrincipalRow): P
     }
 
     if (toolName === 'list_nodes') {
-      const type = typeof args.type === 'string' ? args.type : ''
-      const limit = Math.min(Math.max(1, Number(args.limit ?? 30)), 100)
-      const q = type
-        ? env.DB.prepare(
-            `SELECT * FROM nodes WHERE workspace_id = ? AND type = ? AND deleted_at IS NULL ORDER BY updated_at DESC LIMIT ?`
-          ).bind(scope.workspace.id, type, limit)
-        : env.DB.prepare(
-            `SELECT * FROM nodes WHERE workspace_id = ? AND deleted_at IS NULL ORDER BY updated_at DESC LIMIT ?`
-          ).bind(scope.workspace.id, limit)
-      const rows = await q.all<NodeDbRow>()
-      return textResult({ items: rows.results.map(mapNode) })
+      const type = typeof args.type === 'string' ? args.type.trim() : ''
+      const statusFilter = typeof args.status === 'string' ? args.status.trim() : ''
+      const keyPrefix = typeof args.keyPrefix === 'string' ? args.keyPrefix.trim() : ''
+      const githubRepo = typeof args.githubRepo === 'string' ? args.githubRepo.trim().toLowerCase() : ''
+      const includeBody = args.includeBody !== false
+      const limit = Math.min(Math.max(1, Number(args.limit ?? 30) || 30), 100)
+      const offset = Math.max(0, Number(args.offset ?? 0) || 0)
+
+      const clauses = ['workspace_id = ?', 'deleted_at IS NULL']
+      const bindings: unknown[] = [scope.workspace.id]
+      if (type) {
+        clauses.push('type = ?')
+        bindings.push(type)
+      }
+      if (statusFilter) {
+        clauses.push('status = ?')
+        bindings.push(statusFilter)
+      }
+      if (keyPrefix) {
+        clauses.push('key LIKE ?')
+        bindings.push(`${keyPrefix}%`)
+      }
+      bindings.push(limit, offset)
+      const rows = await env.DB.prepare(
+        `SELECT * FROM nodes WHERE ${clauses.join(' AND ')} ORDER BY updated_at DESC LIMIT ? OFFSET ?`
+      )
+        .bind(...bindings)
+        .all<NodeDbRow>()
+      let mapped = rows.results.map(mapNode)
+      if (githubRepo) {
+        mapped = mapped.filter(
+          (n) => typeof n.meta?.githubRepo === 'string' && n.meta.githubRepo.toLowerCase() === githubRepo
+        )
+      }
+      const items = includeBody
+        ? mapped
+        : mapped.map((n) => ({
+            id: n.id,
+            workspaceId: n.workspaceId,
+            projectId: n.projectId,
+            moduleId: n.moduleId,
+            type: n.type,
+            key: n.key,
+            title: n.title,
+            status: n.status,
+            version: n.version,
+            bodyLength: n.body.length,
+            meta: n.meta,
+            updatedAt: n.updatedAt
+          }))
+      return textResult({ count: items.length, offset, includeBody, items })
+    }
+
+    if (toolName === 'get_node') {
+      const nodeId = String(args.nodeId ?? '').trim()
+      if (!nodeId) return rpcErr(-32602, 'nodeId is required')
+      const row = await env.DB.prepare(
+        `SELECT * FROM nodes WHERE id = ? AND workspace_id = ? AND deleted_at IS NULL LIMIT 1`
+      )
+        .bind(nodeId, scope.workspace.id)
+        .first<NodeDbRow>()
+      if (!row) return rpcErr(-32004, `Node "${nodeId}" not found in this workspace.`)
+      return textResult(mapNode(row))
     }
 
     if (toolName === 'create_note' || toolName === 'create_page' || toolName === 'create_task') {
@@ -770,11 +1166,17 @@ async function handleMcp(request: Request, env: Env, principal: PrincipalRow): P
           : typeof args.appendBody === 'string'
             ? `${existing.body || ''}\n\n${args.appendBody}`
             : existing.body
+      const nextStatus = typeof args.status === 'string' && args.status.trim() ? args.status.trim() : existing.status
+      const existingMeta = safeJsonParse<Record<string, unknown>>(existing.meta_json, {})
+      const mergedMeta =
+        args.meta && typeof args.meta === 'object' && !Array.isArray(args.meta)
+          ? { ...existingMeta, ...(args.meta as Record<string, unknown>) }
+          : existingMeta
       const now = new Date().toISOString()
       await env.DB.prepare(
-        `UPDATE nodes SET title = ?, body = ?, version = version + 1, updated_by = ?, updated_at = ? WHERE id = ?`
+        `UPDATE nodes SET title = ?, body = ?, status = ?, meta_json = ?, version = version + 1, updated_by = ?, updated_at = ? WHERE id = ?`
       )
-        .bind(nextTitle, nextBody, principal.id, now, nodeId)
+        .bind(nextTitle, nextBody, nextStatus, JSON.stringify(mergedMeta), principal.id, now, nodeId)
         .run()
       await appendLedger(env, {
         workspaceId: scope.workspace.id,
@@ -784,7 +1186,404 @@ async function handleMcp(request: Request, env: Env, principal: PrincipalRow): P
         targetId: nodeId,
         summary: `${principal.name} updated "${nextTitle}" via MCP`
       })
-      return textResult({ ok: true, nodeId, title: nextTitle, version: existing.version + 1 })
+      return textResult({ ok: true, nodeId, title: nextTitle, status: nextStatus, meta: mergedMeta, version: existing.version + 1 })
+    }
+
+    if (toolName === 'resolve_handoff') {
+      const handoffId = String(args.handoffId ?? '').trim()
+      const nextStatus = String(args.status ?? '').trim()
+      const note = typeof args.note === 'string' ? args.note.trim() : ''
+      if (!handoffId || !['approved', 'dismissed', 'done'].includes(nextStatus)) {
+        return rpcErr(-32602, 'handoffId and status ("approved"|"dismissed"|"done") are required')
+      }
+      const existing = await env.DB.prepare(
+        `SELECT * FROM nodes WHERE id = ? AND workspace_id = ? AND type = 'handoff' AND deleted_at IS NULL LIMIT 1`
+      )
+        .bind(handoffId, scope.workspace.id)
+        .first<NodeDbRow>()
+      if (!existing) return rpcErr(-32004, `Handoff "${handoffId}" not found in this workspace.`)
+      const now = new Date().toISOString()
+      const nextBody = note ? `${existing.body || ''}\n\n---\nResolved (${nextStatus}) by ${principal.name}: ${note}` : existing.body
+      const existingMeta = safeJsonParse<Record<string, unknown>>(existing.meta_json, {})
+      const nextMeta = { ...existingMeta, resolvedBy: principal.name, resolvedAt: now, resolutionNote: note || undefined }
+      await env.DB.prepare(
+        `UPDATE nodes SET status = ?, body = ?, meta_json = ?, version = version + 1, updated_by = ?, updated_at = ? WHERE id = ?`
+      )
+        .bind(nextStatus, nextBody, JSON.stringify(nextMeta), principal.id, now, handoffId)
+        .run()
+      await appendLedger(env, {
+        workspaceId: scope.workspace.id,
+        actor: principal,
+        action: 'handoff.resolved',
+        targetType: 'handoff',
+        targetId: handoffId,
+        summary: `${principal.name} resolved handoff "${existing.title}" as ${nextStatus} via MCP`
+      })
+      return textResult({ ok: true, handoffId, status: nextStatus, version: existing.version + 1 })
+    }
+
+    if (toolName === 'github_list_files') {
+      const repoCheck = validateGithubRepoInput(args.repo, env)
+      if (!repoCheck.ok) return rpcErr(-32003, repoCheck.error)
+      const pathCheck = validateGithubPathInput(args.path, true)
+      if (!pathCheck.ok) return rpcErr(-32602, pathCheck.error)
+      const pubCheck = await ensurePublicGithubRepo(env, repoCheck.repo)
+      if (!pubCheck.ok) return rpcErr(-32003, pubCheck.error)
+      const refCheck = validateGithubRefInput(args.branch, pubCheck.defaultBranch)
+      if (!refCheck.ok) return rpcErr(-32602, refCheck.error)
+
+      const recursive = Boolean(args.recursive)
+      const maxEntries = Math.min(Math.max(1, Number(args.maxEntries ?? 200) || 200), 200)
+      const cacheKey = `list:${repoCheck.repo.toLowerCase()}@${refCheck.ref}:${pathCheck.path}:r=${recursive ? 1 : 0}:m=${maxEntries}`
+      const cached = getCachedGh<Record<string, unknown>>(cacheKey)
+      if (cached) return textResult(cached)
+
+      try {
+        if (recursive) {
+          const treeUrl = `https://api.github.com/repos/${repoCheck.repo}/git/trees/${encodeURIComponent(refCheck.ref)}?recursive=1`
+          const res = await fetch(treeUrl, { headers: githubApiHeaders(env) })
+          if (!res.ok) {
+            return rpcErr(-32000, `GitHub tree listing failed for ${repoCheck.repo}@${refCheck.ref} (HTTP ${res.status}).`)
+          }
+          const data = (await res.json()) as {
+            sha?: string
+            truncated?: boolean
+            tree?: Array<{ path?: string; type?: string; size?: number; sha?: string }>
+          }
+          const prefix = pathCheck.path ? `${pathCheck.path}/` : ''
+          const filtered = (data.tree ?? [])
+            .filter((item) => {
+              const p = String(item.path || '')
+              return !prefix || p === pathCheck.path || p.startsWith(prefix)
+            })
+            .map((item) => ({
+              path: String(item.path || ''),
+              type: item.type === 'tree' ? 'tree' : 'blob',
+              size: typeof item.size === 'number' ? item.size : undefined,
+              sha: String(item.sha || '')
+            }))
+          const truncated = Boolean(data.truncated) || filtered.length > maxEntries
+          const out = {
+            repo: repoCheck.repo,
+            branch: refCheck.ref,
+            commitSha: String(data.sha || ''),
+            path: pathCheck.path,
+            truncated,
+            entries: filtered.slice(0, maxEntries)
+          }
+          setCachedGh(cacheKey, out)
+          return textResult(out)
+        }
+
+        const encodedPath = pathCheck.path
+          ? '/' + pathCheck.path.split('/').map((seg) => encodeURIComponent(seg)).join('/')
+          : ''
+        const ghUrl = `https://api.github.com/repos/${repoCheck.repo}/contents${encodedPath}?ref=${encodeURIComponent(refCheck.ref)}`
+        const res = await fetch(ghUrl, { headers: githubApiHeaders(env) })
+        if (!res.ok) {
+          return rpcErr(
+            -32004,
+            res.status === 404
+              ? `Path not found in ${repoCheck.repo}@${refCheck.ref}: "${pathCheck.path || '/'}".`
+              : `GitHub API returned HTTP ${res.status}.`
+          )
+        }
+        const data = (await res.json()) as unknown
+        const arr = Array.isArray(data) ? data : [data]
+        const entries = (arr as Array<Record<string, unknown>>)
+          .map((item) => ({
+            path: String(item.path || ''),
+            type: item.type === 'dir' ? 'tree' : 'blob',
+            size: typeof item.size === 'number' ? item.size : undefined,
+            sha: String(item.sha || '')
+          }))
+          .sort((a, b) => (a.type === b.type ? a.path.localeCompare(b.path) : a.type === 'tree' ? -1 : 1))
+        const out = {
+          repo: repoCheck.repo,
+          branch: refCheck.ref,
+          commitSha: refCheck.ref,
+          path: pathCheck.path,
+          truncated: entries.length > maxEntries,
+          entries: entries.slice(0, maxEntries)
+        }
+        setCachedGh(cacheKey, out)
+        return textResult(out)
+      } catch (err) {
+        return rpcErr(-32000, `Could not list GitHub files: ${String(err)}`)
+      }
+    }
+
+    if (toolName === 'github_read_file') {
+      const repoCheck = validateGithubRepoInput(args.repo, env)
+      if (!repoCheck.ok) return rpcErr(-32003, repoCheck.error)
+      const pathCheck = validateGithubPathInput(args.path, false)
+      if (!pathCheck.ok) return rpcErr(-32602, pathCheck.error)
+      const pubCheck = await ensurePublicGithubRepo(env, repoCheck.repo)
+      if (!pubCheck.ok) return rpcErr(-32003, pubCheck.error)
+      const refCheck = validateGithubRefInput(args.ref ?? args.branch, pubCheck.defaultBranch)
+      if (!refCheck.ok) return rpcErr(-32602, refCheck.error)
+
+      const fetched = await fetchGithubFileRaw(env, repoCheck.repo, pathCheck.path, refCheck.ref)
+      if (!fetched.ok) return rpcErr(-32004, fetched.error)
+      if (fetched.isBinary) {
+        return textResult({
+          repo: fetched.repo,
+          branchOrRef: fetched.branchOrRef,
+          path: fetched.path,
+          sha: fetched.sha,
+          sizeBytes: fetched.sizeBytes,
+          totalLines: 0,
+          startLine: 0,
+          endLine: 0,
+          truncated: false,
+          isBinary: true,
+          githubUrl: fetched.githubUrl,
+          content: ''
+        })
+      }
+
+      const maxBytes = Math.min(Math.max(1024, Number(args.maxBytes ?? 65536) || 65536), 131072)
+      const lines = fetched.text.split(/\r?\n/)
+      const totalLines = lines.length
+      const startLine = Math.max(1, Math.min(totalLines, Number(args.startLine ?? 1) || 1))
+      const requestedEnd = args.endLine !== undefined ? Number(args.endLine) : totalLines
+      const endLine = Math.max(startLine, Math.min(totalLines, Number.isFinite(requestedEnd) ? requestedEnd : totalLines))
+
+      let content = lines.slice(startLine - 1, endLine).join('\n')
+      let truncated = endLine < totalLines || startLine > 1
+      if (content.length > maxBytes) {
+        content = content.slice(0, maxBytes)
+        truncated = true
+      }
+
+      return textResult({
+        repo: fetched.repo,
+        branchOrRef: fetched.branchOrRef,
+        path: fetched.path,
+        sha: fetched.sha,
+        sizeBytes: fetched.sizeBytes,
+        totalLines,
+        startLine,
+        endLine,
+        truncated,
+        isBinary: false,
+        githubUrl: fetched.githubUrl,
+        content
+      })
+    }
+
+    if (toolName === 'github_search_code') {
+      const repoCheck = validateGithubRepoInput(args.repo, env)
+      if (!repoCheck.ok) return rpcErr(-32003, repoCheck.error)
+      const query = String(args.query ?? '').trim()
+      if (!query || query.length < 2) return rpcErr(-32602, 'query (at least 2 chars) is required.')
+      const prefixCheck = validateGithubPathInput(args.pathPrefix, true)
+      if (!prefixCheck.ok) return rpcErr(-32602, prefixCheck.error)
+      const pubCheck = await ensurePublicGithubRepo(env, repoCheck.repo)
+      if (!pubCheck.ok) return rpcErr(-32003, pubCheck.error)
+      const refCheck = validateGithubRefInput(args.branch, pubCheck.defaultBranch)
+      if (!refCheck.ok) return rpcErr(-32602, refCheck.error)
+      const maxMatches = Math.min(Math.max(1, Number(args.maxMatches ?? 50) || 50), 100)
+
+      const matches: Array<{ path: string; line: number; preview: string }> = []
+      const qLower = query.toLowerCase()
+
+      // 1. Scan synced workspace pages for this repo first (0 GitHub API cost)
+      const syncedRows = await env.DB.prepare(
+        `SELECT key, title, body, meta_json FROM nodes WHERE workspace_id = ? AND type = 'page' AND deleted_at IS NULL LIMIT 100`
+      )
+        .bind(scope.workspace.id)
+        .all<{ key: string; title: string; body: string; meta_json: string }>()
+      const scannedPaths = new Set<string>()
+      for (const row of syncedRows.results) {
+        const meta = safeJsonParse<Record<string, unknown>>(row.meta_json, {})
+        if (typeof meta.githubRepo !== 'string' || meta.githubRepo.toLowerCase() !== repoCheck.repo.toLowerCase()) continue
+        const p = typeof meta.githubPath === 'string' ? meta.githubPath : row.title
+        if (prefixCheck.path && !p.startsWith(prefixCheck.path)) continue
+        scannedPaths.add(p)
+        const lines = (row.body || '').split(/\r?\n/)
+        for (let i = 0; i < lines.length && matches.length < maxMatches; i++) {
+          if (lines[i]!.toLowerCase().includes(qLower)) {
+            matches.push({ path: p, line: i + 1, preview: lines[i]!.trim().slice(0, 200) })
+          }
+        }
+      }
+
+      // 2. Also scan top text files in the repo tree (capped at 12 files to protect API rate limits)
+      let truncated = matches.length >= maxMatches
+      if (matches.length < maxMatches) {
+        try {
+          const treeUrl = `https://api.github.com/repos/${repoCheck.repo}/git/trees/${encodeURIComponent(refCheck.ref)}?recursive=1`
+          const treeRes = await fetch(treeUrl, { headers: githubApiHeaders(env) })
+          if (treeRes.ok) {
+            const treeData = (await treeRes.json()) as {
+              tree?: Array<{ path?: string; type?: string; size?: number }>
+            }
+            const textExts = /\.(md|txt|ts|tsx|js|jsx|cs|rs|py|go|json|yaml|yml|toml|sql|sh|ps1)$/i
+            const candidates = (treeData.tree ?? [])
+              .filter(
+                (t) =>
+                  t.type === 'blob' &&
+                  typeof t.path === 'string' &&
+                  !scannedPaths.has(t.path) &&
+                  textExts.test(t.path) &&
+                  (t.size ?? 0) <= 131072 &&
+                  (!prefixCheck.path || t.path.startsWith(prefixCheck.path))
+              )
+              .slice(0, 12)
+            if ((treeData.tree ?? []).length > 12) truncated = true
+            for (const c of candidates) {
+              if (matches.length >= maxMatches) {
+                truncated = true
+                break
+              }
+              const f = await fetchGithubFileRaw(env, repoCheck.repo, c.path!, refCheck.ref)
+              if (!f.ok || f.isBinary) continue
+              const lines = f.text.split(/\r?\n/)
+              for (let i = 0; i < lines.length && matches.length < maxMatches; i++) {
+                if (lines[i]!.toLowerCase().includes(qLower)) {
+                  matches.push({ path: f.path, line: i + 1, preview: lines[i]!.trim().slice(0, 200) })
+                }
+              }
+            }
+          }
+        } catch {
+          // return partial matches from synced pages
+        }
+      }
+
+      return textResult({
+        repo: repoCheck.repo,
+        branch: refCheck.ref,
+        query,
+        pathPrefix: prefixCheck.path,
+        truncated,
+        matches
+      })
+    }
+
+    if (toolName === 'github_sync_page') {
+      if (scope.role === 'viewer') return rpcErr(-32003, 'Viewer role cannot sync pages into the workspace.')
+      const repoCheck = validateGithubRepoInput(args.repo, env)
+      if (!repoCheck.ok) return rpcErr(-32003, repoCheck.error)
+      const pathCheck = validateGithubPathInput(args.path, false)
+      if (!pathCheck.ok) return rpcErr(-32602, pathCheck.error)
+      const pubCheck = await ensurePublicGithubRepo(env, repoCheck.repo)
+      if (!pubCheck.ok) return rpcErr(-32003, pubCheck.error)
+      const refCheck = validateGithubRefInput(args.branch, pubCheck.defaultBranch)
+      if (!refCheck.ok) return rpcErr(-32602, refCheck.error)
+
+      const fetched = await fetchGithubFileRaw(env, repoCheck.repo, pathCheck.path, refCheck.ref)
+      if (!fetched.ok) return rpcErr(-32004, fetched.error)
+      if (fetched.isBinary) return rpcErr(-32602, `Cannot sync binary file "${fetched.path}" as a Wiki page.`)
+
+      const now = new Date().toISOString()
+      const targetNodeId = typeof args.nodeId === 'string' && args.nodeId.trim() ? args.nodeId.trim() : ''
+      const replaceBody = args.replaceBody !== false
+      const defaultKey = `gh-${slugify(repoCheck.repo)}-${slugify(fetched.path)}`
+      const targetKey = typeof args.key === 'string' && args.key.trim() ? args.key.trim() : defaultKey
+      const targetTitle = typeof args.title === 'string' && args.title.trim() ? args.title.trim() : fetched.path
+      const targetProjectId =
+        typeof args.projectId === 'string' && args.projectId.trim()
+          ? args.projectId.trim()
+          : scope.project?.id ?? scope.workspace.id
+      const targetModuleId =
+        typeof args.moduleId === 'string' && args.moduleId.trim() ? args.moduleId.trim() : scope.module?.id ?? null
+
+      const syncMeta = {
+        githubRepo: fetched.repo,
+        githubPath: fetched.path,
+        githubBranch: fetched.branchOrRef,
+        githubSha: fetched.sha,
+        githubUrl: fetched.githubUrl,
+        syncedAt: now
+      }
+
+      const existing = targetNodeId
+        ? await env.DB.prepare(
+            `SELECT * FROM nodes WHERE id = ? AND workspace_id = ? AND deleted_at IS NULL LIMIT 1`
+          )
+            .bind(targetNodeId, scope.workspace.id)
+            .first<NodeDbRow>()
+        : await env.DB.prepare(
+            `SELECT * FROM nodes WHERE workspace_id = ? AND key = ? AND deleted_at IS NULL LIMIT 1`
+          )
+            .bind(scope.workspace.id, targetKey)
+            .first<NodeDbRow>()
+
+      if (targetNodeId && !existing) {
+        return rpcErr(-32004, `Target node "${targetNodeId}" not found in this workspace.`)
+      }
+
+      if (existing) {
+        const prevMeta = safeJsonParse<Record<string, unknown>>(existing.meta_json, {})
+        const mergedMeta = { ...prevMeta, ...syncMeta }
+        const nextVersion = Number(existing.version || 1) + 1
+        const nextBody = replaceBody
+          ? fetched.text
+          : `${existing.body || ''}\n\n---\n### Synced Snapshot (${fetched.repo}@${fetched.branchOrRef}:${fetched.path} · ${now.slice(0, 16)})\n${fetched.text}`
+        const nextTitle = typeof args.title === 'string' && args.title.trim() ? args.title.trim() : existing.title
+        await env.DB.prepare(
+          `UPDATE nodes SET title = ?, body = ?, meta_json = ?, version = ?, updated_by = ?, updated_at = ? WHERE id = ?`
+        )
+          .bind(nextTitle, nextBody, JSON.stringify(mergedMeta), nextVersion, principal.id, now, existing.id)
+          .run()
+        await appendLedger(env, {
+          workspaceId: scope.workspace.id,
+          actor: principal,
+          action: 'node.updated',
+          targetType: existing.type,
+          targetId: existing.id,
+          summary: `${principal.name} synced ${fetched.repo}@${fetched.branchOrRef}:${fetched.path} into "${nextTitle}" via MCP`
+        })
+        return textResult({
+          ok: true,
+          nodeId: existing.id,
+          key: existing.key,
+          title: nextTitle,
+          version: nextVersion,
+          action: 'updated',
+          meta: mergedMeta
+        })
+      }
+
+      const newId = uid('nod')
+      await env.DB.prepare(
+        `INSERT INTO nodes (id, workspace_id, project_id, module_id, type, key, title, body, status, version, meta_json, created_by, updated_by, created_at, updated_at)
+         VALUES (?, ?, ?, ?, 'page', ?, ?, ?, 'active', 1, ?, ?, ?, ?, ?)`
+      )
+        .bind(
+          newId,
+          scope.workspace.id,
+          targetProjectId,
+          targetModuleId,
+          targetKey,
+          targetTitle,
+          fetched.text,
+          JSON.stringify(syncMeta),
+          principal.id,
+          principal.id,
+          now,
+          now
+        )
+        .run()
+      await appendLedger(env, {
+        workspaceId: scope.workspace.id,
+        actor: principal,
+        action: 'node.created',
+        targetType: 'page',
+        targetId: newId,
+        summary: `${principal.name} synced ${fetched.repo}@${fetched.branchOrRef}:${fetched.path} into Wiki via MCP`
+      })
+      return textResult({
+        ok: true,
+        nodeId: newId,
+        key: targetKey,
+        title: targetTitle,
+        version: 1,
+        action: 'created',
+        meta: syncMeta
+      })
     }
 
     return rpcErr(-32601, `Unknown tool: ${toolName}`)

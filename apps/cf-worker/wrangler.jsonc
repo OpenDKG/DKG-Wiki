@@ -26,6 +26,7 @@
     "WORKSPACE_VERSION": "1.1.1",
     "ALLOW_PUBLIC_REGISTER": "false",
     "RELAY_URL": "https://relay.opendkg.org",
-    "AUTH_REGISTRY_URL": "https://auth.opendkg.org"
+    "AUTH_REGISTRY_URL": "https://auth.opendkg.org",
+    "MCP_GITHUB_ALLOWED_REPOS": "OpenDKG/IronShroud,OpenDKG/DKG-Wiki,OpenDKG/DKG-Sidekick,OpenDKG/dkgswarm,OpenDKG/Websites,OpenDKG/Axiom"
   }
 }
