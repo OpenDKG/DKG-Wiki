@@ -11,6 +11,8 @@ import { generateToken, hashToken } from '@opendkg/identity'
 
 const DEFAULT_AUTH_REGISTRY_URL = (process.env.OPENDKG_AUTH_URL?.trim() || 'https://auth.opendkg.org').replace(/\/+$/, '')
 
+export type RegistrationMode = 'personal_workspace' | 'community_viewer' | 'closed' | 'legacy_join_first'
+
 export interface AuthRouteContext {
   readonly request: IncomingMessage
   readonly response: ServerResponse
@@ -18,6 +20,8 @@ export interface AuthRouteContext {
   readonly principal: PrincipalRow | null
   readonly identity: IdentityStore
   readonly store: NodeStore
+  readonly registrationMode?: RegistrationMode
+  readonly communityWorkspaceId?: string
   readonly sendJson: (response: ServerResponse, status: number, body: unknown) => void
   readonly sendProblem: (
     response: ServerResponse,
@@ -307,11 +311,17 @@ export async function handleAuthRoutes(ctx: AuthRouteContext): Promise<boolean> 
     }
 
     const workspaces = await identity.listWorkspaces()
-    let targetWorkspace = workspaces[0] ?? null
-    let role: 'admin' | 'member' = 'member'
+    const rawMode = ctx.registrationMode ?? (process.env.OPENDKG_REGISTRATION_MODE?.trim() as RegistrationMode | undefined)
+    const registrationMode: RegistrationMode =
+      rawMode === 'community_viewer' || rawMode === 'closed' || rawMode === 'legacy_join_first'
+        ? rawMode
+        : 'personal_workspace'
 
-    if (!targetWorkspace) {
-      const wsName = workspaceNameRaw || 'OpenDKG Workspace'
+    let targetWorkspace = workspaces[0] ?? null
+    let role: 'admin' | 'member' | 'viewer' = 'member'
+
+    if (workspaces.length === 0) {
+      const wsName = workspaceNameRaw || 'DKG Swarm'
       const slug =
         wsName
           .toLowerCase()
@@ -329,6 +339,51 @@ export async function handleAuthRoutes(ctx: AuthRouteContext): Promise<boolean> 
         name: 'Workspace'
       })
       role = 'admin'
+    } else if (registrationMode === 'closed') {
+      sendProblem(response, 403, 'registration_disabled', 'Public self-registration is disabled on this server.')
+      return true
+    } else if (registrationMode === 'community_viewer') {
+      const communityWsId = ctx.communityWorkspaceId ?? process.env.OPENDKG_COMMUNITY_WORKSPACE_ID?.trim()
+      const communityWs = communityWsId ? workspaces.find((ws) => ws.id === communityWsId) ?? null : null
+      if (!communityWs) {
+        sendProblem(
+          response,
+          403,
+          'registration_disabled',
+          'Community viewer registration is unavailable because no community workspace is configured.'
+        )
+        return true
+      }
+      targetWorkspace = communityWs
+      role = 'viewer'
+    } else if (registrationMode === 'personal_workspace') {
+      const shortId = randomBytes(3).toString('hex')
+      const baseSlug = username.replace(/[^a-z0-9]+/g, '-').replace(/^-+|-+$/g, '') || 'user'
+      const wsName = workspaceNameRaw || `${displayName}'s Workspace`
+      targetWorkspace = await identity.createWorkspace({
+        slug: `user-${baseSlug}-${shortId}`,
+        name: wsName
+      })
+      const project = await identity.createProject({
+        workspaceId: targetWorkspace.id,
+        slug: 'core',
+        name: 'Core'
+      })
+      await identity.createModule({
+        projectId: project.id,
+        slug: 'workspace',
+        name: 'Workspace'
+      })
+      role = 'admin'
+    } else {
+      // legacy_join_first: explicit opt-in single-team LAN mode
+      targetWorkspace = workspaces[0]!
+      role = 'member'
+    }
+
+    if (!targetWorkspace) {
+      sendProblem(response, 500, 'workspace_create_failed', 'Failed to assign workspace for new account.')
+      return true
     }
 
     const createdPrincipal = await identity.createPrincipal({

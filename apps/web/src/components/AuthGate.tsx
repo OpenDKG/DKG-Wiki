@@ -127,7 +127,7 @@ export function AuthGate({ onAuthenticate }: AuthGateProps) {
           username: username.trim(),
           password,
           displayName: displayName.trim() || undefined,
-          workspaceName: canBootstrap ? workspaceName.trim() || 'OpenDKG Workspace' : undefined
+          workspaceName: canBootstrap ? workspaceName.trim() || 'DKG Swarm' : undefined
         })
       })
       const data = (await res.json().catch(() => null)) as { token?: string; detail?: string; title?: string } | null
@@ -302,7 +302,7 @@ export function AuthGate({ onAuthenticate }: AuthGateProps) {
           <>
             <div className="mb-5">
               <div className="text-xs uppercase tracking-wider font-semibold" style={{ color: 'var(--accent)' }}>
-                OpenDKG Workspace · First-Run Setup
+                DKG Swarm · First-Run Setup
               </div>
               <h1 className="text-xl font-semibold mt-1">Create your workspace &amp; account</h1>
               <p className="text-sm mt-1" style={{ color: 'var(--text-secondary)' }}>
@@ -410,7 +410,7 @@ export function AuthGate({ onAuthenticate }: AuthGateProps) {
           <>
             <div className="mb-4">
               <div className="text-xs uppercase tracking-wider font-semibold" style={{ color: 'var(--accent)' }}>
-                OpenDKG Workspace
+                DKG Swarm
               </div>
               <h1 className="text-xl font-semibold mt-1">
                 {mode === 'register' ? 'Create your account' : 'Sign in to your workspace'}

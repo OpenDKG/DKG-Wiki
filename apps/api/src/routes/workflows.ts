@@ -1,8 +1,10 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 import { randomUUID } from 'node:crypto'
 import type { IncomingMessage, ServerResponse } from 'node:http'
-import type { NodeStore, PrincipalRow, TeamStore } from '@opendkg/db'
-import type { Action } from '@opendkg/identity'
+import type { IdentityStore, NodeStore, PrincipalRow, TeamStore } from '@opendkg/db'
+import { authorize, type Action } from '@opendkg/identity'
+import type { MemoryService } from '@opendkg/dkg-memory'
+import { sanitizeMissionForCommunity, type CommunityContextGraphId } from '@opendkg/swarm'
 import type { AiRuntime } from '../ai-runtime.js'
 import type { AiHarnessController } from '../ai-harnesses.js'
 import type { SidekickBridgeState } from './sidekick.js'
@@ -20,6 +22,7 @@ export type WorkflowNodeKind =
   | 'create_task'
   | 'pin_whiteboard'
   | 'n8n_webhook'
+  | 'dispatch_community_mission'
 
 export interface WorkflowGraphNode {
   id: string
@@ -156,6 +159,7 @@ export interface WorkflowRecord {
   title: string
   description: string
   enabled: boolean
+  adminOnly?: boolean
   nodes: WorkflowGraphNode[]
   edges: WorkflowGraphEdge[]
   runs: WorkflowRunRecord[]
@@ -172,7 +176,12 @@ export interface WorkflowRouteContext {
   readonly segments: readonly string[]
   readonly principal: PrincipalRow | null
   readonly store: NodeStore
+  readonly identity?: IdentityStore
   readonly teams?: TeamStore
+  readonly memory?: MemoryService
+  readonly communityHubUrl?: string
+  readonly swarmDispatchSecret?: string
+  readonly communityWorkspaceId?: string
   readonly aiRuntime?: AiRuntime | null
   readonly harnessController?: AiHarnessController | null
   readonly sidekickBridgeState?: SidekickBridgeState | null
@@ -214,6 +223,7 @@ function nodeToWorkflow(node: {
     title: node.title,
     description: node.body,
     enabled: wf.enabled !== false,
+    adminOnly: wf.adminOnly === true,
     nodes: Array.isArray(wf.nodes) ? (wf.nodes as WorkflowGraphNode[]) : [],
     edges: Array.isArray(wf.edges) ? (wf.edges as WorkflowGraphEdge[]) : [],
     runs: Array.isArray(wf.runs) ? (wf.runs as WorkflowRunRecord[]) : [],
@@ -399,7 +409,7 @@ export async function handleWorkflowRoutes(ctx: WorkflowRouteContext): Promise<b
       sendProblem(response, 400, 'invalid_body', 'workspaceId and projectId are required')
       return true
     }
-    if (await ctx.denied('write', workspaceId, null)) return true
+    if (await ctx.denied(body.adminOnly === true ? 'admin' : 'write', workspaceId, null)) return true
     const title = typeof body.title === 'string' && body.title.trim() ? body.title.trim() : 'Untitled Workflow'
     const description = typeof body.description === 'string' ? body.description : ''
     const nodes = Array.isArray(body.nodes) ? (body.nodes as WorkflowGraphNode[]) : []
@@ -419,6 +429,7 @@ export async function handleWorkflowRoutes(ctx: WorkflowRouteContext): Promise<b
         kind: 'opendkg_workflow',
         workflow: {
           enabled: body.enabled !== false,
+          adminOnly: body.adminOnly === true,
           nodes,
           edges,
           runs: []
@@ -1055,8 +1066,10 @@ export async function handleWorkflowRoutes(ctx: WorkflowRouteContext): Promise<b
 
   // PUT /api/v1/workflows/:id
   if (segments.length === 4 && request.method === 'PUT') {
-    if (await ctx.denied('write', wfNode.workspaceId, wfNode.moduleId)) return true
+    const existingWf = nodeToWorkflow(wfNode)
     const body = asObject(await ctx.readJsonBody(request))
+    const requiresAdmin = existingWf.adminOnly === true || body.adminOnly === true
+    if (await ctx.denied(requiresAdmin ? 'admin' : 'write', wfNode.workspaceId, wfNode.moduleId)) return true
     const prevWf = (wfNode.meta.workflow ?? {}) as Record<string, unknown>
     const updated = await store.update({
       id: wfNode.id,
@@ -1071,6 +1084,7 @@ export async function handleWorkflowRoutes(ctx: WorkflowRouteContext): Promise<b
           workflow: {
             ...prevWf,
             enabled: typeof body.enabled === 'boolean' ? body.enabled : prevWf.enabled !== false,
+            adminOnly: typeof body.adminOnly === 'boolean' ? body.adminOnly : prevWf.adminOnly === true,
             nodes: Array.isArray(body.nodes) ? body.nodes : prevWf.nodes ?? [],
             edges: Array.isArray(body.edges) ? body.edges : prevWf.edges ?? []
           }
@@ -1092,13 +1106,18 @@ export async function handleWorkflowRoutes(ctx: WorkflowRouteContext): Promise<b
 
   // POST /api/v1/workflows/:id/run
   if (segments.length === 5 && segments[4] === 'run' && request.method === 'POST') {
-    if (await ctx.denied('write', wfNode.workspaceId, wfNode.moduleId)) return true
+    const wf = nodeToWorkflow(wfNode)
+    if (await ctx.denied(wf.adminOnly ? 'admin' : 'write', wfNode.workspaceId, wfNode.moduleId)) return true
     const body = await ctx.readJsonBody(request).catch(() => ({}))
     const payload = typeof body === 'object' && body !== null ? (body as Record<string, unknown>) : {}
     const inputSummary = typeof payload.input === 'string' && payload.input.trim() ? payload.input.trim() : wfNode.title
-    const humanApproved = payload.humanApproved === true && principal.kind === 'human'
-
-    const wf = nodeToWorkflow(wfNode)
+    const hasCuratorRank = ctx.identity
+      ? await authorize(ctx.identity, principal.id, 'maintain', {
+          workspaceId: wfNode.workspaceId,
+          moduleId: wfNode.moduleId
+        })
+      : true
+    const humanApproved = payload.humanApproved === true && principal.kind === 'human' && hasCuratorRank
     const startedAt = new Date().toISOString()
     const steps: WorkflowRunStep[] = []
     const collectedItems: CollectedFeedItem[] = []
@@ -1161,14 +1180,17 @@ export async function handleWorkflowRoutes(ctx: WorkflowRouteContext): Promise<b
         continue
       }
 
-      if ((node.kind === 'promote_swm' || node.kind === 'anchor_vm') && !humanApproved) {
+      if ((node.kind === 'promote_swm' || node.kind === 'anchor_vm' || node.kind === 'dispatch_community_mission') && !humanApproved) {
         overallStatus = 'awaiting_approval'
         steps.push({
           nodeId: node.id,
           kind: node.kind,
           label: node.label,
           status: 'awaiting_approval',
-          detail: 'Blocked automatic SWM/VM publish without explicit human Curator approval.',
+          detail:
+            node.kind === 'dispatch_community_mission'
+              ? 'Blocked community mission dispatch without human Curator/maintainer approval.'
+              : 'Blocked automatic SWM/VM publish without explicit human Curator approval.',
           timestamp: ts
         })
         continue
@@ -1290,6 +1312,103 @@ export async function handleWorkflowRoutes(ctx: WorkflowRouteContext): Promise<b
           label: node.label,
           status: 'completed',
           detail: `Created task "${task.title}" on Task Board.`,
+          timestamp: ts
+        })
+        continue
+      }
+
+      if (node.kind === 'dispatch_community_mission') {
+        const primarySources = Array.isArray(cfg.primarySources)
+          ? (cfg.primarySources as unknown[]).filter((s): s is string => typeof s === 'string' && /^https?:\/\//i.test(s))
+          : collectedItems.map((it) => it.url).slice(0, 6)
+        const sourcesToUse = primarySources.length > 0 ? primarySources : ['https://opendkg.org']
+        const summaryText =
+          aiGeneratedOutput.trim().length >= 20
+            ? aiGeneratedOutput.trim().slice(0, 3500)
+            : (desc.trim().length >= 20 ? desc.trim() : `${wf.title}: ${inputSummary}`).slice(0, 3500)
+        const mission = sanitizeMissionForCommunity(
+          {
+            kind: cfg.missionKind === 'collective_push' ? 'collective_push' : 'social_brief',
+            contextGraphId: (cfg.contextGraphId === 'trac-marketing' ? 'trac-marketing' : 'opendkg-community') as CommunityContextGraphId,
+            title: (typeof cfg.missionTitle === 'string' && cfg.missionTitle.trim() ? cfg.missionTitle.trim() : wf.title).slice(0, 160),
+            summary: summaryText.length >= 20 ? summaryText : `${summaryText} (community briefing)`,
+            proposedAngle:
+              typeof cfg.proposedAngle === 'string' && cfg.proposedAngle.trim().length >= 5
+                ? cfg.proposedAngle.trim().slice(0, 500)
+                : 'Plainspoken builder summary; verify primary sources before posting.',
+            primarySources: sourcesToUse,
+            targetUrl: typeof cfg.targetUrl === 'string' ? cfg.targetUrl : undefined,
+            postId: typeof cfg.postId === 'string' ? cfg.postId : undefined,
+            publisher: typeof cfg.publisher === 'string' ? cfg.publisher : undefined
+          },
+          { defaultDispatchedBy: `workflow:${wf.id}`, defaultApprovedBy: principal.displayName }
+        )
+
+        const hubUrl = (ctx.communityHubUrl ?? process.env.OPENDKG_COMMUNITY_HUB_URL ?? '').trim().replace(/\/+$/, '')
+        const dispatchSecret = (ctx.swarmDispatchSecret ?? process.env.OPENDKG_SWARM_DISPATCH_SECRET ?? '').trim()
+        let detail = `Dispatched sanitized mission "${mission.id}" locally.`
+        if (hubUrl && dispatchSecret) {
+          const res = await fetch(`${hubUrl}/api/v1/swarm/missions/dispatch`, {
+            method: 'POST',
+            headers: {
+              'content-type': 'application/json',
+              authorization: `Bearer ${dispatchSecret}`
+            },
+            body: JSON.stringify(mission)
+          })
+          if (!res.ok) {
+            throw new Error(`Community Hub dispatch failed (HTTP ${res.status})`)
+          }
+          detail = `Dispatched sanitized mission "${mission.id}" to ${hubUrl}.`
+        } else {
+          await store.create({
+            type: 'note',
+            workspaceId: ctx.communityWorkspaceId ?? process.env.OPENDKG_COMMUNITY_WORKSPACE_ID?.trim() ?? wf.workspaceId,
+            projectId: wf.projectId,
+            moduleId: wf.moduleId,
+            key: `swarm/mission/${mission.id}`,
+            title: `[Swarm Mission] ${mission.title}`,
+            body: mission.summary,
+            status: 'active',
+            createdBy: principal.id,
+            meta: { kind: 'swarm_community_mission', mission }
+          })
+        }
+        steps.push({ nodeId: node.id, kind: node.kind, label: node.label, status: 'completed', detail, timestamp: ts })
+        continue
+      }
+
+      if (node.kind === 'promote_swm' && ctx.memory) {
+        const promotedTitle = wf.title.slice(0, 64)
+        const swmNode = await store.create({
+          type: 'note',
+          workspaceId: wf.workspaceId,
+          projectId: wf.projectId,
+          moduleId: wf.moduleId,
+          key: `swm/wf-${randomUUID().slice(0, 8)}`,
+          title: `[SWM] ${promotedTitle}`,
+          body:
+            aiGeneratedOutput ||
+            (collectedItems.length > 0
+              ? collectedItems.map((it, i) => `${i + 1}. [${it.title}](${it.url}) — ${it.source}`).join('\n')
+              : `Curator-approved workflow result for "${wf.title}".`),
+          status: 'approved',
+          createdBy: principal.id,
+          meta: { sourceType: 'workflow', workflowId: wf.id, memoryTier: 'swm', humanApproved: true }
+        })
+        await store.recordEvent({
+          workspaceId: wf.workspaceId,
+          type: 'memory.publish',
+          principalId: principal.id,
+          nodeId: swmNode.id,
+          payload: { nodeId: swmNode.id, key: swmNode.key, tier: 'swm', humanApproved: true }
+        })
+        steps.push({
+          nodeId: node.id,
+          kind: node.kind,
+          label: node.label,
+          status: 'completed',
+          detail: `Curator-approved SWM node ${swmNode.key} queued for publication${targetTag}.`,
           timestamp: ts
         })
         continue

@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
-# One-shot installer for OpenDKG Workspace (DKG-Wiki) on Windows (PowerShell).
+# One-shot installer for DKG Swarm (formerly DKG-Wiki) on Windows (PowerShell).
 # Usage:
 #   irm https://raw.githubusercontent.com/OpenDKG/DKG-Wiki/main/scripts/install.ps1 | iex
 # Optional env vars:
@@ -50,7 +50,7 @@ if (Test-Path (Join-Path $InstallDir '.git')) {
 } elseif (Test-Path $InstallDir) {
   Fail "Target directory $InstallDir already exists and is not a git repo. Set `$env:OPENDKG_DIR to a different path."
 } else {
-  Write-Info "Cloning OpenDKG Workspace into $InstallDir..."
+  Write-Info "Cloning DKG Swarm into $InstallDir..."
   git clone --depth 1 $RepoUrl $InstallDir
   if ($LASTEXITCODE -ne 0) { Fail 'git clone failed.' }
 }
@@ -95,7 +95,7 @@ try {
     return
   }
 
-  Write-Info "Starting OpenDKG Workspace on http://127.0.0.1:$Port ..."
+  Write-Info "Starting DKG Swarm on http://127.0.0.1:$Port ..."
   pnpm exec tsx apps/cli/src/main.ts serve --database $dbPath --port $Port
 } finally {
   Pop-Location

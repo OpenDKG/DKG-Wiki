@@ -2,14 +2,15 @@
   <img src="docs/assets/logo.jpg" width="92" alt="OpenDKG Workspace logo" />
 </p>
 
-<h1 align="center">OpenDKG Workspace (DKG-Wiki)</h1>
+<h1 align="center">DKG Swarm</h1>
 
 <p align="center">
-  <strong>A lightweight, collaborative human-and-AI workspace where small teams and their agents share verifiable project memory.</strong>
+  <strong>Unified collaborative human-and-AI workspace and community swarm MCP hub (formerly OpenDKG Workspace / DKG-Wiki) with verifiable project memory.</strong>
 </p>
 
 <p align="center">
-  <a href="https://opendkg.org/wiki/">Website (opendkg.org/wiki)</a> ·
+  <a href="https://opendkg.org/DKGSwarm/">Website (opendkg.org/DKGSwarm)</a> ·
+  <a href="docs/CLOUDFLARE_DEPLOY.md">Cloudflare Free-Tier Deploy</a> ·
   <a href="https://opendkg.org/support/">♥ Support OpenDKG</a> ·
   <a href="#one-shot-install">One-Shot Install</a> ·
   <a href="#docker-compose">Docker Compose</a> ·
@@ -243,7 +244,9 @@ packages/dkg-memory MemoryService: WM/SWM/archive, HttpDkgV10Adapter, Ed25519 AC
 packages/identity   Roles, effective-rank intersection, authorize(), token hashing
 packages/agents     Task state machine guards and handoff validation rules
 packages/github     Webhook signature, event projection, reconciler, rate-limit budget, capability policy
-packages/mcp        11-tool MCP server and HTTP client for external coding agents
+packages/swarm       Unified DKG Swarm guards, SHA-256 policy verification, mission sanitization, 15-tool Community MCP
+packages/mcp        30-tool Workspace MCP server (stdio + Streamable HTTP /mcp + OAuth 2.1)
+apps/swarm-worker   Zero-cost Cloudflare Worker + D1 Community Hub (OAuth 2.1 + /mcp + Admin Dispatch API)
 docs/architecture   Architecture specifications and ADRs
 ```
 

@@ -53,7 +53,8 @@ const VALID_KINDS = new Set<WorkflowNodeKind>([
   'anchor_vm',
   'create_task',
   'pin_whiteboard',
-  'n8n_webhook'
+  'n8n_webhook',
+  'dispatch_community_mission'
 ])
 
 function resolveOpenCodeBinary(): string | null {

@@ -438,7 +438,7 @@ export function App() {
           style={{ backgroundColor: 'var(--surface-1)', borderColor: 'var(--border)' }}
         >
           <div className="text-xs uppercase tracking-wider font-semibold" style={{ color: 'var(--accent)' }}>
-            OpenDKG Workspace
+            DKG Swarm
           </div>
           <h1 className="text-xl font-semibold mt-1">Workspace connection failed</h1>
           <p className="text-sm mt-1" style={{ color: 'var(--text-secondary)' }}>

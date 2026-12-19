@@ -52,6 +52,7 @@ import { handleGroupRoutes } from './routes/groups.js'
 import { DEFAULT_SIDEKICK_URL, handleSidekickRoutes, type SidekickBridgeState } from './routes/sidekick.js'
 import { handleWorkflowRoutes } from './routes/workflows.js'
 import { handleFinanceRoutes } from './routes/finance.js'
+import { handleSwarmCommunityRoutes } from './routes/swarm-community.js'
 import { handleAuthRoutes } from './routes/auth.js'
 import { handleFederationRoutes } from './routes/federation.js'
 import { attachSyncTelemetry, handleWorkspaceGraphRoutes } from './routes/graph.js'
@@ -98,6 +99,16 @@ export type { ApiOptions } from './http.js'
 
 const PROTECTED_KNOWLEDGE_TYPES = new Set(['page', 'decision'])
 const PUBLISHED_STATUSES = new Set(['published', 'archived', 'approved'])
+
+function isHiddenFinanceNodeForCaller(
+  node: Pick<NodeEnvelope, 'meta'>,
+  isHumanAdmin: boolean
+): boolean {
+  if (node.meta?.kind !== 'opendkg_finance_entry') return false
+  const finance = node.meta.finance as Record<string, unknown> | undefined
+  if (finance?.visibility === 'public') return false
+  return !isHumanAdmin
+}
 
 async function authenticate(
   request: IncomingMessage,
@@ -427,6 +438,8 @@ export function createApiServer(options: ApiOptions): Server {
             principal: authPrincipal,
             identity,
             store,
+            registrationMode: options.registrationMode,
+            communityWorkspaceId: options.communityWorkspaceId,
             sendJson,
             sendProblem,
             readJsonBody
@@ -593,11 +606,36 @@ export function createApiServer(options: ApiOptions): Server {
           segments,
           principal,
           store,
+          identity,
           teams,
+          memory: options.memory,
+          communityHubUrl: options.communityHubUrl,
+          swarmDispatchSecret: options.swarmDispatchSecret,
+          communityWorkspaceId: options.communityWorkspaceId,
           aiRuntime,
           harnessController,
           sidekickBridgeState,
           denied,
+          sendJson: (res, status, body) => sendJson(res, status, body),
+          sendProblem: (res, status, code, title, detail) => sendProblem(res, status, code, title, detail),
+          readJsonBody
+        })
+      ) {
+        return
+      }
+
+      if (
+        await handleSwarmCommunityRoutes({
+          request,
+          response,
+          url,
+          segments,
+          principal,
+          store,
+          identity,
+          teams,
+          dispatchSecret: options.swarmDispatchSecret,
+          communityWorkspaceId: options.communityWorkspaceId,
           sendJson: (res, status, body) => sendJson(res, status, body),
           sendProblem: (res, status, code, title, detail) => sendProblem(res, status, code, title, detail),
           readJsonBody
@@ -684,6 +722,40 @@ export function createApiServer(options: ApiOptions): Server {
           return sendProblem(response, 401, 'unauthenticated', 'A bearer token is required')
         }
         sendJson(response, 200, { items: await teams.listWorkspacesForPrincipal(principal.id) })
+        return
+      }
+
+      if (request.method === 'POST' && url.pathname === '/api/v1/workspaces') {
+        if (!principal) {
+          return sendProblem(response, 401, 'unauthenticated', 'A bearer token is required')
+        }
+        if (principal.kind !== 'human') {
+          return sendProblem(response, 403, 'human_approval_required', 'Only human admins can create workspaces')
+        }
+        const memberships = await identity.listMembershipsForPrincipal(principal.id)
+        const isAnyAdmin = memberships.some((m) => m.role === 'admin')
+        if (!isAnyAdmin) {
+          return sendProblem(response, 403, 'admin_only', 'Only an admin of an existing workspace can create a new workspace')
+        }
+        const body = asRecord(await readJsonBody(request))
+        const name = requiredString(body, 'name').trim()
+        const rawSlug = optionalString(body, 'slug')?.trim()
+        const slug = (rawSlug || name)
+          .toLowerCase()
+          .replace(/[^a-z0-9]+/g, '-')
+          .replace(/^-+|-+$/g, '')
+        if (!slug) {
+          return sendProblem(response, 400, 'invalid_slug', 'A valid workspace slug or name is required')
+        }
+        const existingWorkspaces = await identity.listWorkspaces()
+        if (existingWorkspaces.some((w) => w.slug === slug)) {
+          return sendProblem(response, 409, 'slug_taken', `Workspace slug "${slug}" already exists`)
+        }
+        const ws = await identity.createWorkspace({ slug, name })
+        const project = await identity.createProject({ workspaceId: ws.id, slug: 'core', name: 'Core' })
+        const mod = await identity.createModule({ projectId: project.id, slug: 'workspace', name: 'Workspace' })
+        await identity.createMembership({ workspaceId: ws.id, principalId: principal.id, role: 'admin', moduleId: null })
+        sendJson(response, 201, { workspace: ws, project, module: mod })
         return
       }
 
@@ -1011,14 +1083,19 @@ export function createApiServer(options: ApiOptions): Server {
         }
         const scope = await resolveReadableScope(workspaceId, url.searchParams.get('moduleId'))
         if (!scope.ok) return
+        const isHumanAdmin =
+          Boolean(principal) &&
+          principal!.kind === 'human' &&
+          (await authorize(identity, principal!.id, 'admin', { workspaceId, moduleId: null }))
+        const searchItems = await store.search({
+          workspaceId,
+          moduleId: scope.moduleId,
+          allowedModuleIds: scope.allowedModuleIds,
+          q,
+          limit: parseLimitQuery(url.searchParams.get('limit'), 20)
+        })
         sendJson(response, 200, {
-          items: await store.search({
-            workspaceId,
-            moduleId: scope.moduleId,
-            allowedModuleIds: scope.allowedModuleIds,
-            q,
-            limit: parseLimitQuery(url.searchParams.get('limit'), 20)
-          })
+          items: searchItems.filter((item) => !isHiddenFinanceNodeForCaller(item, isHumanAdmin))
         })
         return
       }
@@ -1030,16 +1107,21 @@ export function createApiServer(options: ApiOptions): Server {
         if (!workspaceId) return sendProblem(response, 400, 'missing_workspace', 'workspaceId is required')
         const scope = await resolveReadableScope(workspaceId, url.searchParams.get('moduleId'))
         if (!scope.ok) return
+        const isHumanAdmin =
+          Boolean(principal) &&
+          principal!.kind === 'human' &&
+          (await authorize(identity, principal!.id, 'admin', { workspaceId, moduleId: null }))
+        const listedNodes = await store.list({
+          workspaceId,
+          type: (url.searchParams.get('type') as never) ?? undefined,
+          moduleId: scope.moduleId,
+          allowedModuleIds: scope.allowedModuleIds,
+          includeDeleted: url.searchParams.get('includeDeleted') === 'true',
+          limit: parseLimitQuery(url.searchParams.get('limit'), 50),
+          offset: parseOffsetQuery(url.searchParams.get('offset'))
+        })
         sendJson(response, 200, {
-          items: await store.list({
-            workspaceId,
-            type: (url.searchParams.get('type') as never) ?? undefined,
-            moduleId: scope.moduleId,
-            allowedModuleIds: scope.allowedModuleIds,
-            includeDeleted: url.searchParams.get('includeDeleted') === 'true',
-            limit: parseLimitQuery(url.searchParams.get('limit'), 50),
-            offset: parseOffsetQuery(url.searchParams.get('offset'))
-          }),
+          items: listedNodes.filter((item) => !isHiddenFinanceNodeForCaller(item, isHumanAdmin)),
           nextCursor: null
         })
         return
@@ -1147,6 +1229,13 @@ export function createApiServer(options: ApiOptions): Server {
 
         if (!child && request.method === 'GET') {
           if (await denied('read', node.workspaceId, node.moduleId)) return
+          const isHumanAdmin =
+            Boolean(principal) &&
+            principal!.kind === 'human' &&
+            (await authorize(identity, principal!.id, 'admin', { workspaceId: node.workspaceId, moduleId: null }))
+          if (isHiddenFinanceNodeForCaller(node, isHumanAdmin)) {
+            return sendProblem(response, 403, 'admin_only', 'Private financial entries require a human admin')
+          }
           sendJson(response, 200, node, { etag: `"${node.version}"` })
           return
         }
@@ -1476,6 +1565,11 @@ export function createApiServer(options: ApiOptions): Server {
         const limit = parseLimitQuery(url.searchParams.get('limit'), 100)
         const offset = parseOffsetQuery(url.searchParams.get('offset'))
 
+        const isHumanAdmin =
+          Boolean(principal) &&
+          principal!.kind === 'human' &&
+          (await authorize(identity, principal!.id, 'admin', { workspaceId, moduleId: null }))
+
         if (notes) {
           const items = await notes.queryNotes({
             workspaceId,
@@ -1492,7 +1586,9 @@ export function createApiServer(options: ApiOptions): Server {
             limit,
             offset
           })
-          sendJson(response, 200, { items })
+          sendJson(response, 200, {
+            items: items.filter((item) => !isHiddenFinanceNodeForCaller(item, isHumanAdmin))
+          })
           return
         }
 
@@ -1505,7 +1601,9 @@ export function createApiServer(options: ApiOptions): Server {
           limit,
           offset
         })
-        sendJson(response, 200, { items: list })
+        sendJson(response, 200, {
+          items: list.filter((item) => !isHiddenFinanceNodeForCaller(item, isHumanAdmin))
+        })
         return
       }
 
