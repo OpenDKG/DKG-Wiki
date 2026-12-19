@@ -3,7 +3,7 @@
   "version": "1.1.2",
   "private": true,
   "type": "module",
-  "description": "OpenDKG Workspace - collaborative human-and-AI knowledge workspace",
+  "description": "DKG Swarm — Unified collaborative human-and-AI workspace, Community Swarm MCP hub, and OriginTrail DKG V10 shared memory",
   "license": "GPL-3.0-or-later",
   "packageManager": "pnpm@11.21.0",
   "engines": {

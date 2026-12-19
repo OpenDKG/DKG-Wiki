@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 /**
- * Zero-cost WebRTC P2P Realtime Mesh for OpenDKG Workspace (Wiki ↔ Sidekick ↔ Team).
+ * Zero-cost WebRTC P2P Realtime Mesh for DKG Swarm (Hub ↔ Sidekick ↔ Team).
  *
  * Uses `trystero/nostr` over free public Nostr signaling relays + free Cloudflare/Google STUN
  * so live group chat, typing indicators, handoffs, and workspace sync run directly peer-to-peer

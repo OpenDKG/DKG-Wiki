@@ -141,7 +141,7 @@ export function AuthGate({ onAuthenticate }: AuthGateProps) {
           password,
           displayName: displayName.trim() || undefined,
           inviteToken: inviteToken.trim() || undefined,
-          workspaceName: canBootstrap ? workspaceName.trim() || 'OpenDKG Workspace' : undefined
+          workspaceName: canBootstrap ? workspaceName.trim() || 'DKG Swarm' : undefined
         })
       })
       const data = (await res.json().catch(() => null)) as { token?: string; detail?: string; title?: string } | null

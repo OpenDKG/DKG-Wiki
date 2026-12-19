@@ -50,7 +50,7 @@ export function generateServiceConfig(options: ServiceConfigOptions): ServiceCon
     const unitName = (options.serviceName ?? 'opendkg').replace(/[^a-zA-Z0-9_.-]/g, '') || 'opendkg'
     const lines = [
       '[Unit]',
-      'Description=OpenDKG Workspace API & Web Server',
+      'Description=DKG Swarm API & Web Server',
       'After=network-online.target',
       'Wants=network-online.target',
       '',
@@ -80,7 +80,7 @@ export function generateServiceConfig(options: ServiceConfigOptions): ServiceCon
 
   const taskName = (options.serviceName ?? 'OpenDKGWorkspace').replace(/[^a-zA-Z0-9_-]/g, '') || 'OpenDKGWorkspace'
   const psLines = [
-    '# Windows Startup Service Installer for OpenDKG Workspace',
+    '# Windows Startup Service Installer for DKG Swarm',
     'param(',
     '  [switch]$Uninstall,',
     `  [string]$TaskName = '${escapePowerShellSingleQuoted(taskName)}'`,

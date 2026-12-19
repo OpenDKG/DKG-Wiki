@@ -1,14 +1,14 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
-# One-shot installer for OpenDKG Workspace (DKG-Wiki) on Windows (PowerShell).
+# One-shot installer for DKG Swarm on Windows (PowerShell).
 # Usage:
-#   irm https://raw.githubusercontent.com/OpenDKG/DKG-Wiki/main/scripts/install.ps1 | iex
+#   irm https://raw.githubusercontent.com/OpenDKG/dkgswarm/main/scripts/install.ps1 | iex
 # Optional env vars:
 #   OPENDKG_DIR   OPENDKG_WORKSPACE   OPENDKG_SLUG   OPENDKG_ADMIN   OPENDKG_PORT   OPENDKG_NO_SERVE=1
 
 $ErrorActionPreference = 'Stop'
 
-$RepoUrl       = if ($env:OPENDKG_REPO_URL)  { $env:OPENDKG_REPO_URL }  else { 'https://github.com/OpenDKG/DKG-Wiki.git' }
-$InstallDir    = if ($env:OPENDKG_DIR)       { $env:OPENDKG_DIR }       else { Join-Path (Get-Location).Path 'DKG-Wiki' }
+$RepoUrl       = if ($env:OPENDKG_REPO_URL)  { $env:OPENDKG_REPO_URL }  else { 'https://github.com/OpenDKG/dkgswarm.git' }
+$InstallDir    = if ($env:OPENDKG_DIR)       { $env:OPENDKG_DIR }       else { Join-Path (Get-Location).Path 'dkgswarm' }
 $WorkspaceName = if ($env:OPENDKG_WORKSPACE) { $env:OPENDKG_WORKSPACE } else { 'My Team' }
 $WorkspaceSlug = if ($env:OPENDKG_SLUG)      { $env:OPENDKG_SLUG }      else { 'my-team' }
 $AdminName     = if ($env:OPENDKG_ADMIN)     { $env:OPENDKG_ADMIN }     else { 'Admin' }
@@ -50,7 +50,7 @@ if (Test-Path (Join-Path $InstallDir '.git')) {
 } elseif (Test-Path $InstallDir) {
   Fail "Target directory $InstallDir already exists and is not a git repo. Set `$env:OPENDKG_DIR to a different path."
 } else {
-  Write-Info "Cloning OpenDKG Workspace into $InstallDir..."
+  Write-Info "Cloning DKG Swarm into $InstallDir..."
   git clone --depth 1 $RepoUrl $InstallDir
   if ($LASTEXITCODE -ne 0) { Fail 'git clone failed.' }
 }
@@ -95,7 +95,7 @@ try {
     return
   }
 
-  Write-Info "Starting OpenDKG Workspace on http://127.0.0.1:$Port ..."
+  Write-Info "Starting DKG Swarm on http://127.0.0.1:$Port ..."
   pnpm exec tsx apps/cli/src/main.ts serve --database $dbPath --port $Port
 } finally {
   Pop-Location

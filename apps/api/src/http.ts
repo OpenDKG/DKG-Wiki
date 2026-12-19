@@ -67,6 +67,20 @@ export interface ApiOptions {
   readonly allowInsecureFederationDev?: boolean
   /** Optional one-time setup token required for non-loopback first-run bootstrap requests. */
   readonly bootstrapToken?: string
+  /** Optional canonical external base URL (e.g. `https://wiki-mcp.example.com`) for OAuth/MCP discovery metadata. */
+  readonly publicUrl?: string
+  /** Optional allowlist of external hostnames accepted when inferring HTTPS origin from `Host`. */
+  readonly publicAllowedHosts?: string[]
+  /** When true, proxied/non-loopback requests can only reach MCP, OAuth discovery/flows, and /healthz (404 elsewhere). */
+  readonly publicMcpOnly?: boolean
+  /** Registration policy for POST /api/v1/auth/register after initial bootstrap. Defaults to `'personal_workspace'`. */
+  readonly registrationMode?: 'personal_workspace' | 'community_viewer' | 'closed' | 'legacy_join_first'
+  /** Target workspace ID used when `registrationMode === 'community_viewer'` or community swarm mission dispatch. */
+  readonly communityWorkspaceId?: string
+  /** Optional shared bearer secret enabling one-way mission dispatch from an external Admin Pipeline. */
+  readonly swarmDispatchSecret?: string
+  /** Optional external DKG Swarm Community Hub URL for `dispatch_community_mission` workflow steps. */
+  readonly communityHubUrl?: string
   /** Optional directory for persisting thin-layer relay settings and cached Blackbox ruleset. */
   readonly relayDataDir?: string
   /** Optional initial DKG transport mode (defaults to `'cloud-relay'`). */

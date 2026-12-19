@@ -1,7 +1,7 @@
-# OpenDKG Workspace (DKG-Wiki) — DKG v10 Integration Design Brief
+# DKG Swarm (formerly OpenDKG Workspace / DKG-Wiki) — DKG v10 Integration Design Brief
 
-**Integration:** OpenDKG Workspace (`OpenDKG/DKG-Wiki`)  
-**Website:** [https://opendkg.org/wiki/](https://opendkg.org/wiki/)  
+**Integration:** DKG Swarm (`OpenDKG/dkgswarm`, unified from `DKG-Wiki` and legacy `OpenDKG/dkgswarm-legacy`)
+**Website:** [https://opendkg.org/dkgswarm/](https://opendkg.org/dkgswarm/)
 **Maintainer:** [@a-51-50](https://github.com/a-51-50) (`51-50`) — committed to at least 6 months of active maintenance and cross-platform support across Linux, macOS, and Windows  
 **License:** `GPL-3.0-or-later` ([`LICENSE`](LICENSE))  
 **Requires DKG Node:** OriginTrail DKG Edge Node `>= 10.1.2` (`--role edge --store oxigraph`)  
@@ -18,7 +18,7 @@ Small engineering teams and solo builders working alongside multiple AI coding a
 2. **Unsafe autonomous writes:** Giving AI agents direct write access to canonical team documentation without a human approval gate risks silent hallucinations and unattributed edits.
 3. **Lack of verifiable provenance:** Traditional wikis and local Markdown folders store text without cryptographic provenance, signed acknowledgements, or structured graph linkages.
 
-**OpenDKG Workspace (`DKG-Wiki`)** solves this as a **local-first, human-and-AI LLM-Wiki workspace**: humans write and collaborate in a rich TipTap wiki, AI Notebook, and Yjs whiteboard; companion tools (**DKG Sidekick**) and coding agents (via the built-in **11-tool MCP server**) submit structured drafts and handoffs into **Working Memory (`WM`)** and **Shared Working Memory (`SWM`)**; and humans review diffs before promoting knowledge into canonical workspace pages and OriginTrail DKG v10 Context Graphs.
+**DKG Swarm** (formerly OpenDKG Workspace / `DKG-Wiki`) solves this as a **local-first and Cloudflare-ready collaborative human-and-AI workspace + community swarm hub**: humans write and collaborate in a rich TipTap wiki, AI Notebook, and Yjs whiteboard; companion tools (**DKG Sidekick**) and coding agents (via the built-in **30-tool Workspace MCP server** and **15-tool Community Swarm MCP hub**) submit structured drafts and handoffs into **Working Memory (`WM`)** and **Shared Working Memory (`SWM`)**; and humans review diffs before promoting knowledge into canonical workspace pages and OriginTrail DKG v10 Context Graphs.
 
 ---
 
@@ -27,7 +27,7 @@ Small engineering teams and solo builders working alongside multiple AI coding a
 OpenDKG Workspace communicates with OriginTrail DKG v10 **exclusively through public HTTP interfaces** (`HttpDkgV10Adapter` in `packages/dkg-memory/src/http-adapter.ts` and `GraphComputerClient` in `packages/dkg-memory/src/graph-computer.ts`):
 
 - **Zero internal coupling:** Does not import `@origintrail-official/dkg-*` internals or modify DKG node source code.
-- **Self-contained MCP server:** `packages/mcp` exposes 11 workspace tools (`opendkg_*`) to coding agents over stdio, talking strictly to the OpenDKG Workspace API (`127.0.0.1:3929`), which in turn bridges to the local DKG v10 Edge Node over `http-api`. It does **not** require `@origintrail-official/dkg-mcp` installed alongside it.
+- **Self-contained MCP servers:** `packages/mcp` exposes 30 workspace tools to coding agents over stdio and Streamable HTTP `/mcp`, talking strictly to the DKG Swarm API (`127.0.0.1:3929`), which in turn bridges to the local DKG v10 Edge Node over `http-api`. `packages/swarm` + `apps/swarm-worker` expose the 15-tool Community Swarm MCP hub (12 legacy `dkgswarm` tools + 3 mission tools). Neither requires `@origintrail-official/dkg-mcp` installed alongside it.
 - **Dual storage & cross-platform:** Runs locally on **Windows, macOS, and Linux** with zero-config SQLite (`./opendkg.db`) via one-shot installers (`scripts/install.sh`, `scripts/install.ps1`) and browser **First-Run Setup**, or self-hosted for teams via Docker Compose (`PostgreSQL + pgvector` + optional `dkg-edge` profile).
 
 ```text

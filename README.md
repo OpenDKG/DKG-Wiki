@@ -1,15 +1,20 @@
 <p align="center">
-  <img src="docs/assets/logo.jpg" width="92" alt="OpenDKG Workspace logo" />
+  <img src="docs/assets/logo.jpg" width="92" alt="DKG Swarm logo" />
 </p>
 
-<h1 align="center">DKG Workspace (OpenDKG)</h1>
+<h1 align="center">DKG Swarm</h1>
 
 <p align="center">
-  <strong>A lightweight, collaborative human-and-AI workspace where small teams and their agents share verifiable project memory.</strong>
+  <strong>Unified collaborative human-and-AI workspace and community swarm MCP hub (unified under OpenDKG at https://opendkg.org/dkgswarm/) with verifiable project memory.</strong>
 </p>
 
 <p align="center">
-  <a href="https://opendkg.org/wiki/">Website (opendkg.org/wiki)</a> ·
+  <em>This repository unifies the former <code>OpenDKG/DKG-Wiki</code> workspace and legacy <code>OpenDKG/dkgswarm</code> (archived at <a href="https://github.com/OpenDKG/dkgswarm-legacy">OpenDKG/dkgswarm-legacy</a>) into one codebase.</em>
+</p>
+
+<p align="center">
+  <a href="https://opendkg.org/dkgswarm/">Website (opendkg.org/dkgswarm)</a> ·
+  <a href="docs/CLOUDFLARE_DEPLOY.md">Cloudflare Free-Tier Deploy</a> ·
   <a href="https://opendkg.org/support/">♥ Support OpenDKG</a> ·
   <a href="#one-shot-install">One-Shot Install</a> ·
   <a href="#docker-compose">Docker Compose</a> ·
@@ -17,7 +22,7 @@
 </p>
 
 <p align="center">
-  <img src="docs/assets/banner.jpg" width="100%" alt="OpenDKG Workspace banner" />
+  <img src="docs/assets/banner.jpg" width="100%" alt="DKG Swarm banner" />
 </p>
 
 ---
@@ -29,16 +34,16 @@ Requires **Node.js >= 22.13**, **git**, and **pnpm** (auto-enabled via Corepack)
 **Linux / macOS:**
 
 ```bash
-curl -fsSL https://raw.githubusercontent.com/OpenDKG/DKG-Wiki/main/scripts/install.sh | bash
+curl -fsSL https://raw.githubusercontent.com/OpenDKG/dkgswarm/main/scripts/install.sh | bash
 ```
 
 **Windows (PowerShell):**
 
 ```powershell
-irm https://raw.githubusercontent.com/OpenDKG/DKG-Wiki/main/scripts/install.ps1 | iex
+irm https://raw.githubusercontent.com/OpenDKG/dkgswarm/main/scripts/install.ps1 | iex
 ```
 
-Each installer clones `OpenDKG/DKG-Wiki`, installs dependencies, builds the API + Web UI, initializes a local SQLite workspace (`./opendkg.db`), prints your one-time `opd_...` **Access Token**, and starts the workspace at **<http://127.0.0.1:3929>**. *(Starting against a fresh empty database? Open <http://127.0.0.1:3929> and create your account with Username + Password or use **First-Run Setup**. You can also copy your URL & token anytime from **Settings → Connect DKG Sidekick & AI Agents (MCP)**.)*
+Each installer clones `OpenDKG/dkgswarm`, installs dependencies, builds the API + Web UI, initializes a local SQLite workspace (`./opendkg.db`), prints your one-time `opd_...` **Access Token**, and starts the workspace at **<http://127.0.0.1:3929>**. *(Starting against a fresh empty database? Open <http://127.0.0.1:3929> and create your account with Username + Password or use **First-Run Setup**. You can also copy your URL & token anytime from **Settings → Connect DKG Sidekick & AI Agents (MCP)**.)*
 
 ---
 
@@ -49,7 +54,7 @@ Each installer clones `OpenDKG/DKG-Wiki`, installs dependencies, builds the API 
   - Live **ThreatBridge / Blackbox Shield** (`relay.opendkg.org/v1/blackbox/ruleset`, 6-hour ETag cache) + **ECDSA P-256 Verified Runtime Shields** (`threatbridge-thin-relay.opendkg.workers.dev/v1/shields/manifest.json`) scan incoming WebRTC P2P group messages & AI handoffs in <1ms and flag malicious IOCs, prompt-injection overrides, SSRF metadata leaks, and ClickFix payloads inline.
   - Encrypted P2P room signaling, anti-spoofing (blocks forged `system` senders), per-peer flood rate limiting, and automatic outbound secret-leak redaction (`opd_`, `ghp_`, `sk-`, `PRIVATE KEY`).
 - **Effortless Simple Mode (100% of Features, Zero Jargon):** Starts on a visual *"What would you like to do?"* home screen with 6 clear everyday tabs (`Home`, `Notes`, `Tasks`, `Pages`, `Drawing Board`, `AI Helper`) + collapsible **More Tools**, Apple-Notes-style Pages, 3-button Task cards (`▶ Start`, `✓ Done`, `Delete`), clean Notes cards, and a ChatGPT-style **AI Helper** — switch to **Advanced Mode** in one click anytime.
-- **Zero-Quota WebRTC P2P Realtime Groups (`⚡ P2P Live`):** Live group chat between OpenDKG Workspace and DKG Sidekick runs directly peer-to-peer over WebRTC (`trystero` + free Cloudflare/Google STUN) with **zero server quota** and **no local DKG node required**, backed by the Cloudflare D1 Offline Mailbox (`relay.opendkg.org`) for offline delivery.
+- **Zero-Quota WebRTC P2P Realtime Groups (`⚡ P2P Live`):** Live group chat between DKG Swarm and DKG Sidekick runs directly peer-to-peer over WebRTC (`trystero` + free Cloudflare/Google STUN) with **zero server quota** and **no local DKG node required**, backed by the Cloudflare D1 Offline Mailbox (`relay.opendkg.org`) for offline delivery.
 - **Permanent Global `@handle` Accounts:** Register or sign in with Username + Password (or `opd_...` token) connected live to `auth.opendkg.org`, keeping your `@handle` globally unique across both Workspace and Sidekick.
 - **Zero-Scroll 4-Col Fit Task Board, Team & Public Finances, and 1-Shot Sidekick Installer:** Screen-fit Kanban board, role-gated Private Team Finances vs. Public Grants & Bounties, and OS-auto-detecting 1-shot DKG Sidekick installer right inside Chat, Groups, and Settings.
 
@@ -62,7 +67,7 @@ Requirements: **Node.js >= 22.13** and **pnpm 11.21.0** (enable it with `corepac
 ### Local SQLite
 
 ```bash
-git clone https://github.com/OpenDKG/DKG-Wiki.git && cd DKG-Wiki
+git clone https://github.com/OpenDKG/dkgswarm.git && cd dkgswarm
 corepack enable
 pnpm install
 pnpm build
@@ -90,15 +95,15 @@ The `run` step prints the same one-time token; copy it before the container is r
 
 ### Self-Host 24/7 on Cloudflare Free Tier ($0 — Individual or Private Team)
 
-Anyone — an **individual** or a **private team** — can deploy their own always-on, zero-cost OpenDKG Workspace on their own free Cloudflare account (Workers + D1 + Static Assets). Your database (`opendkg-workspace-db`) is completely separate from code deployments, so **all pages, revisions, notes, tasks, group chats, and activity history are preserved permanently** across updates:
+Anyone — an **individual** or a **private team** — can deploy their own always-on, zero-cost **DKG Swarm** workspace on their own free Cloudflare account (Workers + D1 + Static Assets). Your database is completely separate from code deployments, so **all pages, revisions, notes, tasks, group chats, and activity history are preserved permanently** across updates. Use `apps/cf-worker/wrangler.jsonc` for the public `dkg-swarm-workspace` target, or `apps/cf-worker/wrangler.workspace.jsonc` for the private `opendkg-workspace` target:
 
 ```bash
 # 1. Create your permanent D1 database and paste its database_id into apps/cf-worker/wrangler.jsonc
-npx wrangler d1 create opendkg-workspace-db
+npx wrangler d1 create dkg-swarm-workspace
 
 # 2. Apply the additive schema and build the Web UI + Worker
 pnpm build:web && pnpm exec tsc -p apps/cf-worker/tsconfig.json
-cd apps/cf-worker && npx wrangler d1 execute opendkg-workspace-db --remote --file=schema.sql --yes
+cd apps/cf-worker && npx wrangler d1 execute dkg-swarm-workspace --remote --file=schema.sql --yes
 
 # 3. Deploy to your own domain (or *.workers.dev)
 npx wrangler deploy
@@ -107,7 +112,7 @@ npx wrangler deploy
 - **Private Team Lock (`ALLOW_PUBLIC_REGISTER = "false"`):** The first user to register becomes the Workspace **Owner**, after which public signup locks automatically — only Owners/Admins can add teammates or AI agents.
 - **24/7 Chat & Groups without Local Sidekick:** Quick Chat (`/task`, `/note`, `/wiki`, `/sidekick`, workspace search) and Team Rooms (backed by D1 + WebRTC P2P) stay live 24/7 in the browser even when desktop **DKG Sidekick** is turned off. Messages sent to Sidekick wait in the D1 sync queue (`sidekick_outbox`) and sync automatically when your desktop Sidekick comes back online.
 - **Remote AI Agent MCP (`https://<your-domain>/mcp`):** Create an AI agent in Settings, copy its `opd_...` token, and connect Claude Code, Cursor, or OpenCode directly over Streamable HTTP MCP.
-- **Auto-Updates on GitHub Push:** Add `CLOUDFLARE_API_TOKEN` and `CLOUDFLARE_ACCOUNT_ID` to your fork's GitHub Actions secrets and `.github/workflows/deploy-cloudflare.yml` will automatically deploy every new version without touching your D1 history.
+- **Manual Deploy via GitHub Actions:** Add `CLOUDFLARE_API_TOKEN` and `CLOUDFLARE_ACCOUNT_ID` to your fork's GitHub Actions secrets and trigger `.github/workflows/deploy-cloudflare.yml` via `workflow_dispatch` (choosing `dkg-swarm-workspace` or `opendkg-workspace`) without touching your D1 history.
 
 ---
 
@@ -117,7 +122,7 @@ A team of two to five people plus their coding agents already has the knowledge 
 
 Existing tools solve one slice each: wikis store documents but have no operational memory; issue trackers store tasks but no knowledge; agent frameworks orchestrate but forget; DKG stores verifiable knowledge but exposes RDF instead of a workspace.
 
-**OpenDKG Workspace is the single place where humans and agents read the same project memory, do the work, and leave a verifiable trace.**
+**DKG Swarm is the single place where humans and agents read the same project memory, do the work, and leave a verifiable trace.**
 
 ---
 
@@ -264,7 +269,9 @@ packages/dkg-memory MemoryService: WM/SWM/archive, HttpDkgV10Adapter, Ed25519 AC
 packages/identity   Roles, effective-rank intersection, authorize(), token hashing
 packages/agents     Task state machine guards and handoff validation rules
 packages/github     Webhook signature, event projection, reconciler, rate-limit budget, capability policy
-packages/mcp        11-tool MCP server and HTTP client for external coding agents
+packages/swarm       Unified DKG Swarm guards, SHA-256 policy verification, mission sanitization, 15-tool Community MCP
+packages/mcp        30-tool Workspace MCP server (stdio + Streamable HTTP /mcp + OAuth 2.1)
+apps/swarm-worker   Zero-cost Cloudflare Worker + D1 Community Hub (OAuth 2.1 + /mcp + Admin Dispatch API)
 docs/architecture   Architecture specifications and ADRs
 ```
 

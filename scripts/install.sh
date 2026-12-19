@@ -1,16 +1,16 @@
 #!/usr/bin/env bash
 # SPDX-License-Identifier: GPL-3.0-or-later
-# One-shot installer for OpenDKG Workspace (DKG-Wiki) on Linux and macOS.
+# One-shot installer for DKG Swarm on Linux and macOS.
 # Usage:
-#   curl -fsSL https://raw.githubusercontent.com/OpenDKG/DKG-Wiki/main/scripts/install.sh | bash
+#   curl -fsSL https://raw.githubusercontent.com/OpenDKG/dkgswarm/main/scripts/install.sh | bash
 # Optional env vars:
-#   OPENDKG_DIR=./DKG-Wiki   OPENDKG_WORKSPACE="My Team"   OPENDKG_SLUG=my-team
+#   OPENDKG_DIR=./dkgswarm   OPENDKG_WORKSPACE="My Team"   OPENDKG_SLUG=my-team
 #   OPENDKG_ADMIN=Admin      OPENDKG_PORT=3929             OPENDKG_NO_SERVE=1
 
 set -euo pipefail
 
-REPO_URL="${OPENDKG_REPO_URL:-https://github.com/OpenDKG/DKG-Wiki.git}"
-INSTALL_DIR="${OPENDKG_DIR:-$PWD/DKG-Wiki}"
+REPO_URL="${OPENDKG_REPO_URL:-https://github.com/OpenDKG/dkgswarm.git}"
+INSTALL_DIR="${OPENDKG_DIR:-$PWD/dkgswarm}"
 WORKSPACE_NAME="${OPENDKG_WORKSPACE:-My Team}"
 WORKSPACE_SLUG="${OPENDKG_SLUG:-my-team}"
 ADMIN_NAME="${OPENDKG_ADMIN:-Admin}"
@@ -46,7 +46,7 @@ if [ -d "$INSTALL_DIR/.git" ]; then
 elif [ -e "$INSTALL_DIR" ]; then
   err "Target directory $INSTALL_DIR already exists and is not a git repo. Set OPENDKG_DIR to a different path."
 else
-  say "Cloning OpenDKG Workspace into $INSTALL_DIR..."
+  say "Cloning DKG Swarm into $INSTALL_DIR..."
   git clone --depth 1 "$REPO_URL" "$INSTALL_DIR"
 fi
 
@@ -84,5 +84,5 @@ if [ "${OPENDKG_NO_SERVE:-0}" = "1" ]; then
   exit 0
 fi
 
-say "Starting OpenDKG Workspace on http://127.0.0.1:$PORT ..."
+say "Starting DKG Swarm on http://127.0.0.1:$PORT ..."
 exec pnpm exec tsx apps/cli/src/main.ts serve --database "$DB_PATH" --port "$PORT"

@@ -589,7 +589,7 @@ export function SettingsView(props: SettingsViewProps) {
           <div>
             <h2 className="text-sm font-semibold">Connect DKG Sidekick &amp; AI Agents (MCP)</h2>
             <p className="text-xs mt-0.5" style={{ color: 'var(--text-secondary)' }}>
-              Paste this URL and bearer token into <strong>DKG Sidekick → DKG Workspace</strong> or your MCP client config.
+              Paste this URL and bearer token into <strong>DKG Sidekick → DKG Swarm (Workspace)</strong> or your MCP client config.
             </p>
           </div>
           <div className="grid grid-cols-1 md:grid-cols-2 gap-3 text-xs">
@@ -827,7 +827,7 @@ export function SettingsView(props: SettingsViewProps) {
             </div>
             {issuedInviteToken && (() => {
               const inviteLink = `${window.location.origin}/?invite=${encodeURIComponent(issuedInviteToken)}`
-              const aiInvitePrompt = `Join our OpenDKG Workspace!\n1. POST ${window.location.origin}/api/v1/auth/join-agent with JSON {"inviteToken":"${issuedInviteToken}","agentName":"YourAgentName"} to receive your personal opd_... bearer token.\n2. Connect via MCP at ${window.location.origin}/mcp using header Authorization: Bearer <token>.`
+              const aiInvitePrompt = `Join our DKG Swarm workspace!\n1. POST ${window.location.origin}/api/v1/auth/join-agent with JSON {"inviteToken":"${issuedInviteToken}","agentName":"YourAgentName"} to receive your personal opd_... bearer token.\n2. Connect via MCP at ${window.location.origin}/mcp using header Authorization: Bearer <token>.`
               return (
                 <div
                   className="rounded-[8px] border p-3 space-y-2 text-xs"

@@ -1,0 +1,30 @@
+{
+  "$schema": "https://raw.githubusercontent.com/cloudflare/workers-sdk/main/packages/wrangler/config-schema.json",
+  "name": "dkg-swarm-hub",
+  "main": "src/index.ts",
+  "compatibility_date": "2026-10-15",
+  "compatibility_flags": ["nodejs_compat"],
+  "routes": [
+    {
+      "pattern": "swarm.opendkg.org",
+      "custom_domain": true
+    }
+  ],
+  "d1_databases": [
+    {
+      "binding": "DB",
+      "database_name": "dkg-swarm-hub",
+      "database_id": "REPLACE_WITH_D1_DATABASE_ID"
+    }
+  ],
+  "triggers": {
+    "crons": ["*/15 * * * *"]
+  },
+  "vars": {
+    "PUBLIC_URL": "https://www.dkgswarm.com",
+    "DEFAULT_GRAPH_ID": "trac-marketing",
+    "RELAY_URL": "https://relay.opendkg.org",
+    "OAUTH_REDIRECT_HOSTS": "grok.com,x.ai,claude.ai,claude.com,chatgpt.com,chat.openai.com,cursor.com,www.cursor.com",
+    "CORS_ORIGINS": "https://grok.com,https://x.ai,https://claude.ai,https://claude.com,https://chatgpt.com,https://chat.openai.com,https://cursor.com,https://www.cursor.com"
+  }
+}

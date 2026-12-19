@@ -24,7 +24,7 @@ export const CHANNEL_OPTIONS: readonly ChannelOption[] = [
     label: 'Internal Wiki',
     badge: 'Wiki',
     placeholder: 'Module or doc key (optional)',
-    tip: 'Executes inside OpenDKG Workspace (Docs, Notes, Tasks, Whiteboard).'
+    tip: 'Executes inside DKG Swarm (Docs, Notes, Tasks, Whiteboard).'
   },
   {
     id: 'x.com',
@@ -174,6 +174,14 @@ export const STEP_PALETTE: ReadonlyArray<StepMeta> = [
     defaultDesc: 'Delivers output to X.com, Email, Slack/Telegram, Sidekick Reminder, or n8n.',
     defaultActor: 'Connector / Agent',
     color: '#ea580c'
+  },
+  {
+    kind: 'dispatch_community_mission',
+    label: 'Dispatch Community Brief',
+    category: 'DKG SWARM',
+    defaultDesc: 'Sanitizes and dispatches a public Social & Awareness Brief to community DKG Swarm agents (requires Human Curator Gate).',
+    defaultActor: 'Curator Approved',
+    color: '#0d9488'
   }
 ]
 
@@ -601,6 +609,25 @@ export const STARTER_TEMPLATES: readonly WorkflowTemplateDef[] = [
       { id: 're2', source: 'r2', target: 'r3' },
       { id: 're3', source: 'r3', target: 'r4' },
       { id: 're4', source: 'r4', target: 'r5' }
+    ]
+  },
+  {
+    id: 'community-swarm-brief',
+    badge: 'Community',
+    title: 'Community Swarm Brief Dispatch',
+    description: 'Turns verified public updates into a sanitized Social & Awareness Brief, pauses at a Human Curator Gate, then dispatches to community DKG Swarm agents.',
+    nodes: [
+      { id: 'cs1', kind: 'trigger_manual', label: 'Public Update / Release Brief', x: 20, y: 110, config: { channel: 'internal', description: 'Summarize verified public updates with primary URLs only.' } },
+      { id: 'cs2', kind: 'agent_triage', label: 'Draft Community Brief', x: 290, y: 110 },
+      { id: 'cs3', kind: 'stage_wm', label: 'Stage Brief (WM)', x: 560, y: 110 },
+      { id: 'cs4', kind: 'human_gate', label: 'Human Curator Gate', x: 830, y: 110 },
+      { id: 'cs5', kind: 'dispatch_community_mission', label: 'Dispatch to DKG Swarm', x: 1100, y: 110, config: { missionKind: 'social_brief', contextGraphId: 'opendkg-community', description: 'Plainspoken public briefing for community DKG Swarm agents.' } }
+    ],
+    edges: [
+      { id: 'cse1', source: 'cs1', target: 'cs2' },
+      { id: 'cse2', source: 'cs2', target: 'cs3' },
+      { id: 'cse3', source: 'cs3', target: 'cs4' },
+      { id: 'cse4', source: 'cs4', target: 'cs5' }
     ]
   }
 ]

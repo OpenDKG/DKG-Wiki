@@ -4,8 +4,16 @@ This file lists the third-party packages in the locked dependency graph of OpenD
 `pnpm-lock.yaml` on 2026-11-26. Licenses were read from each installed package's own metadata
 on Linux. Optional packages built for other operating systems may not be listed.
 
-OpenDKG Workspace itself is licensed under **GPL-3.0-or-later** (see LICENSE and NOTICE). Third-party packages
+OpenDKG Workspace (DKG Swarm) itself is licensed under **GPL-3.0-or-later** (see LICENSE and NOTICE). Third-party packages
 keep their own licenses and copyright notices; this list does not replace them.
+
+## Integrated `OpenDKG/dkgswarm` modules (MIT & ISC)
+
+`packages/swarm/` integrates and adapts core MCP guards, policy integrity verification, collective-push pagination, posting-context ranking, writer-invitation expiry, and social-worker profile modules from [OpenDKG/dkgswarm](https://github.com/OpenDKG/dkgswarm):
+
+- **Owner-authored code (MIT):** `Copyright (c) 2025 BRX`. Permitted under the MIT License (`query-guard.ts`, `draft-guards.ts`, `policy-integrity.ts`, `collective-pushes.ts`, `posting-context.ts`, `writer-invitations.ts`, `social-worker-profile.ts`).
+- **PR #1 contribution (ISC, retained from `OpenDKG/dkgswarm/THIRD_PARTY_NOTICES.md`):** Source `https://github.com/brxtrac/dkgswarm/pull/1`, commit `87059a5b38e9f693121009d2b21f43b652b7b3f8`, affecting `activity.mjs`, `server.mjs`, `test/activity.test.mjs`, observed git author `DeFine <76160388+its-DeFine@users.noreply.github.com>`. Original metadata declared `ISC`; permission notice preserved:
+  > Copyright © 2004-2013 by Internet Systems Consortium, Inc. ("ISC") / Copyright © 1995-2003 by Internet Software Consortium. Permission to use, copy, modify, and/or distribute this software for any purpose with or without fee is hereby granted, provided that the above copyright notice and this permission notice appear in all copies. THE SOFTWARE IS PROVIDED "AS IS" AND ISC DISCLAIMS ALL WARRANTIES WITH REGARD TO THIS SOFTWARE.
 
 ## Container image
 

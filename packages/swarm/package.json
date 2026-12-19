@@ -1,0 +1,23 @@
+{
+  "name": "@opendkg/swarm",
+  "license": "GPL-3.0-or-later",
+  "version": "0.0.0",
+  "private": true,
+  "type": "module",
+  "main": "./src/index.ts",
+  "types": "./src/index.ts",
+  "exports": {
+    ".": "./src/index.ts"
+  },
+  "scripts": {
+    "build": "tsc --noEmit",
+    "lint": "tsc --noEmit",
+    "typecheck": "tsc --noEmit",
+    "test": "vitest run --passWithNoTests"
+  },
+  "dependencies": {
+    "@opendkg/dkg-memory": "workspace:*",
+    "@opendkg/shared": "workspace:*",
+    "zod": "^4.6.6"
+  }
+}

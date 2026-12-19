@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
+import { dirname, resolve } from 'node:path'
 import {
   createAiSettingsStore,
   createDocumentStore,
@@ -38,6 +39,9 @@ import { attachWebSocket, createEventBus } from './ws.js'
 const port = Number(process.env.PORT ?? 3929)
 const host = process.env.HOST ?? '127.0.0.1'
 const databaseUrl = resolveDatabaseUrl(process.env.DATABASE_URL)
+const relayDataDir = databaseUrl.startsWith('postgres')
+  ? process.cwd()
+  : dirname(resolve(databaseUrl.replace(/^file:/, '')))
 
 const handle: DbHandle = databaseUrl.startsWith('postgres')
   ? openPgDatabase(databaseUrl)
@@ -114,6 +118,13 @@ const server = createApiServer({
     .map((s) => s.trim())
     .filter(Boolean),
   allowInsecureFederationDev: process.env.FEDERATION_ALLOW_INSECURE_DEV === 'true',
+  relayDataDir,
+  publicUrl: process.env.OPENDKG_PUBLIC_URL,
+  publicAllowedHosts: (process.env.OPENDKG_PUBLIC_HOSTS ?? '')
+    .split(',')
+    .map((s) => s.trim())
+    .filter(Boolean),
+  publicMcpOnly: process.env.OPENDKG_PUBLIC_MCP_ONLY === 'true',
   initialDkgTransportMode: process.env.DKG_URL ? 'local-node' : 'cloud-relay',
   initialRelayUrl: process.env.DKG_RELAY_URL,
   notebooks,

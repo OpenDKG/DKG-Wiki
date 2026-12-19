@@ -5,6 +5,7 @@ import type { DbHandle } from './client.js'
 export const EXPORT_TABLES = [
   'workspaces',
   'principals',
+  'principal_credentials',
   'projects',
   'modules',
   'memberships',

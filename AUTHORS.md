@@ -1,6 +1,6 @@
 # Authors and attribution
 
-OpenDKG Workspace is developed at <https://github.com/OpenDKG/DKG-Wiki>. The project is licensed under **GPL-3.0-or-later** (see
+DKG Swarm (formerly OpenDKG Workspace / `DKG-Wiki`) is developed at <https://github.com/OpenDKG/dkgswarm>. The project is licensed under **GPL-3.0-or-later** (see
 [`LICENSE`](LICENSE) and [`NOTICE`](NOTICE)).
 
 This file separates roles that are often confused. Git commit authorship is not treated as proof of

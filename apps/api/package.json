@@ -24,7 +24,9 @@
     "@opendkg/dkg-memory": "workspace:*",
     "@opendkg/github": "workspace:*",
     "@opendkg/identity": "workspace:*",
+    "@opendkg/mcp": "workspace:*",
     "@opendkg/shared": "workspace:*",
+    "@opendkg/swarm": "workspace:*",
     "pdfjs-dist": "^6.5.438",
     "ws": "^8.23.0",
     "yjs": "^13.6.33"

@@ -640,9 +640,8 @@ async function getDefaultScope(env: Env, principalId: string) {
 
 const DEFAULT_MCP_GITHUB_ALLOWED_REPOS = [
   'OpenDKG/IronShroud',
-  'OpenDKG/DKG-Wiki',
-  'OpenDKG/DKG-Sidekick',
   'OpenDKG/dkgswarm',
+  'OpenDKG/DKG-Sidekick',
   'OpenDKG/Websites',
   'OpenDKG/Axiom'
 ]
@@ -5621,7 +5620,7 @@ export default {
         const filePath = String(url.searchParams.get('path') || '').replace(/^\/+|\/+$/g, '')
         const ref = String(url.searchParams.get('ref') || url.searchParams.get('branch') || 'main').trim()
         if (!/^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/.test(repo)) {
-          return problem(400, 'invalid_repo', 'Enter a valid GitHub repository in owner/repo format (e.g. OpenDKG/DKG-Wiki).')
+          return problem(400, 'invalid_repo', 'Enter a valid GitHub repository in owner/repo format (e.g. OpenDKG/dkgswarm).')
         }
         const encodedPath = filePath
           ? '/' + filePath.split('/').map((seg) => encodeURIComponent(seg)).join('/')

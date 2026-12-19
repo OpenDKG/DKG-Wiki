@@ -376,7 +376,8 @@ export function createMcpServer(client: OpenDkgClient, version = '0.0.0'): McpSe
               'anchor_vm',
               'create_task',
               'pin_whiteboard',
-              'n8n_webhook'
+              'n8n_webhook',
+              'dispatch_community_mission'
             ]),
             label: z.string(),
             x: z.number(),

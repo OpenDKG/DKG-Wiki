@@ -17,8 +17,11 @@ const ALLOWED_WORKSPACE_DEPS = {
   '@opendkg/db': ['@opendkg/core', '@opendkg/shared'],
   '@opendkg/identity': ['@opendkg/core', '@opendkg/shared', '@opendkg/db'],
   '@opendkg/dkg-memory': ['@opendkg/core', '@opendkg/shared', '@opendkg/db'],
-  '@opendkg/mcp': ['@opendkg/core', '@opendkg/shared', '@opendkg/dkg-memory'],
+  '@opendkg/swarm': ['@opendkg/core', '@opendkg/shared', '@opendkg/dkg-memory'],
+  '@opendkg/mcp': ['@opendkg/core', '@opendkg/shared', '@opendkg/dkg-memory', '@opendkg/swarm'],
   '@opendkg/web': ['@opendkg/shared'],
+  '@opendkg/cf-worker': [],
+  '@opendkg/swarm-worker': ['@opendkg/core', '@opendkg/shared', '@opendkg/dkg-memory', '@opendkg/swarm'],
   '@opendkg/api': [
     '@opendkg/core',
     '@opendkg/shared',
@@ -27,6 +30,7 @@ const ALLOWED_WORKSPACE_DEPS = {
     '@opendkg/db',
     '@opendkg/identity',
     '@opendkg/dkg-memory',
+    '@opendkg/swarm',
     '@opendkg/mcp'
   ],
   '@opendkg/cli': [
@@ -37,6 +41,7 @@ const ALLOWED_WORKSPACE_DEPS = {
     '@opendkg/db',
     '@opendkg/identity',
     '@opendkg/dkg-memory',
+    '@opendkg/swarm',
     '@opendkg/mcp',
     '@opendkg/api'
   ]

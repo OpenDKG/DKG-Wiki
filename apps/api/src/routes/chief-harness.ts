@@ -53,7 +53,8 @@ const VALID_KINDS = new Set<WorkflowNodeKind>([
   'anchor_vm',
   'create_task',
   'pin_whiteboard',
-  'n8n_webhook'
+  'n8n_webhook',
+  'dispatch_community_mission'
 ])
 
 function resolveOpenCodeBinary(): string | null {
@@ -275,7 +276,7 @@ export async function invokeChiefHarness(input: {
     : 'local-chief'
 
   const systemPrompt = [
-    'You are Chief, an intelligent conversational workflow architect inside OpenDKG Workspace.',
+    'You are Chief, an intelligent conversational workflow architect inside DKG Swarm.',
     'You can see the user\'s entire current visual workflow and recent conversation.',
     'Always reply naturally in the SAME language the user writes in (e.g. Serbian if they write in Serbian, English if in English).',
     'DECISION RULES:',

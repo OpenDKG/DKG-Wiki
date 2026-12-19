@@ -10,6 +10,7 @@ import {
   createEventBus,
   createMemoryOutboxHandlers,
   createObjectStorageFromEnv,
+  isPublicForwardedRequest,
   startOutboxWorker
 } from '@opendkg/api'
 import {
@@ -59,6 +60,9 @@ export interface ServeOptions {
   federationRelayToken?: string
   federationRelayAllowedHosts?: string[]
   allowInsecureFederationDev?: boolean
+  publicUrl?: string
+  publicAllowedHosts?: string[]
+  publicMcpOnly?: boolean
 }
 
 export interface ServeHandle {
@@ -212,6 +216,7 @@ export async function serve(options: ServeOptions = {}): Promise<ServeHandle> {
     memoryStore,
     memoryService: memory
   })
+  const publicMcpOnly = options.publicMcpOnly ?? process.env.OPENDKG_PUBLIC_MCP_ONLY === 'true'
   const bus = createEventBus()
 
   const server = createApiServer({
@@ -237,6 +242,14 @@ export async function serve(options: ServeOptions = {}): Promise<ServeHandle> {
         .filter(Boolean),
     allowInsecureFederationDev:
       options.allowInsecureFederationDev ?? process.env.FEDERATION_ALLOW_INSECURE_DEV === 'true',
+    publicUrl: options.publicUrl ?? process.env.OPENDKG_PUBLIC_URL,
+    publicAllowedHosts:
+      options.publicAllowedHosts ??
+      (process.env.OPENDKG_PUBLIC_HOSTS ?? '')
+        .split(',')
+        .map((s) => s.trim())
+        .filter(Boolean),
+    publicMcpOnly,
     relayDataDir,
     initialDkgTransportMode: dkgUrl ? 'local-node' : 'cloud-relay',
     initialRelayUrl: process.env.DKG_RELAY_URL,
@@ -259,9 +272,16 @@ export async function serve(options: ServeOptions = {}): Promise<ServeHandle> {
     if (apiHandler) {
       server.removeAllListeners('request')
       server.on('request', (request, response) => {
-        if (request.method === 'GET' || request.method === 'HEAD') {
+        if ((request.method === 'GET' || request.method === 'HEAD') && !(publicMcpOnly && isPublicForwardedRequest(request))) {
           const url = new URL(request.url ?? '/', 'http://localhost')
-          if (url.pathname !== '/healthz' && url.pathname !== '/readyz' && !url.pathname.startsWith('/api/')) {
+          if (
+            url.pathname !== '/healthz' &&
+            url.pathname !== '/readyz' &&
+            url.pathname !== '/mcp' &&
+            !url.pathname.startsWith('/api/') &&
+            !url.pathname.startsWith('/.well-known/') &&
+            !url.pathname.startsWith('/oauth/')
+          ) {
             if (tryServeStatic(webDir, url.pathname, request.method === 'HEAD', response)) {
               return
             }
