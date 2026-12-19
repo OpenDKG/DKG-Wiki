@@ -71,7 +71,7 @@ export function Sidebar(props: SidebarProps) {
     {
       id: 'page',
       label: 'Docs tree',
-      description: 'Collaborative Wiki documentation with block editor, inline annotations, proposals, and backlinks.',
+      description: 'Collaborative pages with block editor, inline annotations, proposals, and backlinks.',
       active: props.route.view === 'page',
       icon: <DocIcon size={15} />,
       onClick: () => props.onNavigate({ view: 'page' })
@@ -79,7 +79,7 @@ export function Sidebar(props: SidebarProps) {
     {
       id: 'notes',
       label: 'Notes cards',
-      description: 'Quick notes & incoming DKG Sidekick captures. Triage, tag, bulk-promote to Wiki or Tasks.',
+      description: 'Quick notes & incoming DKG Sidekick captures. Triage, tag, bulk-promote to Pages or Tasks.',
       active: props.route.view === 'notes',
       icon: <NotesIcon size={15} />,
       onClick: () => props.onNavigate({ view: 'notes' })
@@ -103,7 +103,7 @@ export function Sidebar(props: SidebarProps) {
     {
       id: 'documents',
       label: 'Documents',
-      description: 'Versioned files, PDFs, images, and CSVs with full-text/semantic search and promotion to Wiki.',
+      description: 'Versioned files, PDFs, images, and CSVs with full-text/semantic search and promotion to Pages.',
       active: props.route.view === 'documents',
       icon: <FilesIcon size={15} />,
       onClick: () => props.onNavigate({ view: 'documents' })
@@ -315,7 +315,7 @@ export function Sidebar(props: SidebarProps) {
                         }
                       : undefined
                   }
-                  className={`w-full flex items-center justify-between gap-2 px-3 ${big ? 'py-2.5 text-[15px] font-medium' : 'py-1.5 text-sm'} rounded-[8px] cursor-pointer text-left transition-colors`}
+                  className={`swarm-nav-btn ${item.active ? 'swarm-nav-active' : ''} w-full flex items-center justify-between gap-2 px-3 ${big ? 'py-2.5 text-[15px] font-medium' : 'py-1.5 text-sm'} rounded-lg cursor-pointer text-left transition-colors`}
                   style={{
                     backgroundColor: isOver
                       ? 'rgba(99, 102, 241, 0.18)'
@@ -432,7 +432,7 @@ export function Sidebar(props: SidebarProps) {
                             }
                           : undefined
                       }
-                      className="w-full flex items-center justify-between gap-2 px-2.5 py-1.5 rounded-[6px] text-sm cursor-pointer text-left transition-colors"
+                      className={`swarm-nav-btn ${item.active ? 'swarm-nav-active' : ''} w-full flex items-center justify-between gap-2 px-2.5 py-1.5 rounded-lg text-sm cursor-pointer text-left transition-colors`}
                       style={{
                         backgroundColor: isOver
                           ? 'rgba(99, 102, 241, 0.18)'

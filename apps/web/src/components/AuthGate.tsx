@@ -255,13 +255,30 @@ export function AuthGate({ onAuthenticate }: AuthGateProps) {
 
   return (
     <div
-      className="min-h-screen flex items-center justify-center p-6"
-      style={{ backgroundColor: 'var(--bg)', color: 'var(--text-primary)' }}
+      className="min-h-screen flex items-center justify-center p-4 sm:p-6 swarm-auth-backdrop"
+      style={{ color: 'var(--text-primary)' }}
     >
-      <div
-        className="w-full max-w-md rounded-[14px] border p-6"
-        style={{ backgroundColor: 'var(--surface-1)', borderColor: 'var(--border)' }}
-      >
+      <div className="w-full max-w-md space-y-3">
+        <div className="flex items-center justify-center gap-2.5 select-none">
+          <svg width="28" height="28" viewBox="0 0 32 32" fill="none" aria-hidden="true">
+            <rect width="32" height="32" rx="8" fill="#111827" stroke="#3B82F6" strokeOpacity="0.55" />
+            <circle cx="16" cy="9" r="3" fill="#22D3EE" />
+            <circle cx="9.5" cy="21" r="3" fill="#3B82F6" />
+            <circle cx="22.5" cy="21" r="3" fill="#3B82F6" />
+            <path d="M16 12L10.9 18.5M16 12L21.1 18.5M12.5 21H19.5" stroke="#93C5FD" strokeWidth="1.6" strokeLinecap="round" />
+          </svg>
+          <span className="text-sm font-semibold tracking-tight" style={{ color: 'var(--text-primary)' }}>
+            DKG Swarm
+          </span>
+          <span
+            className="text-[10px] font-semibold uppercase tracking-wider px-1.5 py-0.5 rounded-full border"
+            style={{ color: 'var(--cyan)', borderColor: 'rgba(34, 211, 238, 0.35)', backgroundColor: 'rgba(34, 211, 238, 0.08)' }}
+          >
+            OpenDKG
+          </span>
+        </div>
+
+        <div className="w-full rounded-2xl border p-6 sm:p-7 swarm-auth-card">
         {created ? (
           <div className="space-y-4">
             <div>
@@ -316,7 +333,7 @@ export function AuthGate({ onAuthenticate }: AuthGateProps) {
           <>
             <div className="mb-5">
               <div className="text-xs uppercase tracking-wider font-semibold" style={{ color: 'var(--accent)' }}>
-                OpenDKG Workspace · First-Run Setup
+                DKG Swarm · First-Run Setup
               </div>
               <h1 className="text-xl font-semibold mt-1">Create your workspace &amp; account</h1>
               <p className="text-sm mt-1" style={{ color: 'var(--text-secondary)' }}>
@@ -424,7 +441,7 @@ export function AuthGate({ onAuthenticate }: AuthGateProps) {
           <>
             <div className="mb-4">
               <div className="text-xs uppercase tracking-wider font-semibold" style={{ color: 'var(--accent)' }}>
-                OpenDKG Workspace
+                DKG Swarm
               </div>
               <h1 className="text-xl font-semibold mt-1">
                 {mode === 'register' ? 'Create your account' : 'Sign in to your workspace'}
@@ -478,7 +495,7 @@ export function AuthGate({ onAuthenticate }: AuthGateProps) {
                     className="rounded-[6px] border px-3 py-2 text-xs font-medium"
                     style={{ borderColor: 'var(--success)', color: 'var(--success)', backgroundColor: 'var(--surface-2)' }}
                   >
-                    🎟️ Workspace invite code detected — pick a username &amp; password to join right away.
+                    Public Swarm Invite Active — pick a username &amp; password to join DKG Swarm.
                   </div>
                 )}
                 <div>
@@ -690,6 +707,19 @@ export function AuthGate({ onAuthenticate }: AuthGateProps) {
             )}
           </>
         )}
+      </div>
+
+        <p className="text-center text-xs" style={{ color: 'var(--text-secondary)' }}>
+          <a
+            href="https://opendkg.org/dkgswarm/"
+            target="_blank"
+            rel="noopener noreferrer"
+            className="hover:underline"
+            style={{ color: 'var(--text-secondary)' }}
+          >
+            Overview &amp; Live Swarm Feed ↗
+          </a>
+        </p>
       </div>
     </div>
   )

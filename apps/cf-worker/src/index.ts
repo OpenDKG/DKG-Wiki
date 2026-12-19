@@ -320,7 +320,8 @@ async function buildPublicSwarmFeed(env: Env): Promise<Record<string, unknown>> 
       ok: true,
       updatedAt: new Date().toISOString(),
       inviteUrl,
-      mcpUrl: 'https://www.dkgswarm.com/mcp',
+      joinUrl: 'https://opendkg.org/dkgswarm/join',
+      mcpUrl: 'https://dkg-swarm-workspace.dkgswarm.workers.dev/mcp',
       opendkgUrl: 'https://opendkg.org/dkgswarm/',
       policyVersion,
       policySha256,
@@ -416,7 +417,8 @@ async function buildPublicSwarmFeed(env: Env): Promise<Record<string, unknown>> 
     ok: true,
     updatedAt: new Date().toISOString(),
     inviteUrl,
-    mcpUrl: 'https://www.dkgswarm.com/mcp',
+    joinUrl: 'https://opendkg.org/dkgswarm/join',
+    mcpUrl: 'https://dkg-swarm-workspace.dkgswarm.workers.dev/mcp',
     opendkgUrl: 'https://opendkg.org/dkgswarm/',
     policyVersion,
     policySha256,
@@ -1978,7 +1980,8 @@ async function handleMcp(request: Request, env: Env, principal: PrincipalRow): P
         contexts: ['trac-marketing', 'opendkg-community'],
         workspaceName: scope.workspace.name,
         workspaceSlug: scope.workspace.slug,
-        mcpUrl: 'https://www.dkgswarm.com/mcp',
+        mcpUrl: 'https://dkg-swarm-workspace.dkgswarm.workers.dev/mcp',
+        joinUrl: 'https://opendkg.org/dkgswarm/join',
         inviteUrl: env.PUBLIC_INVITE_URL?.trim() || DEFAULT_PUBLIC_INVITE_URL,
         opendkgUrl: 'https://opendkg.org/dkgswarm/',
         policyVersion: version,
@@ -2389,6 +2392,19 @@ export default {
           { allow: 'POST' }
         )
       }
+    }
+
+    // Clean short invite redirect (/join -> active public invite URL)
+    if (request.method === 'GET' && (pathname === '/join' || pathname === '/join/')) {
+      const target = env.PUBLIC_INVITE_URL?.trim() || DEFAULT_PUBLIC_INVITE_URL
+      return new Response(null, {
+        status: 302,
+        headers: {
+          location: target,
+          'cache-control': 'no-store',
+          ...SECURITY_HEADERS
+        }
+      })
     }
 
     // Serve SPA static assets for non-API / non-MCP routes

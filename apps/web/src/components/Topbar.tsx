@@ -81,16 +81,16 @@ export function Topbar(props: TopbarProps) {
 
   return (
     <header
-      className="h-12 border-b px-3 flex items-center justify-between gap-3 shrink-0"
-      style={{ backgroundColor: 'var(--surface-1)', borderColor: 'var(--border)' }}
+      className="h-14 border-b px-3.5 flex items-center justify-between gap-3 shrink-0 swarm-topbar"
+      style={{ borderColor: 'var(--border)' }}
     >
-      <div className="flex items-center gap-2 min-w-0">
+      <div className="flex items-center gap-2.5 min-w-0">
         <button
           type="button"
           onClick={props.onToggleSidebar}
           aria-label="Toggle navigation sidebar"
-          className="p-1.5 rounded-[6px] border cursor-pointer hover:opacity-80"
-          style={{ borderColor: 'var(--border)', color: 'var(--text-secondary)' }}
+          className="p-1.5 rounded-lg border cursor-pointer hover:opacity-85"
+          style={{ borderColor: 'var(--border)', color: 'var(--text-secondary)', backgroundColor: 'var(--surface-2)' }}
         >
           <SidebarToggleIcon size={15} />
         </button>
@@ -122,8 +122,15 @@ export function Topbar(props: TopbarProps) {
           </div>
         )}
 
-        <nav aria-label="Breadcrumb" className="flex items-center gap-1.5 text-sm truncate">
-          <span className="font-medium truncate">{props.workspaceName}</span>
+        <nav aria-label="Breadcrumb" className="flex items-center gap-2 text-sm truncate">
+          <svg width="20" height="20" viewBox="0 0 32 32" fill="none" aria-hidden="true" className="shrink-0">
+            <rect width="32" height="32" rx="8" fill="#111827" stroke="#3B82F6" strokeOpacity="0.55" />
+            <circle cx="16" cy="9" r="3" fill="#22D3EE" />
+            <circle cx="9.5" cy="21" r="3" fill="#3B82F6" />
+            <circle cx="22.5" cy="21" r="3" fill="#3B82F6" />
+            <path d="M16 12L10.9 18.5M16 12L21.1 18.5M12.5 21H19.5" stroke="#93C5FD" strokeWidth="1.8" strokeLinecap="round" />
+          </svg>
+          <span className="font-semibold tracking-tight truncate">{props.workspaceName}</span>
           {props.workspaceVisibility && (
             <span
               className="px-1.5 py-0.5 rounded-full border text-[10px] font-semibold shrink-0"
@@ -680,8 +687,8 @@ export function Topbar(props: TopbarProps) {
           type="button"
           onClick={props.onToggleTheme}
           aria-label={`Switch to ${props.theme === 'dark' ? 'light' : 'dark'} theme`}
-          className="p-1.5 rounded-[6px] border cursor-pointer"
-          style={{ borderColor: 'var(--border)', color: 'var(--text-secondary)' }}
+          className="p-1.5 rounded-lg border cursor-pointer hover:opacity-85"
+          style={{ borderColor: 'var(--border)', color: 'var(--text-secondary)', backgroundColor: 'var(--surface-2)' }}
           title={`Theme: ${props.theme}`}
         >
           <SunMoonIcon size={15} />
@@ -701,7 +708,7 @@ export function Topbar(props: TopbarProps) {
 
         <div className="flex items-center gap-2 pl-1">
           <span
-            className="px-2 py-1 rounded-[6px] text-xs font-medium border"
+            className="px-2.5 py-1 rounded-lg text-xs font-medium border"
             style={{
               backgroundColor: 'var(--surface-2)',
               borderColor: 'var(--border)',
@@ -714,8 +721,8 @@ export function Topbar(props: TopbarProps) {
           <button
             type="button"
             onClick={props.onSignOut}
-            className="text-xs px-2 py-1 rounded-[6px] border cursor-pointer hover:opacity-80"
-            style={{ borderColor: 'var(--border)', color: 'var(--text-secondary)' }}
+            className="text-xs px-2.5 py-1 rounded-lg border cursor-pointer hover:opacity-85"
+            style={{ borderColor: 'var(--border)', color: 'var(--text-secondary)', backgroundColor: 'transparent' }}
           >
             Sign out
           </button>

@@ -11,6 +11,8 @@
     "run_worker_first": [
       "/api/*",
       "/mcp",
+      "/join",
+      "/join/",
       "/authorize",
       "/token",
       "/register",
