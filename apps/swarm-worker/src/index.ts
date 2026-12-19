@@ -60,8 +60,49 @@ export interface SwarmWorkerEnv {
   /** Optional upstream OriginTrail DKG V10 node (e.g. via free Cloudflare Tunnel). */
   UPSTREAM_DKG_URL?: string
   UPSTREAM_DKG_TOKEN?: string
+  /** Optional OpenDKG Thin Relay base URL (e.g. https://relay.opendkg.org) for SWM mirroring. */
+  RELAY_URL?: string
+  /** Optional Cloudflare Service Binding to same-account OpenDKG Thin Relay worker (avoids Error 1042 on *.workers.dev). */
+  RELAY?: { fetch(request: Request): Promise<Response> }
+  /** Optional bearer token for private OpenDKG Thin Relay deployments. */
+  RELAY_WRITE_TOKEN?: string
   /** Optional external stats JSON endpoint (defaults to public CoinMarketCap / othub fetch in cron). */
   NETWORK_STATS_URL?: string
+}
+
+function sanitizeRelayAssetName(raw: string): string {
+  return raw.replace(/[^a-zA-Z0-9._-]/g, '-').slice(0, 120) || 'asset'
+}
+
+async function mirrorSwmToThinRelay(
+  env: SwarmWorkerEnv,
+  input: { graphId: string; assetName: string; quads: Array<Record<string, unknown>> }
+): Promise<{ mirrored: boolean; error?: string }> {
+  const relayUrl = env.RELAY_URL?.trim().replace(/\/+$/, '')
+  if (!relayUrl && !env.RELAY) return { mirrored: false }
+  const assetName = sanitizeRelayAssetName(input.assetName)
+  const headers: Record<string, string> = { 'content-type': 'application/json' }
+  const writeToken = env.RELAY_WRITE_TOKEN?.trim()
+  if (writeToken) headers.authorization = `Bearer ${writeToken}`
+  const baseUrl = relayUrl || 'https://relay.internal'
+  const targetUrl = `${baseUrl}/v1/relay/swm/${encodeURIComponent(input.graphId)}/assets/${encodeURIComponent(assetName)}`
+  const init: RequestInit = {
+    method: 'PUT',
+    headers,
+    body: JSON.stringify({ quads: input.quads })
+  }
+  try {
+    const res = env.RELAY ? await env.RELAY.fetch(new Request(targetUrl, init)) : await fetch(targetUrl, init)
+    if (!res.ok) return { mirrored: false, error: `HTTP ${res.status}` }
+    return { mirrored: true }
+  } catch (err) {
+    return { mirrored: false, error: err instanceof Error ? err.message : String(err) }
+  }
+}
+
+function relayStatus(env: SwarmWorkerEnv): { configured: boolean; url: string | null } {
+  const url = env.RELAY_URL?.trim().replace(/\/+$/, '') || null
+  return { configured: Boolean(url || env.RELAY), url }
 }
 
 const DEFAULT_PUBLIC_URL = 'https://www.dkgswarm.com'
@@ -445,13 +486,13 @@ export async function handleSwarmWorkerRequest(request: Request, env: SwarmWorke
 
   // Liveness & readiness
   if (request.method === 'GET' && pathname === '/livez') {
-    return jsonResp({ ok: true, graph: defaultGraphId, mcp: '/mcp' })
+    return jsonResp({ ok: true, graph: defaultGraphId, mcp: '/mcp', relay: relayStatus(env) })
   }
   if (request.method === 'GET' && (pathname === '/health' || pathname === '/readyz')) {
     const pin = await getCurrentPolicyPin(env)
     const policy = policyReadinessFromPin(pin)
     return jsonResp(
-      { ok: policy.ready, ready: policy.ready, policy, graph: defaultGraphId, mcp: '/mcp' },
+      { ok: policy.ready, ready: policy.ready, policy, graph: defaultGraphId, mcp: '/mcp', relay: relayStatus(env) },
       policy.ready ? 200 : 503
     )
   }
@@ -851,8 +892,9 @@ export async function handleSwarmWorkerRequest(request: Request, env: SwarmWorke
     const row = await env.DB.prepare('SELECT value_json FROM cached_kv WHERE key = ?')
       .bind('network_stats')
       .first<{ value_json: string }>()
-    if (!row) return jsonResp({ error: 'Network stats unavailable' }, 503)
-    return jsonResp(JSON.parse(row.value_json), 200, { 'cache-control': 'public, max-age=60' })
+    if (!row) return jsonResp({ error: 'Network stats unavailable', relay: relayStatus(env) }, 503)
+    const parsed = JSON.parse(row.value_json) as Record<string, unknown>
+    return jsonResp({ ...parsed, relay: relayStatus(env) }, 200, { 'cache-control': 'public, max-age=60' })
   }
 
   if (request.method === 'GET' && pathname === '/api/swarm/missions') {
@@ -903,7 +945,33 @@ export async function handleSwarmWorkerRequest(request: Request, env: SwarmWorke
         JSON.stringify(mission)
       )
       .run()
-    return jsonResp({ ok: true, mission }, 201)
+    const relayMirror = await mirrorSwmToThinRelay(env, {
+      graphId: mission.contextGraphId,
+      assetName: `mission-${mission.id}`,
+      quads: [
+        {
+          subject: `${publicUrl}/missions/${encodeURIComponent(mission.id)}`,
+          predicate: 'https://schema.org/name',
+          object: mission.title
+        },
+        {
+          subject: `${publicUrl}/missions/${encodeURIComponent(mission.id)}`,
+          predicate: 'https://schema.org/description',
+          object: mission.summary
+        },
+        {
+          subject: `${publicUrl}/missions/${encodeURIComponent(mission.id)}`,
+          predicate: 'https://www.dkgswarm.com/ontology/mission/kind',
+          object: mission.kind
+        },
+        {
+          subject: `${publicUrl}/missions/${encodeURIComponent(mission.id)}`,
+          predicate: 'https://www.dkgswarm.com/ontology/mission/expiresAt',
+          object: mission.expiresAt
+        }
+      ]
+    })
+    return jsonResp({ ok: true, mission, relayMirror }, 201)
   }
 
   // Admin Curator endpoints (contributions, writer codes, policy publish)
@@ -933,7 +1001,33 @@ export async function handleSwarmWorkerRequest(request: Request, env: SwarmWorke
         .bind(status, body.notes?.slice(0, 1000) ?? null, body.reviewedBy?.slice(0, 120) ?? 'admin', nowIso, id)
         .run()
       if (!res.meta?.changes) return jsonResp({ error: 'not_found' }, 404)
-      return jsonResp({ ok: true, id, status, reviewedAt: nowIso })
+      let relayMirror: { mirrored: boolean; error?: string } | undefined
+      if (status === 'approved') {
+        const draft = await env.DB.prepare(
+          'SELECT context_graph_id, payload_json FROM wm_staging_drafts WHERE id = ?'
+        )
+          .bind(id)
+          .first<{ context_graph_id: string; payload_json: string }>()
+        if (draft) {
+          relayMirror = await mirrorSwmToThinRelay(env, {
+            graphId: draft.context_graph_id,
+            assetName: `contrib-${id}`,
+            quads: [
+              {
+                subject: `${publicUrl}/contributions/${encodeURIComponent(id)}`,
+                predicate: 'https://www.dkgswarm.com/ontology/contribution/payload',
+                object: draft.payload_json
+              },
+              {
+                subject: `${publicUrl}/contributions/${encodeURIComponent(id)}`,
+                predicate: 'https://www.dkgswarm.com/ontology/contribution/reviewedAt',
+                object: nowIso
+              }
+            ]
+          })
+        }
+      }
+      return jsonResp({ ok: true, id, status, reviewedAt: nowIso, ...(relayMirror ? { relayMirror } : {}) })
     }
 
     if (request.method === 'POST' && pathname === '/api/v1/swarm/writer-codes') {

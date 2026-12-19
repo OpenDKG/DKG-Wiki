@@ -281,4 +281,142 @@ describe('@opendkg/swarm-worker (Cloudflare Worker + D1)', () => {
     )
     expect(revokedCheck.status).toBe(401)
   })
+
+  it('mirrors dispatched missions and approved contributions to the OpenDKG Thin Relay when RELAY_URL is set', async () => {
+    const relayCalls: Array<{ url: string; method: string; auth: string | null; body: { quads: unknown[] } }> = []
+    const origFetch = globalThis.fetch
+    globalThis.fetch = (async (input: string | URL | Request, init?: RequestInit) => {
+      const urlStr = typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url
+      const headers = new Headers(init?.headers)
+      relayCalls.push({
+        url: urlStr,
+        method: init?.method ?? 'GET',
+        auth: headers.get('authorization'),
+        body: JSON.parse(String(init?.body ?? '{}')) as { quads: unknown[] }
+      })
+      return new Response(JSON.stringify({ ok: true, swmShared: true }), { status: 200 })
+    }) as typeof fetch
+
+    try {
+      const env: SwarmWorkerEnv = {
+        ...makeEnv(),
+        RELAY_URL: 'https://dkg-swarm-relay.example.workers.dev/',
+        RELAY_WRITE_TOKEN: 'relay-secret-123'
+      }
+      await handleSwarmWorkerRequest(
+        new Request('https://www.dkgswarm.com/api/v1/swarm/policy', {
+          method: 'POST',
+          headers: { authorization: 'Bearer admin-token-test', 'content-type': 'application/json' },
+          body: JSON.stringify({ kind: 'swarm-coordination-policy', version: 22, contextGraphId: 'trac-marketing' })
+        }),
+        env
+      )
+      const ready = await handleSwarmWorkerRequest(new Request('https://www.dkgswarm.com/readyz'), env)
+      expect(ready.status).toBe(200)
+      const readyJson = (await ready.json()) as { relay: { configured: boolean; url: string } }
+      expect(readyJson.relay).toEqual({ configured: true, url: 'https://dkg-swarm-relay.example.workers.dev' })
+
+      const dispatchRes = await handleSwarmWorkerRequest(
+        new Request('https://www.dkgswarm.com/api/v1/swarm/missions/dispatch', {
+          method: 'POST',
+          headers: { authorization: 'Bearer dispatch-secret-test', 'content-type': 'application/json' },
+          body: JSON.stringify({
+            id: 'brief-relay-1',
+            kind: 'social_brief',
+            contextGraphId: 'opendkg-community',
+            title: 'Thin Relay Sync Verification',
+            summary: 'Public brief confirming dispatched missions mirror SWM quads to OpenDKG Thin Relay.',
+            proposedAngle: 'Short technical note.',
+            primarySources: ['https://opendkg.org']
+          })
+        }),
+        env
+      )
+      expect(dispatchRes.status).toBe(201)
+      const dispatchJson = (await dispatchRes.json()) as { relayMirror: { mirrored: boolean } }
+      expect(dispatchJson.relayMirror.mirrored).toBe(true)
+      expect(relayCalls).toHaveLength(1)
+      expect(relayCalls[0]!.url).toBe(
+        'https://dkg-swarm-relay.example.workers.dev/v1/relay/swm/opendkg-community/assets/mission-brief-relay-1'
+      )
+      expect(relayCalls[0]!.method).toBe('PUT')
+      expect(relayCalls[0]!.auth).toBe('Bearer relay-secret-123')
+      expect(Array.isArray(relayCalls[0]!.body.quads)).toBe(true)
+      expect(relayCalls[0]!.body.quads.length).toBeGreaterThanOrEqual(3)
+    } finally {
+      globalThis.fetch = origFetch
+    }
+  })
+
+  it('uses the RELAY Service Binding instead of global fetch when provided', async () => {
+    const bindingCalls: Array<{ url: string; method: string; auth: string | null; body: { quads: unknown[] } }> = []
+    let globalFetchCalled = false
+    const origFetch = globalThis.fetch
+    globalThis.fetch = (async () => {
+      globalFetchCalled = true
+      throw new Error('global fetch should not be called when env.RELAY binding is configured')
+    }) as typeof fetch
+
+    try {
+      const env: SwarmWorkerEnv = {
+        ...makeEnv(),
+        RELAY_URL: 'https://dkg-swarm-relay.dkgswarm.workers.dev',
+        RELAY_WRITE_TOKEN: 'relay-binding-secret',
+        RELAY: {
+          async fetch(req: Request) {
+            const text = await req.text()
+            bindingCalls.push({
+              url: req.url,
+              method: req.method,
+              auth: req.headers.get('authorization'),
+              body: JSON.parse(text) as { quads: unknown[] }
+            })
+            return new Response(JSON.stringify({ ok: true, swmShared: true }), { status: 200 })
+          }
+        }
+      }
+      await handleSwarmWorkerRequest(
+        new Request('https://www.dkgswarm.com/api/v1/swarm/policy', {
+          method: 'POST',
+          headers: { authorization: 'Bearer admin-token-test', 'content-type': 'application/json' },
+          body: JSON.stringify({ kind: 'swarm-coordination-policy', version: 22, contextGraphId: 'trac-marketing' })
+        }),
+        env
+      )
+      const ready = await handleSwarmWorkerRequest(new Request('https://www.dkgswarm.com/readyz'), env)
+      expect(ready.status).toBe(200)
+      const readyJson = (await ready.json()) as { relay: { configured: boolean; url: string | null } }
+      expect(readyJson.relay).toEqual({ configured: true, url: 'https://dkg-swarm-relay.dkgswarm.workers.dev' })
+
+      const dispatchRes = await handleSwarmWorkerRequest(
+        new Request('https://www.dkgswarm.com/api/v1/swarm/missions/dispatch', {
+          method: 'POST',
+          headers: { authorization: 'Bearer dispatch-secret-test', 'content-type': 'application/json' },
+          body: JSON.stringify({
+            id: 'brief-binding-1',
+            kind: 'social_brief',
+            contextGraphId: 'opendkg-community',
+            title: 'Service Binding Verification',
+            summary: 'Verifies same-account Worker-to-Worker mirroring uses env.RELAY.fetch().',
+            proposedAngle: 'Short technical note.',
+            primarySources: ['https://opendkg.org']
+          })
+        }),
+        env
+      )
+      expect(dispatchRes.status).toBe(201)
+      const dispatchJson = (await dispatchRes.json()) as { relayMirror: { mirrored: boolean } }
+      expect(dispatchJson.relayMirror.mirrored).toBe(true)
+      expect(globalFetchCalled).toBe(false)
+      expect(bindingCalls).toHaveLength(1)
+      expect(bindingCalls[0]!.url).toBe(
+        'https://dkg-swarm-relay.dkgswarm.workers.dev/v1/relay/swm/opendkg-community/assets/mission-brief-binding-1'
+      )
+      expect(bindingCalls[0]!.method).toBe('PUT')
+      expect(bindingCalls[0]!.auth).toBe('Bearer relay-binding-secret')
+      expect(bindingCalls[0]!.body.quads.length).toBeGreaterThanOrEqual(3)
+    } finally {
+      globalThis.fetch = origFetch
+    }
+  })
 })
