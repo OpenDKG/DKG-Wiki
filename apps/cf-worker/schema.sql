@@ -303,6 +303,12 @@ CREATE TABLE IF NOT EXISTS oauth_clients (
   created_at TEXT NOT NULL
 );
 
+CREATE TABLE IF NOT EXISTS oauth_client_secrets (
+  client_id TEXT PRIMARY KEY,
+  secret_hash TEXT NOT NULL,
+  created_at TEXT NOT NULL
+);
+
 CREATE TABLE IF NOT EXISTS oauth_codes (
   code_hash TEXT PRIMARY KEY,
   client_id TEXT NOT NULL,

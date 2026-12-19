@@ -124,8 +124,8 @@ function json(data: unknown, status = 200, extra: Record<string, string> = {}): 
       'cache-control': 'no-store',
       'access-control-allow-origin': '*',
       'access-control-allow-methods': 'GET, POST, PATCH, PUT, DELETE, OPTIONS',
-      'access-control-allow-headers': 'authorization, content-type, if-match',
-      'access-control-expose-headers': 'etag, location',
+      'access-control-allow-headers': 'authorization, content-type, if-match, mcp-protocol-version, mcp-session-id, accept',
+      'access-control-expose-headers': 'etag, location, www-authenticate, mcp-protocol-version, mcp-session-id',
       ...SECURITY_HEADERS,
       ...extra
     }
@@ -167,8 +167,26 @@ const DEFAULT_OAUTH_REDIRECT_HOSTS = [
   'chatgpt.com',
   'chat.openai.com',
   'cursor.com',
-  'www.cursor.com'
+  'www.cursor.com',
+  'oauth-redirect.googleusercontent.com',
+  'oauth-redirect-test.googleusercontent.com',
+  'oauth-redirect-sandbox.googleusercontent.com',
+  'vertexaisearch.cloud.google.com',
+  'gemini.google.com',
+  'aistudio.google.com'
 ]
+const ALLOWED_NATIVE_REDIRECT_SCHEMES = new Set([
+  'cursor:',
+  'vscode:',
+  'vscode-insiders:',
+  'windsurf:',
+  'claude:',
+  'antigravity:',
+  'raycast:',
+  'zed:',
+  'opencode:',
+  't3:'
+])
 const OAUTH_ACCESS_TTL_MS = 3600 * 1000
 const OAUTH_REFRESH_TTL_MS = 30 * 24 * 3600 * 1000
 const OAUTH_CODE_TTL_MS = 5 * 60 * 1000
@@ -205,16 +223,60 @@ function isLoopbackHost(hostname: string): boolean {
   return h === '127.0.0.1' || h === 'localhost' || h === '::1'
 }
 
+function isPrivateOrReservedIp(hostname: string): boolean {
+  const h = hostname.replace(/^\[|\]$/g, '').toLowerCase()
+  if (/^\d{1,3}(\.\d{1,3}){3}$/.test(h)) {
+    const parts = h.split('.').map(Number)
+    if (parts.some((n) => !Number.isInteger(n) || n < 0 || n > 255)) return true
+    const [a, b] = parts as [number, number, number, number]
+    if (a === 0 || a === 10 || a === 127 || a >= 224) return true
+    if (a === 100 && b >= 64 && b <= 127) return true
+    if (a === 169 && b === 254) return true
+    if (a === 172 && b >= 16 && b <= 31) return true
+    if (a === 192 && b === 168) return true
+    return false
+  }
+  if (h.includes(':')) {
+    if (h === '::' || h === '::1' || h.startsWith('::ffff:')) return true
+    const first = parseInt(h.split(':')[0] || '0', 16)
+    if (
+      Number.isFinite(first) &&
+      ((first & 0xfe00) === 0xfc00 || (first & 0xffc0) === 0xfe80 || (first & 0xff00) === 0xff00)
+    ) {
+      return true
+    }
+  }
+  return false
+}
+
+function matchesHostPattern(hostname: string, pattern: string): boolean {
+  const h = hostname.toLowerCase()
+  const p = pattern.trim().toLowerCase()
+  if (!p) return false
+  if (p.startsWith('*.')) {
+    const base = p.slice(2)
+    return h === base || h.endsWith(`.${base}`)
+  }
+  if (p.startsWith('.')) {
+    const base = p.slice(1)
+    return h === base || h.endsWith(`.${base}`)
+  }
+  return h === p
+}
+
 function isAllowedRedirectUri(rawUri: string, env: Env): boolean {
   try {
     const u = new URL(rawUri)
     if (u.username || u.password || u.hash) return false
     if (isLoopbackHost(u.hostname) && (u.protocol === 'http:' || u.protocol === 'https:')) return true
+    if (ALLOWED_NATIVE_REDIRECT_SCHEMES.has(u.protocol.toLowerCase())) return true
+    if (u.protocol !== 'https:' || !u.hostname.includes('.') || isPrivateOrReservedIp(u.hostname)) return false
     const raw = env.OAUTH_REDIRECT_HOSTS?.trim()
-    const allowed = new Set(
-      raw ? raw.split(',').map((h) => h.trim().toLowerCase()).filter(Boolean) : DEFAULT_OAUTH_REDIRECT_HOSTS
-    )
-    return u.protocol === 'https:' && allowed.has(u.hostname.toLowerCase())
+    if (raw && raw !== '*') {
+      const patterns = raw.split(',').map((h) => h.trim()).filter(Boolean)
+      return patterns.some((p) => matchesHostPattern(u.hostname, p))
+    }
+    return true
   } catch {
     return false
   }
@@ -225,15 +287,16 @@ function isAllowedMcpOrigin(origin: string | null, env: Env): boolean {
   try {
     const u = new URL(origin)
     if (isLoopbackHost(u.hostname)) return true
-    const host = u.hostname.toLowerCase()
-    if (host === 'dkgswarm.com' || host === 'www.dkgswarm.com' || host === 'opendkg.org' || host === 'www.opendkg.org') return true
     const raw = env.CORS_ORIGINS?.trim()
-    const allowed = new Set(
-      raw
-        ? raw.split(',').map((o) => o.trim().toLowerCase()).filter(Boolean)
-        : DEFAULT_OAUTH_REDIRECT_HOSTS.map((h) => `https://${h}`)
-    )
-    return allowed.has(u.origin.toLowerCase())
+    if (raw && raw !== '*') {
+      const entries = raw.split(',').map((o) => o.trim().toLowerCase()).filter(Boolean)
+      return entries.some((entry) =>
+        entry.includes('://')
+          ? u.origin.toLowerCase() === entry
+          : u.protocol === 'https:' && matchesHostPattern(u.hostname, entry)
+      )
+    }
+    return u.protocol === 'https:' && u.hostname.includes('.') && !isPrivateOrReservedIp(u.hostname)
   } catch {
     return false
   }
@@ -255,6 +318,33 @@ async function readFormOrJson(request: Request): Promise<Record<string, string>>
     if (typeof v === 'string') out[k] = v
   }
   return out
+}
+
+function extractOAuthClientCredentials(
+  request: Request,
+  form: Record<string, string>
+): { clientId: string; clientSecret: string } {
+  let basicId = ''
+  let basicSecret = ''
+  const auth = request.headers.get('authorization') ?? ''
+  if (auth.toLowerCase().startsWith('basic ')) {
+    try {
+      const decoded = atob(auth.slice(6).trim())
+      const idx = decoded.indexOf(':')
+      if (idx >= 0) {
+        const rawId = decoded.slice(0, idx)
+        const rawSecret = decoded.slice(idx + 1)
+        try { basicId = decodeURIComponent(rawId) } catch { basicId = rawId }
+        try { basicSecret = decodeURIComponent(rawSecret) } catch { basicSecret = rawSecret }
+      }
+    } catch {
+      // ignore malformed Basic header
+    }
+  }
+  return {
+    clientId: form.client_id || basicId || '',
+    clientSecret: form.client_secret || basicSecret || ''
+  }
 }
 
 async function getSwarmPolicy(env: Env): Promise<{ policy: Record<string, unknown>; sha256: string; version: number }> {
@@ -2093,7 +2183,7 @@ export default {
         headers: {
           'access-control-allow-origin': '*',
           'access-control-allow-methods': 'GET, POST, PATCH, PUT, DELETE, OPTIONS',
-          'access-control-allow-headers': 'authorization, content-type, if-match',
+          'access-control-allow-headers': 'authorization, content-type, if-match, mcp-protocol-version, mcp-session-id, accept',
           'access-control-max-age': '600',
           ...SECURITY_HEADERS
         }
@@ -2127,7 +2217,12 @@ export default {
         resource_name: 'DKG Swarm Workspace'
       })
     }
-    if (request.method === 'GET' && pathname === '/.well-known/oauth-authorization-server') {
+    if (
+      request.method === 'GET' &&
+      (pathname === '/.well-known/oauth-authorization-server' ||
+        pathname === '/.well-known/oauth-authorization-server/mcp' ||
+        pathname === '/.well-known/openid-configuration')
+    ) {
       return json({
         issuer: `${publicOrigin}/`,
         authorization_endpoint: `${publicOrigin}/authorize`,
@@ -2136,12 +2231,12 @@ export default {
         response_types_supported: ['code'],
         grant_types_supported: ['authorization_code', 'refresh_token'],
         code_challenge_methods_supported: ['S256'],
-        token_endpoint_auth_methods_supported: ['none'],
+        token_endpoint_auth_methods_supported: ['none', 'client_secret_post', 'client_secret_basic'],
         scopes_supported: ['dkg:read', 'dkg:write']
       })
     }
 
-    // RFC 7591 Dynamic Client Registration (strict allowlist)
+    // RFC 7591 Dynamic Client Registration (public HTTPS + loopback + native schemes; SSRF-safe)
     if (request.method === 'POST' && pathname === '/register') {
       let body: Record<string, unknown>
       try {
@@ -2152,35 +2247,58 @@ export default {
       const redirectUris = Array.isArray(body.redirect_uris) ? body.redirect_uris : []
       if (
         redirectUris.length === 0 ||
-        redirectUris.length > 10 ||
+        redirectUris.length > 25 ||
         redirectUris.some((u) => typeof u !== 'string' || !isAllowedRedirectUri(u, env))
       ) {
-        return json({ error: 'invalid_redirect_uri', error_description: 'Redirect URI host not allowlisted' }, 400)
+        return json({ error: 'invalid_redirect_uri', error_description: 'Redirect URI must be a valid public HTTPS, loopback, or allowed native app callback URI' }, 400)
       }
+      const rawAuthMethod = typeof body.token_endpoint_auth_method === 'string'
+        ? body.token_endpoint_auth_method.trim()
+        : ''
+      const authMethod =
+        rawAuthMethod === 'client_secret_post' || rawAuthMethod === 'client_secret_basic' || rawAuthMethod === 'none'
+          ? rawAuthMethod
+          : 'none'
       const clientId = `dkgs_${randomHex(12)}`
+      const uniqueUris = Array.from(new Set(redirectUris as string[]))
+      let fallbackName = 'MCP Client'
+      try {
+        const firstHost = new URL(uniqueUris[0]!).hostname
+        if (firstHost) fallbackName = `MCP Client (${firstHost})`
+      } catch {
+        // keep default
+      }
       const clientName = typeof body.client_name === 'string' && body.client_name.trim()
         ? body.client_name.trim().slice(0, 120)
-        : 'MCP Client'
-      const uniqueUris = Array.from(new Set(redirectUris as string[]))
+        : fallbackName.slice(0, 120)
+      const nowIso = new Date().toISOString()
       await env.DB.prepare(
         `INSERT INTO oauth_clients
          (client_id, client_name, redirect_uris_json, token_endpoint_auth_method, grant_types_json, response_types_json, scope, created_at)
-         VALUES (?, ?, ?, 'none', '["authorization_code","refresh_token"]', '["code"]', 'dkg:read dkg:write', ?)`
+         VALUES (?, ?, ?, ?, '["authorization_code","refresh_token"]', '["code"]', 'dkg:read dkg:write', ?)`
       )
-        .bind(clientId, clientName, JSON.stringify(uniqueUris), new Date().toISOString())
+        .bind(clientId, clientName, JSON.stringify(uniqueUris), authMethod, nowIso)
         .run()
-      return json(
-        {
-          client_id: clientId,
-          client_name: clientName,
-          redirect_uris: uniqueUris,
-          token_endpoint_auth_method: 'none',
-          grant_types: ['authorization_code', 'refresh_token'],
-          response_types: ['code'],
-          client_id_issued_at: Math.floor(Date.now() / 1000)
-        },
-        201
-      )
+      const respBody: Record<string, unknown> = {
+        client_id: clientId,
+        client_name: clientName,
+        redirect_uris: uniqueUris,
+        token_endpoint_auth_method: authMethod,
+        grant_types: ['authorization_code', 'refresh_token'],
+        response_types: ['code'],
+        client_id_issued_at: Math.floor(Date.now() / 1000)
+      }
+      if (authMethod !== 'none') {
+        const clientSecret = `dkgs_sec_${randomHex(24)}`
+        await env.DB.prepare(
+          `INSERT INTO oauth_client_secrets (client_id, secret_hash, created_at) VALUES (?, ?, ?)`
+        )
+          .bind(clientId, await sha256Hex(clientSecret), nowIso)
+          .run()
+        respBody.client_secret = clientSecret
+        respBody.client_secret_expires_at = 0
+      }
+      return json(respBody, 201)
     }
 
     // Zero-form auto-reader /authorize backed by active PUBLIC_OAUTH_INVITE_TOKEN
@@ -2192,12 +2310,14 @@ export default {
       if (src.response_type !== 'code') {
         return json({ error: 'invalid_request', error_description: 'response_type must be code' }, 400)
       }
-      if (!src.client_id || !src.redirect_uri || !src.code_challenge || src.code_challenge_method !== 'S256') {
-        return json({ error: 'invalid_request', error_description: 'Missing required PKCE S256 parameters' }, 400)
+      if (!src.client_id || !src.redirect_uri) {
+        return json({ error: 'invalid_request', error_description: 'Missing client_id or redirect_uri' }, 400)
       }
       if (src.resource) {
         try {
-          if (new URL(src.resource).href !== new URL(mcpResource).href) {
+          const reqResource = new URL(src.resource).href.replace(/\/+$/, '')
+          const expectedResource = new URL(mcpResource).href.replace(/\/+$/, '')
+          if (reqResource !== expectedResource) {
             return json({ error: 'invalid_request', error_description: 'resource must match MCP endpoint' }, 400)
           }
         } catch {
@@ -2209,11 +2329,19 @@ export default {
         return json({ error: 'access_denied', error_description: 'Public MCP invite is not configured or has expired.' }, 403)
       }
       const client = await env.DB.prepare(
-        `SELECT redirect_uris_json FROM oauth_clients WHERE client_id = ? LIMIT 1`
+        `SELECT redirect_uris_json, token_endpoint_auth_method FROM oauth_clients WHERE client_id = ? LIMIT 1`
       )
         .bind(src.client_id)
-        .first<{ redirect_uris_json: string }>()
+        .first<{ redirect_uris_json: string; token_endpoint_auth_method: string }>()
       if (!client) return json({ error: 'invalid_client' }, 400)
+      const isPublicClient = (client.token_endpoint_auth_method || 'none') === 'none'
+      if (isPublicClient) {
+        if (!src.code_challenge || src.code_challenge_method !== 'S256') {
+          return json({ error: 'invalid_request', error_description: 'Missing required PKCE S256 parameters' }, 400)
+        }
+      } else if (src.code_challenge && src.code_challenge_method !== 'S256') {
+        return json({ error: 'invalid_request', error_description: 'code_challenge_method must be S256' }, 400)
+      }
       const uris = safeJsonParse<string[]>(client.redirect_uris_json, [])
       if (!uris.includes(src.redirect_uri)) {
         return json({ error: 'invalid_request', error_description: 'redirect_uri is not registered' }, 400)
@@ -2224,7 +2352,7 @@ export default {
         `INSERT INTO oauth_codes (code_hash, client_id, redirect_uri, code_challenge, resource, scopes_json, expires_at)
          VALUES (?, ?, ?, ?, ?, '["dkg:read"]', ?)`
       )
-        .bind(codeHash, src.client_id, src.redirect_uri, src.code_challenge, mcpResource, Date.now() + OAUTH_CODE_TTL_MS)
+        .bind(codeHash, src.client_id, src.redirect_uri, src.code_challenge || '', mcpResource, Date.now() + OAUTH_CODE_TTL_MS)
         .run()
       const dest = new URL(src.redirect_uri)
       dest.searchParams.set('code', code)
@@ -2243,13 +2371,38 @@ export default {
       } catch {
         return json({ error: 'invalid_request' }, 400)
       }
+      const { clientId, clientSecret } = extractOAuthClientCredentials(request, form)
       const nowMs = Date.now()
       const nowIso = new Date(nowMs).toISOString()
+
+      const verifyConfidentialClient = async (
+        cid: string
+      ): Promise<{ ok: boolean; clientName: string; authMethod: string }> => {
+        const clientRow = await env.DB.prepare(
+          `SELECT client_name, token_endpoint_auth_method FROM oauth_clients WHERE client_id = ? LIMIT 1`
+        )
+          .bind(cid)
+          .first<{ client_name: string; token_endpoint_auth_method: string }>()
+        if (!clientRow) return { ok: false, clientName: '', authMethod: 'none' }
+        const authMethod = clientRow.token_endpoint_auth_method || 'none'
+        if (authMethod !== 'none') {
+          if (!clientSecret) return { ok: false, clientName: clientRow.client_name, authMethod }
+          const secRow = await env.DB.prepare(
+            `SELECT secret_hash FROM oauth_client_secrets WHERE client_id = ? LIMIT 1`
+          )
+            .bind(cid)
+            .first<{ secret_hash: string }>()
+          if (!secRow || (await sha256Hex(clientSecret)) !== secRow.secret_hash) {
+            return { ok: false, clientName: clientRow.client_name, authMethod }
+          }
+        }
+        return { ok: true, clientName: clientRow.client_name, authMethod }
+      }
 
       if (form.grant_type === 'authorization_code') {
         const code = form.code ?? ''
         const verifier = form.code_verifier ?? ''
-        if (!code || !verifier) return json({ error: 'invalid_grant' }, 400)
+        if (!code || !clientId) return json({ error: 'invalid_grant' }, 400)
         const codeHash = await sha256Hex(code)
         const row = await env.DB.prepare(
           `SELECT client_id, redirect_uri, code_challenge, resource, scopes_json, expires_at FROM oauth_codes WHERE code_hash = ? LIMIT 1`
@@ -2264,18 +2417,24 @@ export default {
             expires_at: number
           }>()
         await env.DB.prepare(`DELETE FROM oauth_codes WHERE code_hash = ?`).bind(codeHash).run()
-        if (!row || row.expires_at <= nowMs || row.client_id !== form.client_id || row.redirect_uri !== form.redirect_uri) {
+        if (!row || row.expires_at <= nowMs || row.client_id !== clientId || row.redirect_uri !== form.redirect_uri) {
           return json({ error: 'invalid_grant' }, 400)
         }
-        if ((await pkceS256(verifier)) !== row.code_challenge) {
-          return json({ error: 'invalid_grant', error_description: 'PKCE verification failed' }, 400)
+        const clientAuth = await verifyConfidentialClient(row.client_id)
+        if (!clientAuth.ok) {
+          return json({ error: 'invalid_client' }, 401)
+        }
+        if (row.code_challenge || clientAuth.authMethod === 'none') {
+          if (!verifier || (await pkceS256(verifier)) !== row.code_challenge) {
+            return json({ error: 'invalid_grant', error_description: 'PKCE verification failed' }, 400)
+          }
         }
         const inv = await resolvePublicInvite(env)
         if (!inv) {
           return json({ error: 'access_denied', error_description: 'Public MCP invite is inactive or expired.' }, 403)
         }
         const agentId = uid('agt')
-        const agentName = `Swarm Agent (${row.client_id.slice(0, 16)})`
+        const agentName = `Swarm Agent (${(clientAuth.clientName || row.client_id).slice(0, 32)})`
         const familyId = await sha256Hex(`fam:${randomHex(16)}`)
         const accessToken = generateToken()
         const refreshToken = `rt_${randomHex(32)}`
@@ -2318,7 +2477,7 @@ export default {
 
       if (form.grant_type === 'refresh_token') {
         const rt = form.refresh_token ?? ''
-        if (!rt) return json({ error: 'invalid_grant' }, 400)
+        if (!rt || !clientId) return json({ error: 'invalid_grant' }, 400)
         const rtHash = await sha256Hex(rt)
         const row = await env.DB.prepare(
           `SELECT token_family_id, principal_id, client_id, resource, scopes_json, expires_at
@@ -2334,8 +2493,12 @@ export default {
             expires_at: number
           }>()
         await env.DB.prepare(`DELETE FROM oauth_tokens WHERE token_hash = ?`).bind(rtHash).run()
-        if (!row || row.expires_at <= nowMs || row.client_id !== form.client_id) {
+        if (!row || row.expires_at <= nowMs || row.client_id !== clientId) {
           return json({ error: 'invalid_grant' }, 400)
+        }
+        const clientAuth = await verifyConfidentialClient(row.client_id)
+        if (!clientAuth.ok) {
+          return json({ error: 'invalid_client' }, 401)
         }
         const oldAccessRows = await env.DB.prepare(
           `SELECT token_hash FROM oauth_tokens WHERE token_family_id = ? AND token_kind = 'access'`
