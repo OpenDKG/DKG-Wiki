@@ -182,61 +182,58 @@ export function ModuleHomeView(props: ModuleHomeViewProps) {
     ]
 
     return (
-      <section className="w-full max-w-5xl mx-auto p-6 space-y-7">
-        <div className="space-y-1">
-          <div className="text-[11px] font-medium uppercase tracking-wider" style={{ color: 'var(--text-disabled)' }}>
+      <section className="w-full max-w-6xl mx-auto p-6 sm:p-8 space-y-8">
+        <div className="space-y-1.5">
+          <div className="text-xs font-semibold uppercase tracking-wider" style={{ color: 'var(--text-disabled)' }}>
             Workspace overview
           </div>
-          <h1 className="text-2xl font-bold tracking-tight">What would you like to do?</h1>
-          <p className="text-sm" style={{ color: 'var(--text-secondary)' }}>
+          <h1 className="text-2xl sm:text-3xl font-bold tracking-tight">What would you like to do?</h1>
+          <p className="text-base" style={{ color: 'var(--text-secondary)' }}>
             Pick anything below — everything saves automatically and stays in sync with your team.
           </p>
         </div>
 
-        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
+        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-5">
           {primaryCards.map((card) => (
             <button
               key={card.title}
               type="button"
               onClick={card.onClick}
-              className="rounded-xl border p-5 text-left flex flex-col justify-between gap-3 cursor-pointer transition-all hover:scale-[1.01]"
+              className="swarm-card-interactive rounded-2xl border p-6 text-left flex flex-col justify-between gap-4 cursor-pointer"
               style={{
-                backgroundColor: 'var(--surface-1)',
-                borderColor: 'var(--border)',
                 borderTopWidth: '3px',
                 borderTopColor: card.accent
               }}
             >
-              <div className="space-y-2">
+              <div className="space-y-2.5">
                 <div className="text-3xl leading-none">{card.icon}</div>
-                <div className="text-base font-semibold">{card.title}</div>
-                <div className="text-xs leading-relaxed" style={{ color: 'var(--text-secondary)' }}>
+                <div className="text-lg font-bold tracking-tight">{card.title}</div>
+                <div className="text-sm leading-relaxed" style={{ color: 'var(--text-secondary)' }}>
                   {card.desc}
                 </div>
               </div>
-              <div className="text-xs font-medium" style={{ color: card.accent }}>
+              <div className="text-sm font-semibold" style={{ color: card.accent }}>
                 {card.stat} →
               </div>
             </button>
           ))}
         </div>
 
-        <div className="space-y-3">
-          <h2 className="text-sm font-semibold uppercase tracking-wider" style={{ color: 'var(--text-secondary)' }}>
+        <div className="space-y-4">
+          <h2 className="text-sm font-bold uppercase tracking-wider" style={{ color: 'var(--text-secondary)' }}>
             All Tools
           </h2>
-          <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-5 gap-3">
+          <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-5 gap-3.5">
             {allTools.map((tool) => (
               <button
                 key={tool.title}
                 type="button"
                 onClick={() => props.onNavigate(tool.route)}
-                className="rounded-xl border p-3.5 text-left space-y-1.5 cursor-pointer transition-colors hover:opacity-90"
-                style={{ backgroundColor: 'var(--surface-1)', borderColor: 'var(--border)' }}
+                className="swarm-card-interactive rounded-xl border p-4 text-left space-y-2 cursor-pointer"
               >
-                <div className="text-xl leading-none">{tool.icon}</div>
-                <div className="text-sm font-semibold truncate">{tool.title}</div>
-                <div className="text-[11px] leading-snug" style={{ color: 'var(--text-secondary)' }}>
+                <div className="text-2xl leading-none">{tool.icon}</div>
+                <div className="text-base font-semibold truncate">{tool.title}</div>
+                <div className="text-sm leading-snug" style={{ color: 'var(--text-secondary)' }}>
                   {tool.desc}
                 </div>
               </button>
@@ -245,11 +242,8 @@ export function ModuleHomeView(props: ModuleHomeViewProps) {
         </div>
 
         {simpleRecent.length > 0 && (
-          <div
-            className="rounded-xl border p-4 space-y-2.5"
-            style={{ backgroundColor: 'var(--surface-1)', borderColor: 'var(--border)' }}
-          >
-            <h2 className="text-sm font-semibold">Jump Back In</h2>
+          <div className="swarm-card rounded-2xl border p-5 sm:p-6 space-y-3">
+            <h2 className="text-lg font-bold tracking-tight">Jump Back In</h2>
             <div className="divide-y" style={{ borderColor: 'var(--border)' }}>
               {simpleRecent.map((node) => {
                 const icon = node.type === 'task' ? '✅' : node.type === 'note' ? '📝' : '📄'
@@ -258,13 +252,13 @@ export function ModuleHomeView(props: ModuleHomeViewProps) {
                     key={node.id}
                     type="button"
                     onClick={() => props.onOpenNode(node)}
-                    className="w-full py-2.5 px-2 flex items-center justify-between gap-3 text-left cursor-pointer rounded-md hover:opacity-85"
+                    className="w-full py-3.5 px-2.5 flex items-center justify-between gap-3 text-left cursor-pointer rounded-xl hover:opacity-90"
                   >
-                    <span className="flex items-center gap-2.5 min-w-0">
-                      <span className="text-base shrink-0">{icon}</span>
-                      <span className="text-sm font-medium truncate">{node.title}</span>
+                    <span className="flex items-center gap-3 min-w-0">
+                      <span className="text-lg shrink-0">{icon}</span>
+                      <span className="text-base font-medium truncate">{node.title}</span>
                     </span>
-                    <span className="text-xs shrink-0" style={{ color: 'var(--accent)' }}>
+                    <span className="text-sm font-semibold shrink-0" style={{ color: 'var(--accent)' }}>
                       Open →
                     </span>
                   </button>
@@ -278,7 +272,7 @@ export function ModuleHomeView(props: ModuleHomeViewProps) {
   }
 
   return (
-    <section className="w-full p-5 space-y-6">
+    <section className="w-full p-6 sm:p-8 space-y-7">
       {/* Start Here — 4 obvious everyday actions */}
       <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3">
         {[
@@ -325,12 +319,12 @@ export function ModuleHomeView(props: ModuleHomeViewProps) {
         ))}
       </div>
 
-      <div className="flex items-center justify-between gap-3">
+      <div className="flex flex-wrap items-center justify-between gap-3">
         <div>
-          <h1 className="text-xl font-semibold">
+          <h1 className="text-2xl font-bold tracking-tight">
             {props.selectedModule ? props.selectedModule.name : 'Workspace overview'}
           </h1>
-          <p className="text-xs mt-0.5" style={{ color: 'var(--text-secondary)' }}>
+          <p className="text-sm mt-1" style={{ color: 'var(--text-secondary)' }}>
             Recent updates, open work, and items needing your attention.
           </p>
         </div>
@@ -338,7 +332,7 @@ export function ModuleHomeView(props: ModuleHomeViewProps) {
           <button
             type="button"
             onClick={props.onNewPage}
-            className="px-3 py-1.5 rounded-[6px] text-xs font-medium text-white cursor-pointer"
+            className="px-4 py-2 rounded-xl text-sm font-semibold text-white cursor-pointer"
             style={{ backgroundColor: 'var(--accent)' }}
           >
             New page
@@ -346,7 +340,7 @@ export function ModuleHomeView(props: ModuleHomeViewProps) {
           <button
             type="button"
             onClick={() => props.onNavigate({ view: 'whiteboard' })}
-            className="px-3 py-1.5 rounded-[6px] border text-xs cursor-pointer"
+            className="px-4 py-2 rounded-xl border text-sm font-medium cursor-pointer"
             style={{ borderColor: 'var(--border)', color: 'var(--text-primary)' }}
           >
             Open whiteboard
@@ -355,7 +349,7 @@ export function ModuleHomeView(props: ModuleHomeViewProps) {
             <button
               type="button"
               onClick={() => props.onNavigate({ view: 'notes' })}
-              className="px-3 py-1.5 rounded-[6px] border text-xs font-medium cursor-pointer"
+              className="px-4 py-2 rounded-xl border text-sm font-medium cursor-pointer"
               style={{ borderColor: 'var(--accent)', color: 'var(--accent)', backgroundColor: 'var(--surface-2)' }}
             >
               Sidekick Intake ({sidekickNotesCount})
@@ -371,7 +365,7 @@ export function ModuleHomeView(props: ModuleHomeViewProps) {
                     : { view: 'graph' }
                 )
               }
-              className="px-3 py-1.5 rounded-[6px] border text-xs cursor-pointer"
+              className="px-4 py-2 rounded-xl border text-sm font-medium cursor-pointer"
               style={{ borderColor: 'var(--border)', color: 'var(--text-primary)' }}
             >
               {props.selectedModule ? 'Module Subgraph' : 'Open DKG Graph'}
@@ -380,7 +374,7 @@ export function ModuleHomeView(props: ModuleHomeViewProps) {
           <button
             type="button"
             onClick={() => props.onNavigate({ view: 'board' })}
-            className="px-3 py-1.5 rounded-[6px] border text-xs cursor-pointer"
+            className="px-4 py-2 rounded-xl border text-sm font-medium cursor-pointer"
             style={{ borderColor: 'var(--border)', color: 'var(--text-primary)' }}
           >
             Open board
@@ -389,13 +383,13 @@ export function ModuleHomeView(props: ModuleHomeViewProps) {
       </div>
 
       {/* Workspace Pulse strip (zero jargon) */}
-      <div className="grid grid-cols-2 md:grid-cols-4 gap-3">
-        <div className="rounded-[10px] border p-3.5 space-y-2" style={{ backgroundColor: 'var(--surface-1)', borderColor: 'var(--border)' }}>
-          <div className="text-[11px] uppercase tracking-wider font-semibold" style={{ color: 'var(--text-secondary)' }}>
+      <div className="grid grid-cols-2 md:grid-cols-4 gap-4">
+        <div className="swarm-card rounded-2xl border p-5 space-y-2.5">
+          <div className="text-xs uppercase tracking-wider font-semibold" style={{ color: 'var(--text-secondary)' }}>
             Total Items
           </div>
-          <div className="text-2xl font-semibold tabular-nums">{scopedNodes.length}</div>
-          <div className="h-1.5 rounded-full overflow-hidden flex" style={{ backgroundColor: 'var(--surface-2)' }}>
+          <div className="text-3xl font-bold tabular-nums">{scopedNodes.length}</div>
+          <div className="h-2 rounded-full overflow-hidden flex" style={{ backgroundColor: 'var(--surface-2)' }}>
             <div style={{ width: `${(pagesCount / totalTyped) * 100}%`, backgroundColor: 'var(--chart-page)' }} />
             <div style={{ width: `${(decisionsCount / totalTyped) * 100}%`, backgroundColor: 'var(--chart-decision)' }} />
             <div style={{ width: `${(tasksCount / totalTyped) * 100}%`, backgroundColor: 'var(--chart-task)' }} />
@@ -403,44 +397,44 @@ export function ModuleHomeView(props: ModuleHomeViewProps) {
           </div>
         </div>
 
-        <div className="rounded-[10px] border p-3.5 space-y-1" style={{ backgroundColor: 'var(--surface-1)', borderColor: 'var(--border)' }}>
-          <div className="text-[11px] uppercase tracking-wider font-semibold" style={{ color: 'var(--text-secondary)' }}>
+        <div className="swarm-card rounded-2xl border p-5 space-y-1.5">
+          <div className="text-xs uppercase tracking-wider font-semibold" style={{ color: 'var(--text-secondary)' }}>
             Verified Provenance
           </div>
-          <div className="text-2xl font-semibold tabular-nums" style={{ color: 'var(--chart-dkg-archive)' }}>
+          <div className="text-3xl font-bold tabular-nums" style={{ color: 'var(--chart-dkg-archive)' }}>
             {verifiedCount}
           </div>
-          <div className="text-[11px]" style={{ color: 'var(--text-disabled)' }}>
+          <div className="text-xs" style={{ color: 'var(--text-disabled)' }}>
             {pagesCount} pages · {decisionsCount} decisions
           </div>
         </div>
 
-        <div className="rounded-[10px] border p-3.5 space-y-1" style={{ backgroundColor: 'var(--surface-1)', borderColor: 'var(--border)' }}>
-          <div className="text-[11px] uppercase tracking-wider font-semibold" style={{ color: 'var(--text-secondary)' }}>
+        <div className="swarm-card rounded-2xl border p-5 space-y-1.5">
+          <div className="text-xs uppercase tracking-wider font-semibold" style={{ color: 'var(--text-secondary)' }}>
             Open Tasks
           </div>
-          <div className="text-2xl font-semibold tabular-nums" style={{ color: 'var(--chart-task)' }}>
+          <div className="text-3xl font-bold tabular-nums" style={{ color: 'var(--chart-task)' }}>
             {openWork.length}
           </div>
-          <div className="text-[11px]" style={{ color: 'var(--text-disabled)' }}>
+          <div className="text-xs" style={{ color: 'var(--text-disabled)' }}>
             {notesCount} cards in Notes
           </div>
         </div>
 
-        <div className="rounded-[10px] border p-3.5 space-y-1.5" style={{ backgroundColor: 'var(--surface-1)', borderColor: 'var(--border)' }}>
-          <div className="text-[11px] uppercase tracking-wider font-semibold" style={{ color: 'var(--text-secondary)' }}>
+        <div className="swarm-card rounded-2xl border p-5 space-y-2">
+          <div className="text-xs uppercase tracking-wider font-semibold" style={{ color: 'var(--text-secondary)' }}>
             Humans &amp; Agents
           </div>
-          <div className="text-2xl font-semibold tabular-nums">{memberList.length || 1}</div>
-          <div className="text-[11px]" style={{ color: 'var(--text-disabled)' }}>
+          <div className="text-3xl font-bold tabular-nums">{memberList.length || 1}</div>
+          <div className="text-xs" style={{ color: 'var(--text-disabled)' }}>
             {humanCount} human{humanCount === 1 ? '' : 's'} · {agentCount} agent{agentCount === 1 ? '' : 's'}
           </div>
           {memberList.length > 0 && (
-            <div className="flex flex-wrap gap-1">
+            <div className="flex flex-wrap gap-1.5">
               {memberList.slice(0, 4).map((m) => (
                 <span
                   key={m.membershipId}
-                  className="px-1.5 py-0.5 rounded text-[10px] border"
+                  className="px-2 py-0.5 rounded-full text-xs border"
                   style={{
                     borderColor: m.kind === 'agent' ? 'rgba(139, 92, 246, 0.45)' : 'var(--border)',
                     backgroundColor: m.kind === 'agent' ? 'rgba(139, 92, 246, 0.12)' : 'var(--surface-2)',
@@ -457,25 +451,25 @@ export function ModuleHomeView(props: ModuleHomeViewProps) {
       </div>
 
       {/* Band 1: What changed */}
-      <div className="rounded-[10px] border p-4 space-y-2" style={{ backgroundColor: 'var(--surface-1)', borderColor: 'var(--border)' }}>
-        <h2 className="text-xs uppercase tracking-wider font-semibold" style={{ color: 'var(--text-secondary)' }}>
+      <div className="swarm-card rounded-2xl border p-5 sm:p-6 space-y-3">
+        <h2 className="text-sm uppercase tracking-wider font-bold" style={{ color: 'var(--text-secondary)' }}>
           What changed
         </h2>
         {recentRevisions.length === 0 ? (
-          <p className="text-xs" style={{ color: 'var(--text-disabled)' }}>
+          <p className="text-sm" style={{ color: 'var(--text-disabled)' }}>
             No recent page or note revisions.
           </p>
         ) : (
           <ul className="divide-y" style={{ borderColor: 'var(--border)' }}>
             {recentRevisions.map((item) => (
-              <li key={item.id} className="py-2 flex items-center justify-between gap-3 text-sm">
+              <li key={item.id} className="py-3 flex items-center justify-between gap-3 text-base">
                 <button
                   type="button"
                   onClick={() => props.onOpenNode(item)}
                   className="text-left truncate cursor-pointer hover:underline"
                   style={{ color: 'var(--text-primary)' }}
                 >
-                  <span className="text-xs mr-2 px-1.5 py-0.5 rounded border" style={{ borderColor: 'var(--border)', color: 'var(--text-secondary)' }}>
+                  <span className="text-xs mr-2.5 px-2 py-0.5 rounded-full border" style={{ borderColor: 'var(--border)', color: 'var(--text-secondary)' }}>
                     {item.type}
                   </span>
                   {item.title || item.key}
@@ -492,8 +486,8 @@ export function ModuleHomeView(props: ModuleHomeViewProps) {
       </div>
 
       {/* Band 2: What is open */}
-      <div className="rounded-[10px] border p-4 space-y-2" style={{ backgroundColor: 'var(--surface-1)', borderColor: 'var(--border)' }}>
-        <h2 className="text-xs uppercase tracking-wider font-semibold" style={{ color: 'var(--text-secondary)' }}>
+      <div className="swarm-card rounded-2xl border p-5 sm:p-6 space-y-3">
+        <h2 className="text-sm uppercase tracking-wider font-bold" style={{ color: 'var(--text-secondary)' }}>
           What is open
         </h2>
         {openWork.length === 0 ? (
@@ -528,27 +522,27 @@ export function ModuleHomeView(props: ModuleHomeViewProps) {
       </div>
 
       {/* Band 3: What needs you */}
-      <div className="rounded-[10px] border p-4 space-y-3" style={{ backgroundColor: 'var(--surface-1)', borderColor: 'var(--border)' }}>
-        <h2 className="text-xs uppercase tracking-wider font-semibold" style={{ color: 'var(--text-secondary)' }}>
+      <div className="swarm-card rounded-2xl border p-5 sm:p-6 space-y-3">
+        <h2 className="text-sm uppercase tracking-wider font-bold" style={{ color: 'var(--text-secondary)' }}>
           What needs you
         </h2>
         {props.inbox.length === 0 && activeRadar.length === 0 ? (
-          <p className="text-xs" style={{ color: 'var(--text-disabled)' }}>
+          <p className="text-sm" style={{ color: 'var(--text-disabled)' }}>
             Inbox clear and no module alerts.
           </p>
         ) : (
-          <div className="space-y-2">
+          <div className="space-y-2.5">
             {props.inbox.map((handoff) => (
               <div
                 key={handoff.id}
-                className="flex items-center justify-between gap-3 rounded-[6px] border px-3 py-2 text-sm"
+                className="flex items-center justify-between gap-3 rounded-xl border px-4 py-3 text-base"
                 style={{ backgroundColor: 'var(--surface-2)', borderColor: 'var(--border)' }}
               >
-                <span className="truncate">{handoff.title}</span>
+                <span className="truncate font-medium">{handoff.title}</span>
                 <button
                   type="button"
                   onClick={() => props.onNavigate({ view: 'inbox' })}
-                  className="text-xs cursor-pointer shrink-0"
+                  className="text-sm font-semibold cursor-pointer shrink-0 hover:underline"
                   style={{ color: 'var(--accent)' }}
                 >
                   Review in inbox
@@ -558,33 +552,33 @@ export function ModuleHomeView(props: ModuleHomeViewProps) {
             {activeRadar.map((entry) => (
               <div
                 key={entry.module.id}
-                className="rounded-[6px] border px-3 py-2 text-xs space-y-1"
+                className="rounded-xl border px-4 py-3 text-sm space-y-1.5"
                 style={{ backgroundColor: 'var(--surface-2)', borderColor: 'var(--border)' }}
               >
                 <div className="flex items-center justify-between gap-3">
                   <span>
                     <strong>{entry.module.name}:</strong> {entry.summary!.summary}
                   </span>
-                  <span style={{ color: 'var(--text-disabled)' }}>
+                  <span className="text-xs" style={{ color: 'var(--text-disabled)' }}>
                     {new Date(entry.summary!.updatedAt).toLocaleDateString()}
                   </span>
                 </div>
                 {(entry.summary!.completedInterfaces?.length ||
                   entry.summary!.activeBlockers?.length ||
                   entry.summary!.specChanges?.length) ? (
-                  <div className="flex flex-wrap gap-2 text-[11px]" style={{ color: 'var(--text-secondary)' }}>
+                  <div className="flex flex-wrap gap-2 text-xs" style={{ color: 'var(--text-secondary)' }}>
                     {entry.summary!.completedInterfaces?.map((item) => (
-                      <span key={`if-${item}`} className="px-1.5 py-0.5 rounded border" style={{ borderColor: 'var(--success)', color: 'var(--success)' }}>
+                      <span key={`if-${item}`} className="px-2 py-0.5 rounded-full border" style={{ borderColor: 'var(--success)', color: 'var(--success)' }}>
                         Ready: {item}
                       </span>
                     ))}
                     {entry.summary!.activeBlockers?.map((item) => (
-                      <span key={`blk-${item}`} className="px-1.5 py-0.5 rounded border" style={{ borderColor: 'var(--danger)', color: 'var(--danger)' }}>
+                      <span key={`blk-${item}`} className="px-2 py-0.5 rounded-full border" style={{ borderColor: 'var(--danger)', color: 'var(--danger)' }}>
                         Blocker: {item}
                       </span>
                     ))}
                     {entry.summary!.specChanges?.map((item) => (
-                      <span key={`spc-${item}`} className="px-1.5 py-0.5 rounded border" style={{ borderColor: 'var(--warning)', color: 'var(--warning)' }}>
+                      <span key={`spc-${item}`} className="px-2 py-0.5 rounded-full border" style={{ borderColor: 'var(--warning)', color: 'var(--warning)' }}>
                         Spec update: {item}
                       </span>
                     ))}

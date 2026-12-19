@@ -85,7 +85,7 @@ function WorkflowStepCard({ id, data, selected }: NodeProps) {
     <div
       data-custom-context-menu="true"
       title={`${d.label} — Double-click text to edit inline, right-click for Copy/Duplicate/Delete`}
-      className="rounded-[10px] border-2 shadow-sm w-[248px] text-left transition-all"
+      className="rounded-xl border-2 shadow-sm w-[276px] text-left transition-all"
       style={{
         backgroundColor: 'var(--surface-1)',
         borderColor: selected ? '#ffffff' : statusColor ?? meta.color,
@@ -96,7 +96,7 @@ function WorkflowStepCard({ id, data, selected }: NodeProps) {
 
       {/* Top Category + Status Header */}
       <div
-        className="px-2.5 py-1 rounded-t-[8px] flex items-center justify-between gap-1 text-[9px] font-bold uppercase tracking-wider"
+        className="px-3 py-1.5 rounded-t-[10px] flex items-center justify-between gap-1.5 text-xs font-bold uppercase tracking-wider"
         style={{ backgroundColor: `${meta.color}22`, color: meta.color }}
       >
         <span>
@@ -104,7 +104,7 @@ function WorkflowStepCard({ id, data, selected }: NodeProps) {
         </span>
         {d.runStatus ? (
           <span
-            className="px-1.5 py-0.2 rounded-full text-[9px] text-white"
+            className="px-2 py-0.5 rounded-full text-xs text-white"
             style={{ backgroundColor: statusColor ?? meta.color }}
           >
             {d.runStatus === 'completed'
@@ -114,12 +114,12 @@ function WorkflowStepCard({ id, data, selected }: NodeProps) {
                 : 'Skipped'}
           </span>
         ) : d.schedule && d.schedule !== 'manual' ? (
-          <span className="px-1.5 py-0.2 rounded bg-black/20 text-[9px] normal-case">{schedLabel ?? d.schedule}</span>
+          <span className="px-2 py-0.5 rounded bg-black/25 text-xs normal-case">{schedLabel ?? d.schedule}</span>
         ) : null}
       </div>
 
       {/* Main Inline-Editable Content */}
-      <div className="p-2.5 space-y-1.5">
+      <div className="p-3.5 space-y-2">
         {editingField === 'label' ? (
           <input
             autoFocus
@@ -130,7 +130,7 @@ function WorkflowStepCard({ id, data, selected }: NodeProps) {
             onKeyDown={(e) => {
               if (e.key === 'Enter' || e.key === 'Escape') setEditingField(null)
             }}
-            className="nodrag nopan w-full rounded border px-1.5 py-0.5 text-xs font-semibold outline-none"
+            className="nodrag nopan w-full rounded border px-2 py-1 text-base font-semibold outline-none"
             style={{ backgroundColor: 'var(--bg)', borderColor: 'var(--accent)', color: 'var(--text-primary)' }}
           />
         ) : (
@@ -139,7 +139,7 @@ function WorkflowStepCard({ id, data, selected }: NodeProps) {
               e.stopPropagation()
               setEditingField('label')
             }}
-            className="text-xs font-semibold leading-snug cursor-text"
+            className="text-base font-semibold leading-snug cursor-text"
             style={{ color: 'var(--text-primary)' }}
           >
             {d.label}
@@ -156,7 +156,7 @@ function WorkflowStepCard({ id, data, selected }: NodeProps) {
             onKeyDown={(e) => {
               if (e.key === 'Escape') setEditingField(null)
             }}
-            className="nodrag nopan w-full rounded border px-1.5 py-0.5 text-[10px] outline-none resize-none"
+            className="nodrag nopan w-full rounded border px-2 py-1 text-sm outline-none resize-none"
             style={{ backgroundColor: 'var(--bg)', borderColor: 'var(--accent)', color: 'var(--text-primary)' }}
           />
         ) : (
@@ -165,7 +165,7 @@ function WorkflowStepCard({ id, data, selected }: NodeProps) {
               e.stopPropagation()
               setEditingField('description')
             }}
-            className="text-[10px] leading-snug line-clamp-2 cursor-text"
+            className="text-sm leading-snug line-clamp-2 cursor-text"
             style={{ color: 'var(--text-secondary)' }}
           >
             {d.description}
@@ -184,7 +184,7 @@ function WorkflowStepCard({ id, data, selected }: NodeProps) {
                 if (e.key === 'Enter' || e.key === 'Escape') setEditingField(null)
               }}
               placeholder={chOpt?.placeholder ?? '@handle'}
-              className="nodrag nopan w-full rounded border px-1.5 py-0.5 text-[10px] font-mono outline-none"
+              className="nodrag nopan w-full rounded border px-1.5 py-0.5 text-xs font-mono outline-none"
               style={{ backgroundColor: 'var(--bg)', borderColor: 'var(--accent)', color: 'var(--text-primary)' }}
             />
           ) : (
@@ -193,7 +193,7 @@ function WorkflowStepCard({ id, data, selected }: NodeProps) {
                 e.stopPropagation()
                 setEditingField('account')
               }}
-              className="px-2 py-0.5 rounded border text-[10px] font-mono truncate cursor-text"
+              className="px-2 py-0.5 rounded border text-xs font-mono truncate cursor-text"
               style={{ backgroundColor: 'var(--surface-2)', borderColor: 'var(--border)', color: 'var(--accent)' }}
             >
               {chOpt?.badge ?? d.channel} {d.targetAccount || chOpt?.label}
@@ -202,7 +202,7 @@ function WorkflowStepCard({ id, data, selected }: NodeProps) {
         )}
 
         <div
-          className="pt-1 border-t flex items-center justify-between text-[10px]"
+          className="pt-1 border-t flex items-center justify-between text-xs"
           style={{ borderColor: 'var(--border)', color: 'var(--text-disabled)' }}
         >
           <span className="truncate">
@@ -876,7 +876,7 @@ export function WorkflowsView(props: WorkflowsViewProps) {
             <h2 className="text-sm font-semibold uppercase tracking-wider" style={{ color: 'var(--text-secondary)' }}>
               Agent Pipelines &amp; Queue (by Difficulty)
             </h2>
-            <div className="flex flex-wrap items-center gap-1 text-[11px]">
+            <div className="flex flex-wrap items-center gap-1 text-xs">
               {(['all', 'easy', 'medium', 'hard', 'human'] as const).map((tier) => (
                 <button
                   key={tier}
@@ -909,14 +909,14 @@ export function WorkflowsView(props: WorkflowsViewProps) {
                     <div className="space-y-1.5">
                       <div className="flex flex-wrap items-center gap-1.5">
                         <span
-                          className="px-2 py-0.5 rounded-full text-[10px] font-semibold text-white"
+                          className="px-2 py-0.5 rounded-full text-xs font-semibold text-white"
                           style={{ backgroundColor: diff.color }}
                         >
                           {diff.label}
                         </span>
                         {meta.humanInTheLoop && (
                           <span
-                            className="px-2 py-0.5 rounded-full text-[10px] font-medium border"
+                            className="px-2 py-0.5 rounded-full text-xs font-medium border"
                             style={{ borderColor: '#d97706', color: '#f59e0b' }}
                           >
                             👤 Human Loop
@@ -924,7 +924,7 @@ export function WorkflowsView(props: WorkflowsViewProps) {
                         )}
                       </div>
                       <div className="text-sm font-semibold">{wf.title}</div>
-                      <div className="text-[11px] font-medium" style={{ color: 'var(--accent)' }}>
+                      <div className="text-xs font-medium" style={{ color: 'var(--accent)' }}>
                         Best for: {meta.recommendedAgents}
                       </div>
                       <p className="text-xs" style={{ color: 'var(--text-secondary)' }}>
@@ -932,7 +932,7 @@ export function WorkflowsView(props: WorkflowsViewProps) {
                       </p>
                     </div>
                     <div className="flex flex-wrap items-center justify-between gap-2">
-                      <span className="text-[11px]" style={{ color: 'var(--text-disabled)' }}>
+                      <span className="text-xs" style={{ color: 'var(--text-disabled)' }}>
                         {wf.nodes.length} steps
                       </span>
                       <div className="flex items-center gap-1.5">
@@ -989,14 +989,14 @@ export function WorkflowsView(props: WorkflowsViewProps) {
                     <div className="space-y-1.5">
                       <div className="flex flex-wrap items-center gap-1.5">
                         <span
-                          className="px-2 py-0.5 rounded-full text-[10px] font-semibold text-white"
+                          className="px-2 py-0.5 rounded-full text-xs font-semibold text-white"
                           style={{ backgroundColor: diff.color }}
                         >
                           {diff.label}
                         </span>
                         {tpl.humanInTheLoop && (
                           <span
-                            className="px-2 py-0.5 rounded-full text-[10px] font-medium border"
+                            className="px-2 py-0.5 rounded-full text-xs font-medium border"
                             style={{ borderColor: '#d97706', color: '#f59e0b' }}
                           >
                             👤 Human Loop
@@ -1004,7 +1004,7 @@ export function WorkflowsView(props: WorkflowsViewProps) {
                         )}
                       </div>
                       <div className="text-sm font-semibold">{tpl.title}</div>
-                      <div className="text-[11px] font-medium" style={{ color: 'var(--accent)' }}>
+                      <div className="text-xs font-medium" style={{ color: 'var(--accent)' }}>
                         Best for: {tpl.recommendedAgents}
                       </div>
                       <p className="text-xs" style={{ color: 'var(--text-secondary)' }}>
@@ -1038,7 +1038,7 @@ export function WorkflowsView(props: WorkflowsViewProps) {
       >
         <div>
           <h1 className="text-base font-semibold">Chief &amp; Agent Workflows</h1>
-          <p className="text-[11px]" style={{ color: 'var(--text-secondary)' }}>
+          <p className="text-xs" style={{ color: 'var(--text-secondary)' }}>
             1. Give Chief a goal → 2. Click any step card to edit, assign an AI agent, or delete → 3. Click <strong>Run Pipeline</strong>.
           </p>
         </div>
@@ -1134,7 +1134,7 @@ export function WorkflowsView(props: WorkflowsViewProps) {
         className="px-4 py-2 border-b flex flex-wrap items-center gap-2 shrink-0"
         style={{ backgroundColor: 'var(--surface-2)', borderColor: 'var(--border)' }}
       >
-        <span className="text-[11px] font-semibold shrink-0" style={{ color: 'var(--accent)' }}>
+        <span className="text-xs font-semibold shrink-0" style={{ color: 'var(--accent)' }}>
           New Chief Mission:
         </span>
         <input
@@ -1167,7 +1167,7 @@ export function WorkflowsView(props: WorkflowsViewProps) {
       {notice && (
         <div className="px-4 py-1.5 text-xs border-b flex items-center justify-between gap-2" style={{ borderColor: 'var(--border)', color: 'var(--success)', backgroundColor: 'var(--surface-2)' }}>
           <span>{notice}</span>
-          <button type="button" onClick={() => setNotice(null)} className="underline text-[11px] cursor-pointer">
+          <button type="button" onClick={() => setNotice(null)} className="underline text-xs cursor-pointer">
             Dismiss
           </button>
         </div>
@@ -1186,7 +1186,7 @@ export function WorkflowsView(props: WorkflowsViewProps) {
                 key={tier}
                 type="button"
                 onClick={() => setDifficultyFilter(tier)}
-                className="px-1.5 py-0.5 rounded border text-[10px] cursor-pointer"
+                className="px-1.5 py-0.5 rounded border text-xs cursor-pointer"
                 style={{
                   backgroundColor: difficultyFilter === tier ? 'var(--accent)' : 'var(--surface-2)',
                   borderColor: difficultyFilter === tier ? 'var(--accent)' : 'var(--border)',
@@ -1223,16 +1223,16 @@ export function WorkflowsView(props: WorkflowsViewProps) {
                         <div className="flex items-center justify-between gap-1">
                           <span className="font-semibold truncate">{wf.title}</span>
                           <span
-                            className="px-1.5 py-0.2 rounded text-[9px] font-bold text-white shrink-0"
+                            className="px-1.5 py-0.2 rounded text-xs font-bold text-white shrink-0"
                             style={{ backgroundColor: diff.color }}
                           >
                             {diff.shortLabel}
                           </span>
                         </div>
-                        <div className="text-[10px] truncate" style={{ color: 'var(--accent)' }}>
+                        <div className="text-xs truncate" style={{ color: 'var(--accent)' }}>
                           {meta.recommendedAgents}
                         </div>
-                        <div className="text-[10px]" style={{ color: 'var(--text-disabled)' }}>
+                        <div className="text-xs" style={{ color: 'var(--text-disabled)' }}>
                           {wf.nodes.length} steps · {wf.runs.length} run{wf.runs.length === 1 ? '' : 's'}
                           {meta.humanInTheLoop ? ' · 👤 HITL' : ''}
                         </div>
@@ -1241,7 +1241,7 @@ export function WorkflowsView(props: WorkflowsViewProps) {
                         type="button"
                         disabled={busy}
                         onClick={() => void queuePipelineToTaskBoard(wf)}
-                        className="w-full px-2 py-0.5 rounded border text-[10px] font-medium cursor-pointer"
+                        className="w-full px-2 py-0.5 rounded border text-xs font-medium cursor-pointer"
                         style={{ borderColor: 'var(--border)', color: 'var(--accent)', backgroundColor: 'var(--surface-1)' }}
                       >
                         ⛏️ Queue Task for Agents
@@ -1274,7 +1274,7 @@ export function WorkflowsView(props: WorkflowsViewProps) {
                     }}
                     title={`${step.defaultDesc} (Drag onto canvas or click to add)`}
                     onClick={() => addStepNode(step.kind, step.label)}
-                    className="w-full flex items-center justify-between gap-2 px-2 py-1 rounded-[6px] border text-[11px] cursor-grab active:cursor-grabbing text-left hover:opacity-90"
+                    className="w-full flex items-center justify-between gap-2 px-2 py-1 rounded-[6px] border text-xs cursor-grab active:cursor-grabbing text-left hover:opacity-90"
                     style={{ borderColor: 'var(--border)', backgroundColor: 'var(--surface-2)' }}
                   >
                     <span className="truncate">⋮⋮ {step.label}</span>
@@ -1296,22 +1296,22 @@ export function WorkflowsView(props: WorkflowsViewProps) {
                     disabled={busy}
                     title={`${tpl.title} — ${tpl.description}`}
                     onClick={() => void createFromTemplate(tpl)}
-                    className="w-full text-left rounded-[8px] border p-2 text-[11px] space-y-1 cursor-pointer hover:opacity-90"
+                    className="w-full text-left rounded-[8px] border p-2 text-xs space-y-1 cursor-pointer hover:opacity-90"
                     style={{ backgroundColor: 'var(--surface-2)', borderColor: 'var(--border)' }}
                   >
                     <div className="flex items-center justify-between gap-1">
                       <span className="font-semibold leading-snug">{tpl.title}</span>
                       <span
-                        className="px-1.5 py-0.2 rounded text-[9px] font-bold text-white shrink-0"
+                        className="px-1.5 py-0.2 rounded text-xs font-bold text-white shrink-0"
                         style={{ backgroundColor: diff.color }}
                       >
                         {diff.shortLabel}
                       </span>
                     </div>
-                    <div className="text-[10px] font-medium" style={{ color: 'var(--accent)' }}>
+                    <div className="text-xs font-medium" style={{ color: 'var(--accent)' }}>
                       {tpl.recommendedAgents}{tpl.humanInTheLoop ? ' · 👤 Human Loop' : ''}
                     </div>
-                    <div className="text-[10px] leading-snug line-clamp-2" style={{ color: 'var(--text-secondary)' }}>
+                    <div className="text-xs leading-snug line-clamp-2" style={{ color: 'var(--text-secondary)' }}>
                       {tpl.description}
                     </div>
                   </button>
@@ -1345,7 +1345,7 @@ export function WorkflowsView(props: WorkflowsViewProps) {
                   style={{ backgroundColor: 'var(--surface-2)', borderColor: 'var(--border)' }}
                 >
                   <div className="flex flex-wrap items-center gap-2">
-                    <span className="text-[10px] uppercase font-bold" style={{ color: 'var(--accent)' }}>
+                    <span className="text-xs uppercase font-bold" style={{ color: 'var(--accent)' }}>
                       Step {selectedData.stepNumber}
                     </span>
                     <input
@@ -1555,7 +1555,7 @@ export function WorkflowsView(props: WorkflowsViewProps) {
                       title="Choose which local AI harness powers Chief"
                       value={chiefHarnessId}
                       onChange={(e) => void handleChiefHarnessChange(e.target.value)}
-                      className="rounded-[5px] border px-1.5 py-0.5 text-[11px] font-medium cursor-pointer"
+                      className="rounded-[5px] border px-1.5 py-0.5 text-xs font-medium cursor-pointer"
                       style={{
                         borderColor: 'var(--border)',
                         backgroundColor: 'var(--surface-1)',
@@ -1578,7 +1578,7 @@ export function WorkflowsView(props: WorkflowsViewProps) {
                         title="Choose which model from the selected harness powers Chief"
                         value={chiefModel}
                         onChange={(e) => void handleChiefModelChange(e.target.value)}
-                        className="rounded-[5px] border px-1.5 py-0.5 text-[11px] font-mono max-w-[260px] cursor-pointer"
+                        className="rounded-[5px] border px-1.5 py-0.5 text-xs font-mono max-w-[260px] cursor-pointer"
                         style={{
                           borderColor: 'var(--border)',
                           backgroundColor: 'var(--surface-1)',
@@ -1611,7 +1611,7 @@ export function WorkflowsView(props: WorkflowsViewProps) {
                   <>
                     <div className="flex-1 overflow-y-auto px-3 py-2 space-y-1.5 text-xs">
                       {(activeWf.chiefHistory ?? []).length === 0 ? (
-                        <div className="text-[11px]" style={{ color: 'var(--text-secondary)' }}>
+                        <div className="text-xs" style={{ color: 'var(--text-secondary)' }}>
                           Chat directly with Chief about this workflow — e.g.{' '}
                           <span className="font-mono">"dodaj korak za X.com @opendkg svaki dan u 9h"</span>,{' '}
                           <span className="font-mono">"obriši korak 2"</span>, or{' '}
@@ -1632,7 +1632,7 @@ export function WorkflowsView(props: WorkflowsViewProps) {
                               }}
                             >
                               <span
-                                className="text-[10px] font-semibold uppercase mr-1.5"
+                                className="text-xs font-semibold uppercase mr-1.5"
                                 style={{ color: msg.role === 'user' ? 'var(--accent)' : 'var(--text-disabled)' }}
                               >
                                 {msg.role === 'user' ? 'You:' : 'Chief:'}
@@ -1649,7 +1649,7 @@ export function WorkflowsView(props: WorkflowsViewProps) {
                               className="max-w-[85%] rounded-[8px] border px-2.5 py-1.5 whitespace-pre-wrap leading-snug"
                               style={{ backgroundColor: 'rgba(99, 102, 241, 0.14)', borderColor: 'var(--accent)' }}
                             >
-                              <span className="text-[10px] font-semibold uppercase mr-1.5" style={{ color: 'var(--accent)' }}>
+                              <span className="text-xs font-semibold uppercase mr-1.5" style={{ color: 'var(--accent)' }}>
                                 You:
                               </span>
                               <span>{pendingUserMsg}</span>
@@ -1777,7 +1777,7 @@ export function WorkflowsView(props: WorkflowsViewProps) {
                             </div>
                           )}
                           <div className="space-y-1.5">
-                            <div className="flex items-center justify-between text-[11px] uppercase font-semibold" style={{ color: 'var(--text-disabled)' }}>
+                            <div className="flex items-center justify-between text-xs uppercase font-semibold" style={{ color: 'var(--text-disabled)' }}>
                               <span>Linked Tasks ({linkedTasks.length})</span>
                               {props.onNavigate && (
                                 <button
@@ -1805,7 +1805,7 @@ export function WorkflowsView(props: WorkflowsViewProps) {
                                     style={{ backgroundColor: 'var(--surface-1)', borderColor: 'var(--border)' }}
                                   >
                                     <div className="font-medium truncate">{t.title}</div>
-                                    <div className="flex items-center justify-between text-[11px]" style={{ color: 'var(--text-disabled)' }}>
+                                    <div className="flex items-center justify-between text-xs" style={{ color: 'var(--text-disabled)' }}>
                                       <span>{assignee ? `🤖 ${assignee.displayName}` : 'Unassigned'}</span>
                                       <span>{t.status}</span>
                                     </div>
@@ -1843,7 +1843,7 @@ export function WorkflowsView(props: WorkflowsViewProps) {
                       <div className="flex items-center justify-between font-semibold text-sm">
                         <span>Run {latestRun.id}</span>
                         <span
-                          className="px-2 py-0.5 rounded text-[11px] uppercase"
+                          className="px-2 py-0.5 rounded text-xs uppercase"
                           style={{ color: latestRun.status === 'completed' ? 'var(--success)' : 'var(--warning)' }}
                         >
                           {latestRun.status.replace('_', ' ')}
@@ -1939,7 +1939,7 @@ export function WorkflowsView(props: WorkflowsViewProps) {
 
                     {latestRun.reportMarkdown && (
                       <div className="space-y-1.5">
-                        <div className="text-[11px] uppercase font-bold" style={{ color: 'var(--accent)' }}>
+                        <div className="text-xs uppercase font-bold" style={{ color: 'var(--accent)' }}>
                           Generated Report &amp; Output
                         </div>
                         <div
@@ -1953,7 +1953,7 @@ export function WorkflowsView(props: WorkflowsViewProps) {
 
                     {(latestRun.collectedItems?.length ?? 0) > 0 && (
                       <div className="space-y-2">
-                        <div className="text-[11px] uppercase font-bold" style={{ color: 'var(--accent)' }}>
+                        <div className="text-xs uppercase font-bold" style={{ color: 'var(--accent)' }}>
                           Live Collected Results ({latestRun.collectedItems!.length})
                         </div>
                         {latestRun.collectedItems!.map((item, idx) => (
@@ -1968,7 +1968,7 @@ export function WorkflowsView(props: WorkflowsViewProps) {
                             <div className="font-medium leading-snug" style={{ color: 'var(--text-primary)' }}>
                               {idx + 1}. {item.title}
                             </div>
-                            <div className="text-[11px] flex items-center justify-between gap-2" style={{ color: 'var(--text-secondary)' }}>
+                            <div className="text-xs flex items-center justify-between gap-2" style={{ color: 'var(--text-secondary)' }}>
                               <span>{item.source}</span>
                               <span className="truncate">{item.publishedAt}</span>
                             </div>
@@ -1978,7 +1978,7 @@ export function WorkflowsView(props: WorkflowsViewProps) {
                     )}
 
                     <div className="space-y-1.5">
-                      <div className="text-[11px] uppercase font-bold" style={{ color: 'var(--text-disabled)' }}>
+                      <div className="text-xs uppercase font-bold" style={{ color: 'var(--text-disabled)' }}>
                         Step Execution Trace
                       </div>
                       {latestRun.steps.map((step, idx) => (
@@ -1990,7 +1990,7 @@ export function WorkflowsView(props: WorkflowsViewProps) {
                           <div className="flex items-center justify-between font-medium">
                             <span>{step.label}</span>
                             <span
-                              className="text-[10px] uppercase font-semibold"
+                              className="text-xs uppercase font-semibold"
                               style={{
                                 color:
                                   step.status === 'completed'
@@ -2019,12 +2019,12 @@ export function WorkflowsView(props: WorkflowsViewProps) {
                 <div className="space-y-3">
                   <div className="rounded-[8px] border p-3 space-y-1.5" style={{ backgroundColor: 'var(--surface-2)', borderColor: 'var(--border)' }}>
                     <div className="font-semibold">OpenDKG n8n Community Node</div>
-                    <div className="font-mono text-[11px] p-2 rounded border" style={{ backgroundColor: 'var(--bg)', borderColor: 'var(--border)' }}>
+                    <div className="font-mono text-xs p-2 rounded border" style={{ backgroundColor: 'var(--bg)', borderColor: 'var(--border)' }}>
                       npm install n8n-nodes-origintrail-dkg
                     </div>
                   </div>
                   {n8nExportJson ? (
-                    <pre className="rounded-[8px] border p-2.5 text-[11px] font-mono overflow-auto max-h-80" style={{ backgroundColor: 'var(--bg)', borderColor: 'var(--border)' }}>
+                    <pre className="rounded-[8px] border p-2.5 text-xs font-mono overflow-auto max-h-80" style={{ backgroundColor: 'var(--bg)', borderColor: 'var(--border)' }}>
                       {n8nExportJson}
                     </pre>
                   ) : (

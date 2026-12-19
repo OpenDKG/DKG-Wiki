@@ -1060,7 +1060,7 @@ export function App() {
       {newPageOpen && (
         <div
           className="fixed inset-0 z-50 flex items-center justify-center p-4"
-          style={{ backgroundColor: 'rgba(0,0,0,0.55)' }}
+          style={{ backgroundColor: 'rgba(0,0,0,0.6)' }}
           onClick={() => setNewPageOpen(false)}
         >
           <form
@@ -1069,12 +1069,12 @@ export function App() {
             aria-label="Create new page"
             onClick={(e) => e.stopPropagation()}
             onSubmit={(e) => void createNewPage(e)}
-            className="w-full max-w-md rounded-[14px] border p-5 space-y-3"
+            className="w-full max-w-lg rounded-2xl border p-6 space-y-4 shadow-2xl"
             style={{ backgroundColor: 'var(--surface-1)', borderColor: 'var(--border-strong)' }}
           >
-            <h2 className="text-base font-semibold">New page</h2>
+            <h2 className="text-xl font-bold tracking-tight">New page</h2>
             <div>
-              <label className="block text-xs mb-1" style={{ color: 'var(--text-secondary)' }}>
+              <label className="block text-sm font-medium mb-1.5" style={{ color: 'var(--text-secondary)' }}>
                 Title
               </label>
               <input
@@ -1082,12 +1082,12 @@ export function App() {
                 value={newPageTitle}
                 onChange={(e) => setNewPageTitle(e.target.value)}
                 placeholder="Getting started"
-                className="w-full rounded-[6px] border px-3 py-1.5 text-sm"
+                className="w-full rounded-xl border px-3.5 py-2.5 text-base"
                 style={{ backgroundColor: 'var(--surface-2)', borderColor: 'var(--border)', color: 'var(--text-primary)' }}
               />
             </div>
             <div>
-              <label className="block text-xs mb-1" style={{ color: 'var(--text-secondary)' }}>
+              <label className="block text-sm font-medium mb-1.5" style={{ color: 'var(--text-secondary)' }}>
                 Slug key (slash path)
               </label>
               <input
@@ -1096,22 +1096,22 @@ export function App() {
                 value={newPageKey}
                 onChange={(e) => setNewPageKey(e.target.value)}
                 placeholder="guide/getting-started"
-                className="w-full rounded-[6px] border px-3 py-1.5 text-sm font-mono"
+                className="w-full rounded-xl border px-3.5 py-2.5 text-sm font-mono"
                 style={{ backgroundColor: 'var(--surface-2)', borderColor: 'var(--border)', color: 'var(--text-primary)' }}
               />
             </div>
-            <div className="flex justify-end gap-2 pt-2">
+            <div className="flex justify-end gap-2.5 pt-2">
               <button
                 type="button"
                 onClick={() => setNewPageOpen(false)}
-                className="px-3 py-1.5 rounded-[6px] border text-xs cursor-pointer"
+                className="px-4 py-2 rounded-xl border text-sm font-medium cursor-pointer"
                 style={{ borderColor: 'var(--border)' }}
               >
                 Cancel
               </button>
               <button
                 type="submit"
-                className="px-3 py-1.5 rounded-[6px] text-xs font-medium text-white cursor-pointer"
+                className="px-4 py-2 rounded-xl text-sm font-semibold text-white cursor-pointer"
                 style={{ backgroundColor: 'var(--accent)' }}
               >
                 Create page
@@ -1124,7 +1124,7 @@ export function App() {
       {shortcutsOpen && (
         <div
           className="fixed inset-0 z-50 flex items-center justify-center p-4"
-          style={{ backgroundColor: 'rgba(0,0,0,0.55)' }}
+          style={{ backgroundColor: 'rgba(0,0,0,0.6)' }}
           onClick={() => setShortcutsOpen(false)}
         >
           <div
@@ -1132,23 +1132,23 @@ export function App() {
             aria-modal="true"
             aria-label="Keyboard shortcuts"
             onClick={(e) => e.stopPropagation()}
-            className="w-full max-w-sm rounded-[14px] border p-5 space-y-3 text-xs"
+            className="w-full max-w-md rounded-2xl border p-6 space-y-4 text-sm shadow-2xl"
             style={{ backgroundColor: 'var(--surface-1)', borderColor: 'var(--border-strong)' }}
           >
-            <h2 className="text-sm font-semibold">Keyboard shortcuts</h2>
-            <ul className="space-y-1.5">
-              <li className="flex justify-between"><span>Command palette</span><kbd className="font-mono">⌘ / Ctrl + K</kbd></li>
-              <li className="flex justify-between"><span>Module home</span><kbd className="font-mono">G then M</kbd></li>
-              <li className="flex justify-between"><span>Handoff Inbox</span><kbd className="font-mono">G then I</kbd></li>
-              <li className="flex justify-between"><span>Activity Ledger</span><kbd className="font-mono">G then L</kbd></li>
-              <li className="flex justify-between"><span>Capture note</span><kbd className="font-mono">C</kbd></li>
-              <li className="flex justify-between"><span>New page</span><kbd className="font-mono">N</kbd></li>
-              <li className="flex justify-between"><span>Back / Forward</span><kbd className="font-mono">[ / ]</kbd></li>
+            <h2 className="text-lg font-bold tracking-tight">Keyboard shortcuts</h2>
+            <ul className="space-y-2.5">
+              <li className="flex justify-between"><span>Command palette</span><kbd className="font-mono text-xs px-2 py-0.5 rounded border" style={{ borderColor: 'var(--border)' }}>⌘ / Ctrl + K</kbd></li>
+              <li className="flex justify-between"><span>Module home</span><kbd className="font-mono text-xs px-2 py-0.5 rounded border" style={{ borderColor: 'var(--border)' }}>G then M</kbd></li>
+              <li className="flex justify-between"><span>Handoff Inbox</span><kbd className="font-mono text-xs px-2 py-0.5 rounded border" style={{ borderColor: 'var(--border)' }}>G then I</kbd></li>
+              <li className="flex justify-between"><span>Activity Ledger</span><kbd className="font-mono text-xs px-2 py-0.5 rounded border" style={{ borderColor: 'var(--border)' }}>G then L</kbd></li>
+              <li className="flex justify-between"><span>Capture note</span><kbd className="font-mono text-xs px-2 py-0.5 rounded border" style={{ borderColor: 'var(--border)' }}>C</kbd></li>
+              <li className="flex justify-between"><span>New page</span><kbd className="font-mono text-xs px-2 py-0.5 rounded border" style={{ borderColor: 'var(--border)' }}>N</kbd></li>
+              <li className="flex justify-between"><span>Back / Forward</span><kbd className="font-mono text-xs px-2 py-0.5 rounded border" style={{ borderColor: 'var(--border)' }}>[ / ]</kbd></li>
             </ul>
             <button
               type="button"
               onClick={() => setShortcutsOpen(false)}
-              className="w-full py-1.5 rounded-[6px] border text-xs cursor-pointer"
+              className="w-full py-2.5 rounded-xl border text-sm font-semibold cursor-pointer"
               style={{ borderColor: 'var(--border)' }}
             >
               Close

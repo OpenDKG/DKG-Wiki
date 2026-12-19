@@ -188,22 +188,22 @@ export function Sidebar(props: SidebarProps) {
       aria-label="Workspace navigation"
       className="panel-transition border-r flex flex-col shrink-0 overflow-y-auto"
       style={{
-        width: collapsed ? '56px' : '260px',
+        width: collapsed ? '60px' : '280px',
         backgroundColor: 'var(--surface-1)',
         borderColor: 'var(--border)'
       }}
     >
       {!collapsed && (!props.simpleMode || props.workspaces.length > 1) && (
-        <div className="p-3 border-b space-y-2" style={{ borderColor: 'var(--border)' }}>
+        <div className="p-3.5 border-b space-y-2.5" style={{ borderColor: 'var(--border)' }}>
           <div>
-            <label htmlFor="ws-select" className="block text-[11px] uppercase tracking-wider mb-1" style={{ color: 'var(--text-disabled)' }}>
+            <label htmlFor="ws-select" className="block text-xs font-semibold uppercase tracking-wider mb-1" style={{ color: 'var(--text-disabled)' }}>
               Workspace
             </label>
             <select
               id="ws-select"
               value={props.selectedWorkspaceId}
               onChange={(e) => props.onSelectWorkspace(e.target.value)}
-              className="w-full rounded-[6px] border px-2 py-1.5 text-xs"
+              className="w-full rounded-xl border px-3 py-2 text-sm"
               style={{ backgroundColor: 'var(--surface-2)', borderColor: 'var(--border)', color: 'var(--text-primary)' }}
             >
               {props.workspaces.map((ws) => (
@@ -216,14 +216,14 @@ export function Sidebar(props: SidebarProps) {
 
           {!props.simpleMode && props.projects.length > 0 && (
             <div>
-              <label htmlFor="project-select" className="block text-[11px] uppercase tracking-wider mb-1" style={{ color: 'var(--text-disabled)' }}>
+              <label htmlFor="project-select" className="block text-xs font-semibold uppercase tracking-wider mb-1" style={{ color: 'var(--text-disabled)' }}>
                 Project
               </label>
               <select
                 id="project-select"
                 value={props.selectedProjectId}
                 onChange={(e) => props.onSelectProject(e.target.value)}
-                className="w-full rounded-[6px] border px-2 py-1.5 text-xs"
+                className="w-full rounded-xl border px-3 py-2 text-sm"
                 style={{ backgroundColor: 'var(--surface-2)', borderColor: 'var(--border)', color: 'var(--text-primary)' }}
               >
                 {props.projects.map((project) => (
@@ -315,10 +315,10 @@ export function Sidebar(props: SidebarProps) {
                         }
                       : undefined
                   }
-                  className={`swarm-nav-btn ${item.active ? 'swarm-nav-active' : ''} w-full flex items-center justify-between gap-2 px-3 ${big ? 'py-2.5 text-[15px] font-medium' : 'py-1.5 text-sm'} rounded-lg cursor-pointer text-left transition-colors`}
+                  className={`swarm-nav-btn ${item.active ? 'swarm-nav-active' : ''} w-full flex items-center justify-between gap-2.5 px-3 ${big ? 'py-2.5 text-[15px] font-medium' : 'py-2 text-sm'} rounded-xl cursor-pointer text-left transition-colors`}
                   style={{
                     backgroundColor: isOver
-                      ? 'rgba(99, 102, 241, 0.18)'
+                      ? 'rgba(59, 130, 246, 0.2)'
                       : item.active
                         ? 'var(--surface-2)'
                         : 'transparent',
@@ -327,13 +327,13 @@ export function Sidebar(props: SidebarProps) {
                     outline: isOver ? '1.5px dashed var(--accent)' : undefined
                   }}
                 >
-                  <span className="flex items-center gap-2.5 min-w-0">
-                    <span className="shrink-0 text-base leading-none">{info.emoji}</span>
+                  <span className="flex items-center gap-3 min-w-0">
+                    <span className="shrink-0 text-lg leading-none">{info.emoji}</span>
                     {!collapsed && <span className="truncate">{isOver ? `Drop → ${info.label}` : info.label}</span>}
                   </span>
                   {!collapsed && item.badge !== undefined && item.badge > 0 && (
                     <span
-                      className="px-1.5 py-0.5 rounded-full text-[11px] font-medium"
+                      className="px-2 py-0.5 rounded-full text-xs font-semibold"
                       style={{ backgroundColor: 'var(--accent)', color: '#fff' }}
                     >
                       {item.badge}
@@ -382,7 +382,7 @@ export function Sidebar(props: SidebarProps) {
               <div key={group.title} className="space-y-0.5">
                 {!collapsed && (
                   <div
-                    className="px-2.5 pb-0.5 text-[10px] uppercase tracking-wider font-semibold"
+                    className="px-3 pb-1 text-xs uppercase tracking-wider font-semibold"
                     style={{ color: 'var(--text-disabled)' }}
                   >
                     {group.title}
@@ -432,25 +432,25 @@ export function Sidebar(props: SidebarProps) {
                             }
                           : undefined
                       }
-                      className={`swarm-nav-btn ${item.active ? 'swarm-nav-active' : ''} w-full flex items-center justify-between gap-2 px-2.5 py-1.5 rounded-lg text-sm cursor-pointer text-left transition-colors`}
+                      className={`swarm-nav-btn ${item.active ? 'swarm-nav-active' : ''} w-full flex items-center justify-between gap-2.5 px-3 py-2.5 rounded-xl text-[15px] cursor-pointer text-left transition-colors`}
                       style={{
                         backgroundColor: isOver
-                          ? 'rgba(99, 102, 241, 0.18)'
+                          ? 'rgba(59, 130, 246, 0.2)'
                           : item.active
                             ? 'var(--surface-2)'
                             : 'transparent',
                         color: isOver || item.active ? 'var(--text-primary)' : 'var(--text-secondary)',
-                        borderLeft: item.active ? '2px solid var(--accent)' : '2px solid transparent',
+                        borderLeft: item.active ? '3px solid var(--accent)' : '3px solid transparent',
                         outline: isOver ? '1.5px dashed var(--accent)' : undefined
                       }}
                     >
-                      <span className="flex items-center gap-2.5 min-w-0">
+                      <span className="flex items-center gap-3 min-w-0">
                         <span className="shrink-0">{item.icon}</span>
                         {!collapsed && <span className="truncate">{isOver ? `Drop → ${item.label}` : item.label}</span>}
                       </span>
                       {!collapsed && item.badge !== undefined && item.badge > 0 && (
                         <span
-                          className="px-1.5 py-0.5 rounded-full text-[11px] font-medium"
+                          className="px-2 py-0.5 rounded-full text-xs font-semibold"
                           style={{ backgroundColor: 'var(--accent)', color: '#fff' }}
                         >
                           {item.badge}
@@ -472,7 +472,7 @@ export function Sidebar(props: SidebarProps) {
               <button
                 type="button"
                 onClick={() => props.onSelectModule(null)}
-                className="mb-1 px-1.5 text-[11px] cursor-pointer underline"
+                className="mb-1 px-1.5 text-xs cursor-pointer underline"
                 style={{ color: 'var(--accent)' }}
               >
                 Show all modules
@@ -517,11 +517,11 @@ export function Sidebar(props: SidebarProps) {
 
       {/* Dedicated Bottom-Left Dock: Sidekick Chat & Full-Screen Groups */}
       <div
-        className="mt-auto sticky bottom-0 p-2 border-t space-y-1.5"
+        className="mt-auto sticky bottom-0 p-3 border-t space-y-2"
         style={{ backgroundColor: 'var(--surface-1)', borderColor: 'var(--border)' }}
       >
         {!collapsed && (
-          <div className="px-1 text-[10px] uppercase tracking-wider font-semibold" style={{ color: 'var(--text-disabled)' }}>
+          <div className="px-1 text-xs uppercase tracking-wider font-semibold" style={{ color: 'var(--text-disabled)' }}>
             {props.simpleMode ? 'Chat' : 'Live Communication'}
           </div>
         )}
@@ -532,18 +532,18 @@ export function Sidebar(props: SidebarProps) {
             aria-label="Sidekick Chat"
             aria-pressed={props.sidekickChatOpen}
             title={props.simpleMode ? 'Chat with your AI & team assistant' : 'Sidekick Assistant Chat — bound to Wiki search, tasks, notes, whiteboard & DKG Sidekick'}
-            className="w-full flex items-center justify-between gap-2 px-2.5 py-1.5 rounded-[6px] border text-sm cursor-pointer transition-colors"
+            className="w-full flex items-center justify-between gap-2.5 px-3 py-2.5 rounded-xl border text-[15px] font-medium cursor-pointer transition-colors"
             style={{
               backgroundColor: props.sidekickChatOpen ? 'var(--surface-2)' : 'transparent',
-              borderColor: props.sidekickChatOpen ? 'rgba(139, 92, 246, 0.6)' : 'rgba(139, 92, 246, 0.32)',
+              borderColor: props.sidekickChatOpen ? 'rgba(139, 92, 246, 0.65)' : 'rgba(139, 92, 246, 0.36)',
               color: props.sidekickChatOpen ? 'var(--text-primary)' : 'var(--text-secondary)'
             }}
           >
             <span className="flex items-center gap-2.5 min-w-0">
               <span
                 aria-hidden="true"
-                className="w-1.5 h-1.5 rounded-full shrink-0"
-                style={{ backgroundColor: props.sidekickChatOpen ? '#a78bfa' : 'rgba(167, 139, 250, 0.7)' }}
+                className="w-2 h-2 rounded-full shrink-0"
+                style={{ backgroundColor: props.sidekickChatOpen ? '#a78bfa' : 'rgba(167, 139, 250, 0.8)' }}
               />
               {!collapsed && <span className="truncate">{props.simpleMode ? '💬 Quick Chat' : 'Sidekick Chat'}</span>}
             </span>
@@ -556,18 +556,18 @@ export function Sidebar(props: SidebarProps) {
           aria-label="Groups"
           aria-current={props.route.view === 'groups' ? 'page' : undefined}
           title={props.simpleMode ? 'Talk with your team in group chat rooms' : 'Groups — Full-screen team & AI agent rooms synced with DKG Sidekick E2EE Groups'}
-          className="w-full flex items-center justify-between gap-2 px-2.5 py-1.5 rounded-[6px] border text-sm cursor-pointer transition-colors"
+          className="w-full flex items-center justify-between gap-2.5 px-3 py-2.5 rounded-xl border text-[15px] font-medium cursor-pointer transition-colors"
           style={{
             backgroundColor: props.route.view === 'groups' ? 'var(--surface-2)' : 'transparent',
-            borderColor: props.route.view === 'groups' ? 'rgba(56, 189, 248, 0.6)' : 'rgba(56, 189, 248, 0.3)',
+            borderColor: props.route.view === 'groups' ? 'rgba(56, 189, 248, 0.65)' : 'rgba(56, 189, 248, 0.35)',
             color: props.route.view === 'groups' ? 'var(--text-primary)' : 'var(--text-secondary)'
           }}
         >
           <span className="flex items-center gap-2.5 min-w-0">
             <span
               aria-hidden="true"
-              className="w-1.5 h-1.5 rounded-full shrink-0"
-              style={{ backgroundColor: props.route.view === 'groups' ? '#38bdf8' : 'rgba(56, 189, 248, 0.7)' }}
+              className="w-2 h-2 rounded-full shrink-0"
+              style={{ backgroundColor: props.route.view === 'groups' ? '#38bdf8' : 'rgba(56, 189, 248, 0.8)' }}
             />
             {!collapsed && <span className="truncate">{props.simpleMode ? '👥 Team Rooms' : 'Groups'}</span>}
           </span>

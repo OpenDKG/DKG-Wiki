@@ -330,9 +330,8 @@ export function NotesGridView(props: NotesGridViewProps) {
             void reorderPinned(sourceId, note.id)
           }
         }}
-        className="rounded-[10px] border p-4 space-y-2.5 flex flex-col justify-between"
+        className="swarm-card rounded-2xl border p-5 space-y-3 flex flex-col justify-between"
         style={{
-          backgroundColor: 'var(--surface-1)',
           borderColor: pinned ? 'var(--accent)' : COLOR_SWATCH[noteColor] ?? 'var(--border)'
         }}
       >
@@ -349,10 +348,10 @@ export function NotesGridView(props: NotesGridViewProps) {
                     className="cursor-pointer"
                   />
                 )}
-                <h3 className="text-sm font-semibold truncate">{note.title || note.key}</h3>
+                <h3 className="text-base font-semibold truncate">{note.title || note.key}</h3>
               </div>
               {!props.simpleMode && (
-                <div className="flex flex-wrap items-center gap-1.5 text-[10px]" style={{ color: 'var(--text-disabled)' }}>
+                <div className="flex flex-wrap items-center gap-1.5 text-xs" style={{ color: 'var(--text-disabled)' }}>
                   <span
                     className="px-1.5 py-0.2 rounded border"
                     style={{
@@ -383,7 +382,7 @@ export function NotesGridView(props: NotesGridViewProps) {
                     disabled={busy || pinnedIdx === 0}
                     onClick={() => void reorderPinned(note.id, pinnedNotes[pinnedIdx - 1]!.id)}
                     aria-label={`Move ${note.title || note.key} earlier`}
-                    className="px-1.5 py-0.5 rounded border text-[11px] cursor-pointer disabled:opacity-40"
+                    className="px-1.5 py-0.5 rounded border text-xs cursor-pointer disabled:opacity-40"
                     style={{ borderColor: 'var(--border)', color: 'var(--text-secondary)' }}
                   >
                     ←
@@ -393,7 +392,7 @@ export function NotesGridView(props: NotesGridViewProps) {
                     disabled={busy || pinnedIdx === pinnedNotes.length - 1}
                     onClick={() => void reorderPinned(note.id, pinnedNotes[pinnedIdx + 1]!.id)}
                     aria-label={`Move ${note.title || note.key} later`}
-                    className="px-1.5 py-0.5 rounded border text-[11px] cursor-pointer disabled:opacity-40"
+                    className="px-1.5 py-0.5 rounded border text-xs cursor-pointer disabled:opacity-40"
                     style={{ borderColor: 'var(--border)', color: 'var(--text-secondary)' }}
                   >
                     →
@@ -415,7 +414,7 @@ export function NotesGridView(props: NotesGridViewProps) {
             </div>
           </div>
           {!props.simpleMode && note.structuredMeta?.tldr && (
-            <p className="text-[11px] italic" style={{ color: 'var(--text-disabled)' }}>
+            <p className="text-xs italic" style={{ color: 'var(--text-disabled)' }}>
               {note.structuredMeta.tldr}
             </p>
           )}
@@ -425,14 +424,14 @@ export function NotesGridView(props: NotesGridViewProps) {
             </p>
           )}
           {!props.simpleMode && keyFacts.length > 0 && (
-            <ul className="space-y-0.5 pl-4 list-disc text-[11px]" style={{ color: 'var(--text-secondary)' }}>
+            <ul className="space-y-0.5 pl-4 list-disc text-xs" style={{ color: 'var(--text-secondary)' }}>
               {keyFacts.map((fact, idx) => (
                 <li key={idx}>{fact}</li>
               ))}
             </ul>
           )}
           {!props.simpleMode && actionItems.length > 0 && (
-            <ul className="space-y-0.5 text-[11px]" style={{ color: 'var(--text-secondary)' }}>
+            <ul className="space-y-0.5 text-xs" style={{ color: 'var(--text-secondary)' }}>
               {actionItems.map((item, idx) => (
                 <li key={idx} className="font-mono">
                   [{item.done ? 'x' : ' '}] {item.text}
@@ -442,7 +441,7 @@ export function NotesGridView(props: NotesGridViewProps) {
           )}
         </div>
 
-        <div className="flex flex-col gap-1.5 pt-2 border-t text-[11px] min-w-0" style={{ borderColor: 'var(--border)' }}>
+        <div className="flex flex-col gap-1.5 pt-2 border-t text-xs min-w-0" style={{ borderColor: 'var(--border)' }}>
           {!props.simpleMode && mergedTags.length > 0 && (
             <div className="flex flex-wrap gap-1 min-w-0">
               {mergedTags.map((tag) => (
@@ -562,11 +561,11 @@ export function NotesGridView(props: NotesGridViewProps) {
   }
 
   return (
-    <section className="w-full p-5 space-y-5">
-      <div className="flex flex-wrap items-center justify-between gap-3">
+    <section className="w-full p-6 space-y-5">
+      <div className="flex flex-wrap items-center justify-between gap-4">
         <div>
-          <h1 className="text-xl font-semibold">{props.simpleMode ? '📝 My Notes' : 'Smart Notes'}</h1>
-          <p className="text-xs" style={{ color: 'var(--text-secondary)' }}>
+          <h1 className="text-2xl font-bold tracking-tight">{props.simpleMode ? '📝 My Notes' : 'Smart Notes'}</h1>
+          <p className="text-sm mt-0.5" style={{ color: 'var(--text-secondary)' }}>
             {props.simpleMode
               ? 'Write down quick ideas, lists, or reminders. Turn any note into a Task or Page in one click.'
               : 'Quick thoughts, DKG Sidekick captures, pinned cards, and tagged references. Select multiple notes for bulk triage or drop them onto Whiteboards.'}
@@ -584,7 +583,7 @@ export function NotesGridView(props: NotesGridViewProps) {
               if (next.trim() && sortMode === 'pinned') setSortMode('relevance')
             }}
             placeholder="Search notes…"
-            className="rounded-[6px] border px-2.5 py-1 text-xs"
+            className="rounded-xl border px-3.5 py-2 text-sm"
             style={{ backgroundColor: 'var(--surface-2)', borderColor: 'var(--border)', color: 'var(--text-primary)' }}
           />
           {!props.simpleMode && (

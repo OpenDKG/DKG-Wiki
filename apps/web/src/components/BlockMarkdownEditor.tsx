@@ -296,7 +296,7 @@ export function MarkdownPreview({
           style={{ backgroundColor: 'var(--bg)', borderColor: 'var(--border)' }}
         >
           {lang && (
-            <div className="text-[10px] uppercase mb-1" style={{ color: 'var(--text-disabled)' }}>
+            <div className="text-xs uppercase mb-1" style={{ color: 'var(--text-disabled)' }}>
               {lang}
             </div>
           )}
@@ -410,7 +410,7 @@ export function MarkdownPreview({
               backgroundColor: 'var(--surface-1)'
             }}
           >
-            <div className="font-semibold uppercase tracking-wide text-[11px]">{kind}</div>
+            <div className="font-semibold uppercase tracking-wide text-xs">{kind}</div>
             {rest.map((ql, idx) => (
               <p key={idx}>
                 {renderInlineMarkdown(ql, `${k}-${idx}`, onOpenWikiLink, anchored, activeAnnotationId, onSelectAnnotation)}
@@ -1363,7 +1363,7 @@ export function BlockMarkdownEditor(props: BlockMarkdownEditorProps) {
                 className="absolute left-2 bottom-2 z-20 w-72 rounded-[8px] border p-1 shadow-lg space-y-0.5"
                 style={{ backgroundColor: 'var(--surface-1)', borderColor: 'var(--border)' }}
               >
-                <div className="px-2 py-0.5 text-[10px] uppercase tracking-wider" style={{ color: 'var(--text-disabled)' }}>
+                <div className="px-2 py-0.5 text-xs uppercase tracking-wider" style={{ color: 'var(--text-disabled)' }}>
                   Insert block
                 </div>
                 {filteredSlashCommands.map((cmd, idx) => (
@@ -1380,7 +1380,7 @@ export function BlockMarkdownEditor(props: BlockMarkdownEditorProps) {
                     }}
                   >
                     <span className="font-medium">{cmd.label}</span>
-                    <span className="text-[11px] truncate" style={{ color: 'var(--text-secondary)' }}>
+                    <span className="text-xs truncate" style={{ color: 'var(--text-secondary)' }}>
                       {cmd.description}
                     </span>
                   </button>
@@ -1395,7 +1395,7 @@ export function BlockMarkdownEditor(props: BlockMarkdownEditorProps) {
                 className="absolute left-2 bottom-2 z-30 w-80 rounded-[8px] border p-1 shadow-lg space-y-0.5"
                 style={{ backgroundColor: 'var(--surface-1)', borderColor: 'var(--border)' }}
               >
-                <div className="px-2 py-0.5 text-[10px] uppercase tracking-wider" style={{ color: 'var(--text-disabled)' }}>
+                <div className="px-2 py-0.5 text-xs uppercase tracking-wider" style={{ color: 'var(--text-disabled)' }}>
                   Link workspace node
                 </div>
                 {entitySuggestions.length === 0 ? (
@@ -1417,7 +1417,7 @@ export function BlockMarkdownEditor(props: BlockMarkdownEditorProps) {
                       }}
                     >
                       <span className="truncate font-medium">{node.title || node.key}</span>
-                      <span className="text-[11px] font-mono shrink-0" style={{ color: 'var(--text-secondary)' }}>
+                      <span className="text-xs font-mono shrink-0" style={{ color: 'var(--text-secondary)' }}>
                         {node.key}
                       </span>
                     </button>

@@ -255,30 +255,30 @@ export function AuthGate({ onAuthenticate }: AuthGateProps) {
 
   return (
     <div
-      className="min-h-screen flex items-center justify-center p-4 sm:p-6 swarm-auth-backdrop"
+      className="min-h-screen flex items-center justify-center p-5 sm:p-8 swarm-auth-backdrop"
       style={{ color: 'var(--text-primary)' }}
     >
-      <div className="w-full max-w-md space-y-3">
-        <div className="flex items-center justify-center gap-2.5 select-none">
-          <svg width="28" height="28" viewBox="0 0 32 32" fill="none" aria-hidden="true">
-            <rect width="32" height="32" rx="8" fill="#111827" stroke="#3B82F6" strokeOpacity="0.55" />
+      <div className="w-full max-w-lg space-y-4">
+        <div className="flex items-center justify-center gap-3 select-none">
+          <svg width="36" height="36" viewBox="0 0 32 32" fill="none" aria-hidden="true">
+            <rect width="32" height="32" rx="8" fill="#111827" stroke="#3B82F6" strokeOpacity="0.6" />
             <circle cx="16" cy="9" r="3" fill="#22D3EE" />
             <circle cx="9.5" cy="21" r="3" fill="#3B82F6" />
             <circle cx="22.5" cy="21" r="3" fill="#3B82F6" />
-            <path d="M16 12L10.9 18.5M16 12L21.1 18.5M12.5 21H19.5" stroke="#93C5FD" strokeWidth="1.6" strokeLinecap="round" />
+            <path d="M16 12L10.9 18.5M16 12L21.1 18.5M12.5 21H19.5" stroke="#93C5FD" strokeWidth="1.7" strokeLinecap="round" />
           </svg>
-          <span className="text-sm font-semibold tracking-tight" style={{ color: 'var(--text-primary)' }}>
+          <span className="text-xl font-bold tracking-tight" style={{ color: 'var(--text-primary)' }}>
             DKG Swarm
           </span>
           <span
-            className="text-[10px] font-semibold uppercase tracking-wider px-1.5 py-0.5 rounded-full border"
-            style={{ color: 'var(--cyan)', borderColor: 'rgba(34, 211, 238, 0.35)', backgroundColor: 'rgba(34, 211, 238, 0.08)' }}
+            className="text-xs font-semibold uppercase tracking-wider px-2.5 py-0.5 rounded-full border"
+            style={{ color: 'var(--cyan)', borderColor: 'rgba(34, 211, 238, 0.4)', backgroundColor: 'rgba(34, 211, 238, 0.1)' }}
           >
             OpenDKG
           </span>
         </div>
 
-        <div className="w-full rounded-2xl border p-6 sm:p-7 swarm-auth-card">
+        <div className="w-full rounded-2xl border p-7 sm:p-8 swarm-auth-card">
         {created ? (
           <div className="space-y-4">
             <div>
@@ -439,23 +439,23 @@ export function AuthGate({ onAuthenticate }: AuthGateProps) {
           </>
         ) : (
           <>
-            <div className="mb-4">
+            <div className="mb-5">
               <div className="text-xs uppercase tracking-wider font-semibold" style={{ color: 'var(--accent)' }}>
                 DKG Swarm
               </div>
-              <h1 className="text-xl font-semibold mt-1">
+              <h1 className="text-2xl font-bold mt-1 tracking-tight">
                 {mode === 'register' ? 'Create your account' : 'Sign in to your workspace'}
               </h1>
-              <p className="text-xs mt-1" style={{ color: 'var(--text-secondary)' }}>
+              <p className="text-sm mt-1.5 leading-relaxed" style={{ color: 'var(--text-secondary)' }}>
                 {mode === 'register'
-                  ? 'Register permanently on this workspace (anchored to DKG identity provenance — works standalone without Sidekick).'
-                  : 'Sign in with your username & password, or use an access token for CLI & AI agents.'}
+                  ? 'Pick a username and password to join the shared workspace for people and AI agents.'
+                  : 'Sign in with your username and password, or paste an access token for CLI or AI tools.'}
               </p>
             </div>
 
             {/* Clean Mode Tabs */}
             <div
-              className="grid grid-cols-2 rounded-[8px] border p-0.5 mb-4"
+              className="grid grid-cols-2 rounded-xl border p-1 mb-5"
               style={{ backgroundColor: 'var(--surface-2)', borderColor: 'var(--border)' }}
             >
               <button
@@ -464,7 +464,7 @@ export function AuthGate({ onAuthenticate }: AuthGateProps) {
                   setError(null)
                   setMode('signin')
                 }}
-                className="rounded-[6px] py-1.5 text-xs font-medium cursor-pointer"
+                className="rounded-lg py-2.5 text-sm font-semibold cursor-pointer"
                 style={{
                   backgroundColor: mode === 'signin' ? 'var(--accent)' : 'transparent',
                   color: mode === 'signin' ? '#ffffff' : 'var(--text-secondary)'
@@ -478,7 +478,7 @@ export function AuthGate({ onAuthenticate }: AuthGateProps) {
                   setError(null)
                   setMode('register')
                 }}
-                className="rounded-[6px] py-1.5 text-xs font-medium cursor-pointer"
+                className="rounded-lg py-2.5 text-sm font-semibold cursor-pointer"
                 style={{
                   backgroundColor: mode === 'register' ? 'var(--accent)' : 'transparent',
                   color: mode === 'register' ? '#ffffff' : 'var(--text-secondary)'
@@ -489,18 +489,18 @@ export function AuthGate({ onAuthenticate }: AuthGateProps) {
             </div>
 
             {mode === 'register' ? (
-              <form onSubmit={submitRegister} className="space-y-3">
+              <form onSubmit={submitRegister} className="space-y-4">
                 {inviteToken.trim() && (
                   <div
-                    className="rounded-[6px] border px-3 py-2 text-xs font-medium"
+                    className="rounded-xl border px-4 py-3 text-sm font-medium"
                     style={{ borderColor: 'var(--success)', color: 'var(--success)', backgroundColor: 'var(--surface-2)' }}
                   >
                     Public Swarm Invite Active — pick a username &amp; password to join DKG Swarm.
                   </div>
                 )}
                 <div>
-                  <label htmlFor="reg-invite" className="block text-xs font-medium mb-1">
-                    Invite Code <span style={{ color: 'var(--text-disabled)' }}>(required for private workspaces)</span>
+                  <label htmlFor="reg-invite" className="block text-sm font-medium mb-1.5">
+                    Invite Code <span className="text-xs font-normal" style={{ color: 'var(--text-disabled)' }}>(required for private workspaces)</span>
                   </label>
                   <input
                     id="reg-invite"
@@ -508,12 +508,12 @@ export function AuthGate({ onAuthenticate }: AuthGateProps) {
                     value={inviteToken}
                     onChange={(event) => setInviteToken(event.target.value)}
                     placeholder="inv_... (paste invite code or open invite link)"
-                    className="w-full rounded-[6px] border px-3 py-2 text-xs font-mono outline-none"
+                    className="w-full rounded-xl border px-3.5 py-2.5 text-sm font-mono outline-none"
                     style={{ backgroundColor: 'var(--surface-2)', borderColor: 'var(--border)', color: 'var(--text-primary)' }}
                   />
                 </div>
                 <div>
-                  <label htmlFor="reg-username" className="block text-xs font-medium mb-1">
+                  <label htmlFor="reg-username" className="block text-sm font-medium mb-1.5">
                     Username
                   </label>
                   <input
@@ -523,12 +523,12 @@ export function AuthGate({ onAuthenticate }: AuthGateProps) {
                     onChange={(event) => setUsername(event.target.value)}
                     placeholder="alex (or @alex)"
                     autoComplete="username"
-                    className="w-full rounded-[6px] border px-3 py-2 text-sm outline-none"
+                    className="w-full rounded-xl border px-3.5 py-2.5 text-base outline-none"
                     style={{ backgroundColor: 'var(--surface-2)', borderColor: 'var(--border)', color: 'var(--text-primary)' }}
                   />
                   {username.trim().length >= 3 && (
                     <div
-                      className="text-[11px] mt-1"
+                      className="text-xs mt-1.5"
                       style={{
                         color: handleCheck.checking
                           ? 'var(--text-disabled)'
@@ -543,7 +543,7 @@ export function AuthGate({ onAuthenticate }: AuthGateProps) {
                         ? 'Checking global OpenDKG handle availability…'
                         : handleCheck.available === true
                           ? handleCheck.globalChecked
-                            ? '✓ Available globally on OpenDKG (Wiki + Sidekick)'
+                            ? '✓ Available globally on OpenDKG (Swarm + Sidekick)'
                             : '✓ Available locally'
                           : handleCheck.available === false
                             ? `✗ ${handleCheck.reason ?? 'Username already taken'}`
@@ -552,7 +552,7 @@ export function AuthGate({ onAuthenticate }: AuthGateProps) {
                   )}
                 </div>
                 <div>
-                  <label htmlFor="reg-display" className="block text-xs font-medium mb-1">
+                  <label htmlFor="reg-display" className="block text-sm font-medium mb-1.5">
                     Display Name (optional)
                   </label>
                   <input
@@ -561,12 +561,12 @@ export function AuthGate({ onAuthenticate }: AuthGateProps) {
                     value={displayName}
                     onChange={(event) => setDisplayName(event.target.value)}
                     placeholder="Alex Mercer"
-                    className="w-full rounded-[6px] border px-3 py-2 text-sm outline-none"
+                    className="w-full rounded-xl border px-3.5 py-2.5 text-base outline-none"
                     style={{ backgroundColor: 'var(--surface-2)', borderColor: 'var(--border)', color: 'var(--text-primary)' }}
                   />
                 </div>
                 <div>
-                  <label htmlFor="reg-password" className="block text-xs font-medium mb-1">
+                  <label htmlFor="reg-password" className="block text-sm font-medium mb-1.5">
                     Password (min 6 characters)
                   </label>
                   <input
@@ -576,7 +576,7 @@ export function AuthGate({ onAuthenticate }: AuthGateProps) {
                     onChange={(event) => setPassword(event.target.value)}
                     placeholder="••••••••"
                     autoComplete="new-password"
-                    className="w-full rounded-[6px] border px-3 py-2 text-sm outline-none"
+                    className="w-full rounded-xl border px-3.5 py-2.5 text-base outline-none"
                     style={{ backgroundColor: 'var(--surface-2)', borderColor: 'var(--border)', color: 'var(--text-primary)' }}
                   />
                 </div>
@@ -584,7 +584,7 @@ export function AuthGate({ onAuthenticate }: AuthGateProps) {
                 {error && (
                   <div
                     role="alert"
-                    className="rounded-[6px] border px-3 py-2 text-xs"
+                    className="rounded-xl border px-4 py-3 text-sm"
                     style={{ borderColor: 'var(--danger)', color: 'var(--danger)', backgroundColor: 'var(--surface-2)' }}
                   >
                     {error}
@@ -594,17 +594,17 @@ export function AuthGate({ onAuthenticate }: AuthGateProps) {
                 <button
                   type="submit"
                   disabled={busy}
-                  className="w-full rounded-[6px] px-4 py-2 text-sm font-medium text-white disabled:opacity-60 cursor-pointer"
+                  className="w-full rounded-xl px-4 py-3 text-base font-semibold text-white disabled:opacity-60 cursor-pointer"
                   style={{ backgroundColor: 'var(--accent)' }}
                 >
                   {busy ? 'Creating account…' : 'Create Account & Join'}
                 </button>
               </form>
             ) : (
-              <div className="space-y-4">
-                <form onSubmit={submitPasswordLogin} className="space-y-3">
+              <div className="space-y-5">
+                <form onSubmit={submitPasswordLogin} className="space-y-4">
                   <div>
-                    <label htmlFor="login-username" className="block text-xs font-medium mb-1">
+                    <label htmlFor="login-username" className="block text-sm font-medium mb-1.5">
                       Username
                     </label>
                     <input
@@ -614,12 +614,12 @@ export function AuthGate({ onAuthenticate }: AuthGateProps) {
                       onChange={(event) => setUsername(event.target.value)}
                       placeholder="alex"
                       autoComplete="username"
-                      className="w-full rounded-[6px] border px-3 py-2 text-sm outline-none"
+                      className="w-full rounded-xl border px-3.5 py-2.5 text-base outline-none"
                       style={{ backgroundColor: 'var(--surface-2)', borderColor: 'var(--border)', color: 'var(--text-primary)' }}
                     />
                   </div>
                   <div>
-                    <label htmlFor="login-password" className="block text-xs font-medium mb-1">
+                    <label htmlFor="login-password" className="block text-sm font-medium mb-1.5">
                       Password
                     </label>
                     <input
@@ -629,29 +629,29 @@ export function AuthGate({ onAuthenticate }: AuthGateProps) {
                       onChange={(event) => setPassword(event.target.value)}
                       placeholder="••••••••"
                       autoComplete="current-password"
-                      className="w-full rounded-[6px] border px-3 py-2 text-sm outline-none"
+                      className="w-full rounded-xl border px-3.5 py-2.5 text-base outline-none"
                       style={{ backgroundColor: 'var(--surface-2)', borderColor: 'var(--border)', color: 'var(--text-primary)' }}
                     />
                   </div>
                   <button
                     type="submit"
                     disabled={busy}
-                    className="w-full rounded-[6px] px-4 py-2 text-sm font-medium text-white disabled:opacity-60 cursor-pointer"
+                    className="w-full rounded-xl px-4 py-3 text-base font-semibold text-white disabled:opacity-60 cursor-pointer"
                     style={{ backgroundColor: 'var(--accent)' }}
                   >
                     {busy ? 'Signing in…' : 'Sign In'}
                   </button>
                 </form>
 
-                <div className="flex items-center gap-2 text-[11px]" style={{ color: 'var(--text-disabled)' }}>
+                <div className="flex items-center gap-3 text-xs" style={{ color: 'var(--text-disabled)' }}>
                   <div className="flex-1 h-px" style={{ backgroundColor: 'var(--border)' }} />
                   <span>or use Access Token (CLI / Agent)</span>
                   <div className="flex-1 h-px" style={{ backgroundColor: 'var(--border)' }} />
                 </div>
 
-                <form onSubmit={submitTokenSignIn} className="space-y-2.5">
+                <form onSubmit={submitTokenSignIn} className="space-y-3">
                   <div>
-                    <label htmlFor="opendkg-token" className="block text-xs font-medium mb-1">
+                    <label htmlFor="opendkg-token" className="block text-sm font-medium mb-1.5">
                       Access Token
                     </label>
                     <input
@@ -661,7 +661,7 @@ export function AuthGate({ onAuthenticate }: AuthGateProps) {
                       onChange={(event) => setToken(event.target.value)}
                       placeholder="opd_..."
                       autoComplete="off"
-                      className="w-full rounded-[6px] border px-3 py-1.5 text-sm font-mono outline-none"
+                      className="w-full rounded-xl border px-3.5 py-2.5 text-sm font-mono outline-none"
                       style={{ backgroundColor: 'var(--surface-2)', borderColor: 'var(--border)', color: 'var(--text-primary)' }}
                     />
                   </div>
@@ -669,7 +669,7 @@ export function AuthGate({ onAuthenticate }: AuthGateProps) {
                   {error && (
                     <div
                       role="alert"
-                      className="rounded-[6px] border px-3 py-2 text-xs"
+                      className="rounded-xl border px-4 py-3 text-sm"
                       style={{ borderColor: 'var(--danger)', color: 'var(--danger)', backgroundColor: 'var(--surface-2)' }}
                     >
                       {error}
@@ -679,7 +679,7 @@ export function AuthGate({ onAuthenticate }: AuthGateProps) {
                   <button
                     type="submit"
                     disabled={busy}
-                    className="w-full rounded-[6px] border px-4 py-1.5 text-xs font-medium disabled:opacity-60 cursor-pointer"
+                    className="w-full rounded-xl border px-4 py-2.5 text-sm font-semibold disabled:opacity-60 cursor-pointer"
                     style={{
                       borderColor: 'var(--border)',
                       backgroundColor: 'var(--surface-2)',

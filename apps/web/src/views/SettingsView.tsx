@@ -311,10 +311,10 @@ export function SettingsView(props: SettingsViewProps) {
   }
 
   return (
-    <section className="w-full p-5 space-y-6">
+    <section className="w-full p-6 space-y-6">
       <div>
-        <h1 className="text-xl font-semibold">Workspace Settings</h1>
-        <p className="text-xs mt-0.5" style={{ color: 'var(--text-secondary)' }}>
+        <h1 className="text-2xl font-bold tracking-tight">Workspace Settings</h1>
+        <p className="text-sm mt-0.5" style={{ color: 'var(--text-secondary)' }}>
           Members, invitations, agent identities, GitHub links, and module summaries.
         </p>
       </div>
@@ -341,7 +341,7 @@ export function SettingsView(props: SettingsViewProps) {
           </div>
           {props.currentRole && (
             <span
-              className="px-2 py-0.5 rounded-full text-[11px] font-semibold border"
+              className="px-2 py-0.5 rounded-full text-xs font-semibold border"
               style={{
                 borderColor: props.currentRole === 'owner' ? '#f59e0b' : props.currentRole === 'admin' ? 'var(--accent)' : 'var(--border)',
                 color: props.currentRole === 'owner' ? '#fbbf24' : props.currentRole === 'admin' ? 'var(--accent)' : 'var(--text-secondary)'
@@ -509,7 +509,7 @@ export function SettingsView(props: SettingsViewProps) {
                   <div className="flex items-center gap-2 min-w-0">
                     <strong className="truncate">{ws.name}</strong>
                     <span
-                      className="px-1.5 py-0.5 rounded text-[10px] font-semibold border shrink-0"
+                      className="px-1.5 py-0.5 rounded text-xs font-semibold border shrink-0"
                       style={{
                         borderColor: isPublic ? 'var(--success)' : 'var(--border)',
                         color: isPublic ? 'var(--success)' : 'var(--text-secondary)'
@@ -518,14 +518,14 @@ export function SettingsView(props: SettingsViewProps) {
                       {isPublic ? '🌐 Public' : '🔒 Private'}
                     </span>
                     {typeof ws.onlineCount === 'number' && ws.onlineCount > 0 && (
-                      <span className="text-[11px]" style={{ color: 'var(--success)' }}>
+                      <span className="text-xs" style={{ color: 'var(--success)' }}>
                         ● {ws.onlineCount} online
                       </span>
                     )}
                   </div>
                   <div className="flex items-center gap-1.5">
                     {isCurrent ? (
-                      <span className="px-2 py-0.5 rounded text-[11px] font-medium" style={{ color: 'var(--accent)' }}>
+                      <span className="px-2 py-0.5 rounded text-xs font-medium" style={{ color: 'var(--accent)' }}>
                         Active
                       </span>
                     ) : ws.isMember === false ? (
@@ -730,13 +730,13 @@ export function SettingsView(props: SettingsViewProps) {
                   />
                   <strong>{m.displayName}</strong>
                   <span
-                    className="text-[10px]"
+                    className="text-xs"
                     style={{ color: m.online ? 'var(--success)' : 'var(--text-disabled)' }}
                   >
                     {m.online ? 'Online' : 'Offline'}
                   </span>
                   <span
-                    className="px-1.5 py-0.5 rounded text-[10px] font-semibold border"
+                    className="px-1.5 py-0.5 rounded text-xs font-semibold border"
                     style={{
                       borderColor: isTargetOwner ? '#f59e0b' : m.role === 'admin' ? 'var(--accent)' : 'var(--border)',
                       color: isTargetOwner ? '#fbbf24' : m.role === 'admin' ? 'var(--accent)' : 'var(--text-secondary)'
@@ -836,7 +836,7 @@ export function SettingsView(props: SettingsViewProps) {
                   <div className="font-semibold" style={{ color: 'var(--success)' }}>
                     🎟️ Invite Ready — send to a teammate or paste directly to an AI agent:
                   </div>
-                  <div className="font-mono text-[11px] break-all p-2 rounded border" style={{ borderColor: 'var(--border)', backgroundColor: 'var(--surface-1)' }}>
+                  <div className="font-mono text-xs break-all p-2 rounded border" style={{ borderColor: 'var(--border)', backgroundColor: 'var(--surface-1)' }}>
                     {inviteLink}
                   </div>
                   <div className="flex flex-wrap gap-2">
@@ -1024,7 +1024,7 @@ export function SettingsView(props: SettingsViewProps) {
                       </button>
                     </form>
                   )}
-                  <div className="text-[11px]" style={{ color: 'var(--text-secondary)' }}>
+                  <div className="text-xs" style={{ color: 'var(--text-secondary)' }}>
                     Last heartbeat:{' '}
                     {agent.lastHeartbeatAt ? new Date(agent.lastHeartbeatAt).toLocaleString() : 'never'}
                     {agent.currentTaskId ? ` · Task: ${agent.currentTaskId}` : ''}

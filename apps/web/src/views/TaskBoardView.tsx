@@ -247,24 +247,24 @@ export function TaskBoardView(props: TaskBoardViewProps) {
   })
 
   return (
-    <section className="w-full p-5 space-y-4">
-      <div className="flex flex-wrap items-center justify-between gap-3">
+    <section className="w-full p-6 space-y-5">
+      <div className="flex flex-wrap items-center justify-between gap-4">
         <div>
-          <h1 className="text-xl font-semibold">{props.simpleMode ? '✅ My Tasks' : 'Task Board'}</h1>
-          <p className="text-xs" style={{ color: 'var(--text-secondary)' }}>
+          <h1 className="text-2xl font-bold tracking-tight">{props.simpleMode ? '✅ My Tasks' : 'Task Board'}</h1>
+          <p className="text-sm mt-0.5" style={{ color: 'var(--text-secondary)' }}>
             {props.simpleMode
               ? 'Add a task, drag it to Doing, and click ✓ Done when finished.'
               : 'Drag tasks between columns, click ✓ Done when finished, or assign work to teammates and AI.'}
           </p>
         </div>
 
-        <form onSubmit={(e) => void createTask(e)} className="flex flex-wrap items-center gap-2">
+        <form onSubmit={(e) => void createTask(e)} className="flex flex-wrap items-center gap-2.5">
           <input
             type="text"
             value={title}
             onChange={(e) => setTitle(e.target.value)}
             placeholder={props.simpleMode ? 'What needs to be done?' : 'New task title…'}
-            className="rounded-[6px] border px-2.5 py-1.5 text-xs"
+            className="rounded-xl border px-3.5 py-2 text-sm min-w-[220px]"
             style={{ backgroundColor: 'var(--surface-2)', borderColor: 'var(--border)', color: 'var(--text-primary)' }}
           />
           {!props.simpleMode && (
@@ -273,14 +273,14 @@ export function TaskBoardView(props: TaskBoardViewProps) {
               value={criteria}
               onChange={(e) => setCriteria(e.target.value)}
               placeholder="Acceptance criteria (optional)…"
-              className="rounded-[6px] border px-2.5 py-1.5 text-xs"
+              className="rounded-xl border px-3.5 py-2 text-sm min-w-[220px]"
               style={{ backgroundColor: 'var(--surface-2)', borderColor: 'var(--border)', color: 'var(--text-primary)' }}
             />
           )}
           <button
             type="submit"
             disabled={busy}
-            className="px-3 py-1.5 rounded-[6px] text-xs font-medium text-white cursor-pointer"
+            className="px-4 py-2 rounded-xl text-sm font-semibold text-white cursor-pointer"
             style={{ backgroundColor: 'var(--accent)' }}
           >
             {props.simpleMode ? '+ Add Task' : 'Create task'}
@@ -416,7 +416,7 @@ export function TaskBoardView(props: TaskBoardViewProps) {
               {filteredTasks.map((task) => (
                 <tr key={task.id} className="border-b" style={{ borderColor: 'var(--border)' }}>
                   <td className="px-3 py-2 font-medium">{task.title}</td>
-                  <td className="px-3 py-2 font-mono uppercase text-[11px]">{task.status.replace('_', ' ')}</td>
+                  <td className="px-3 py-2 font-mono uppercase text-xs">{task.status.replace('_', ' ')}</td>
                   <td className="px-3 py-2">
                     <PrincipalBadge
                       principalId={(typeof task.meta.assignee === 'string' && task.meta.assignee) || task.leaseOwner}
@@ -529,24 +529,23 @@ export function TaskBoardView(props: TaskBoardViewProps) {
                   void transition(taskId, col)
                 }
               }}
-              className={`${props.simpleMode || !allColumns ? 'min-w-0' : 'w-[272px] shrink-0'} max-h-[72vh] flex flex-col rounded-[10px] border p-3 space-y-2.5 transition-colors overflow-hidden`}
+              className={`${props.simpleMode || !allColumns ? 'min-w-0' : 'w-[300px] shrink-0'} max-h-[75vh] flex flex-col rounded-2xl border p-4 space-y-3 transition-colors overflow-hidden swarm-card`}
               style={{
-                backgroundColor: 'var(--surface-1)',
                 borderColor: isDropTarget ? 'var(--accent)' : 'var(--border)',
-                boxShadow: isDropTarget ? '0 0 0 1px var(--accent)' : undefined
+                boxShadow: isDropTarget ? '0 0 0 2px var(--accent)' : undefined
               }}
             >
-              <div className="flex items-center justify-between text-xs font-semibold uppercase tracking-wider shrink-0" style={{ color: 'var(--text-secondary)' }}>
+              <div className="flex items-center justify-between text-sm font-bold uppercase tracking-wider shrink-0" style={{ color: 'var(--text-secondary)' }}>
                 <span>{colTitle}</span>
-                <span className="px-1.5 py-0.5 rounded-full text-[10px]" style={{ backgroundColor: 'var(--surface-2)' }}>{items.length}</span>
+                <span className="px-2.5 py-0.5 rounded-full text-xs font-semibold" style={{ backgroundColor: 'var(--surface-2)', color: 'var(--text-primary)' }}>{items.length}</span>
               </div>
 
               {items.length === 0 ? (
-                <p className="text-xs py-2" style={{ color: 'var(--text-disabled)' }}>
+                <p className="text-sm py-3" style={{ color: 'var(--text-disabled)' }}>
                   Empty
                 </p>
               ) : (
-                <div className="space-y-2 overflow-y-auto overflow-x-hidden pr-1 flex-1 min-h-0">
+                <div className="space-y-2.5 overflow-y-auto overflow-x-hidden pr-1 flex-1 min-h-0">
                   {items.map((task) => (
                     <div
                       key={task.id}
@@ -560,14 +559,14 @@ export function TaskBoardView(props: TaskBoardViewProps) {
                           body: task.body || task.title
                         })
                       }}
-                      className="rounded-[6px] border p-2.5 space-y-2 text-xs cursor-grab active:cursor-grabbing min-w-0 overflow-hidden"
+                      className="rounded-xl border p-4 space-y-2.5 text-sm cursor-grab active:cursor-grabbing min-w-0 overflow-hidden"
                       style={{ backgroundColor: 'var(--surface-2)', borderColor: 'var(--border)' }}
                     >
-                      <div className="flex flex-wrap items-center justify-between gap-1">
-                        <div className="font-medium">{task.title}</div>
+                      <div className="flex flex-wrap items-center justify-between gap-1.5">
+                        <div className="font-semibold text-[15.5px] leading-snug">{task.title}</div>
                         {typeof task.meta.parentTaskId === 'string' && task.meta.parentTaskId && (
                           <span
-                            className="px-1.5 py-0.5 rounded border text-[10px]"
+                            className="px-2 py-0.5 rounded-full border text-xs"
                             style={{ borderColor: 'var(--border)', color: 'var(--text-secondary)' }}
                           >
                             Subtask
@@ -579,9 +578,9 @@ export function TaskBoardView(props: TaskBoardViewProps) {
                           task.leaseOwner ||
                           (typeof task.meta.assignee === 'string' && task.meta.assignee ? task.meta.assignee : null)
                         return (
-                          <div className="flex flex-wrap items-center gap-1.5 text-[11px] min-w-0">
+                          <div className="flex flex-wrap items-center gap-1.5 text-xs min-w-0">
                             <span
-                              className="inline-flex flex-wrap items-center gap-1 px-2 py-0.5 rounded-[8px] border font-medium max-w-full break-words"
+                              className="inline-flex flex-wrap items-center gap-1.5 px-2.5 py-1 rounded-full border font-medium max-w-full break-words"
                               style={{
                                 borderColor: activeOwnerId ? 'var(--accent)' : 'var(--border)',
                                 backgroundColor: activeOwnerId ? 'rgba(99, 102, 241, 0.12)' : 'var(--surface-1)',

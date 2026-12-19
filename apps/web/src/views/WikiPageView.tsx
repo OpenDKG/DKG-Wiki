@@ -41,7 +41,7 @@ function TreeBranch({
             <button
               type="button"
               onClick={() => onSelect(entry.node.key)}
-              className="w-full text-left px-2 py-1 rounded-[6px] text-xs truncate cursor-pointer"
+              className="w-full text-left px-3 py-2 rounded-lg text-sm truncate cursor-pointer"
               style={{
                 backgroundColor: active ? 'var(--surface-2)' : 'transparent',
                 color: active ? 'var(--accent)' : 'var(--text-primary)'
@@ -324,14 +324,13 @@ export function WikiPageView(props: WikiPageViewProps) {
   }
 
   return (
-    <div className="w-full p-5 grid grid-cols-1 lg:grid-cols-[260px_1fr] gap-5">
+    <div className="w-full p-6 grid grid-cols-1 lg:grid-cols-[290px_1fr] gap-6">
       {/* Tree column */}
       <div
-        className="rounded-[10px] border p-3 space-y-3 h-fit"
-        style={{ backgroundColor: 'var(--surface-1)', borderColor: 'var(--border)' }}
+        className="swarm-card rounded-2xl border p-4 space-y-3 h-fit"
       >
-        <div className="flex items-center justify-between gap-1">
-          <h2 className="text-xs uppercase tracking-wider font-semibold" style={{ color: 'var(--text-secondary)' }}>
+        <div className="flex items-center justify-between gap-2">
+          <h2 className="text-xs uppercase tracking-wider font-bold" style={{ color: 'var(--text-secondary)' }}>
             Pages
           </h2>
           <div className="flex items-center gap-1.5">
@@ -339,7 +338,7 @@ export function WikiPageView(props: WikiPageViewProps) {
               type="button"
               onClick={() => setLiveCollabSync((v) => !v)}
               title="Google Docs-style live auto-sync across multiple users & AI agents"
-              className="text-[10px] px-1.5 py-0.5 rounded border cursor-pointer"
+              className="text-xs px-2 py-0.5 rounded-full border cursor-pointer"
               style={{
                 borderColor: liveCollabSync ? 'var(--success)' : 'var(--border)',
                 color: liveCollabSync ? 'var(--success)' : 'var(--text-disabled)'
@@ -350,7 +349,7 @@ export function WikiPageView(props: WikiPageViewProps) {
             <button
               type="button"
               onClick={props.onNewPage}
-              className="text-xs px-2 py-0.5 rounded-[6px] text-white cursor-pointer"
+              className="text-xs font-semibold px-2.5 py-1 rounded-lg text-white cursor-pointer"
               style={{ backgroundColor: 'var(--accent)' }}
             >
               + New
@@ -358,21 +357,21 @@ export function WikiPageView(props: WikiPageViewProps) {
           </div>
         </div>
 
-        <div className="space-y-1.5">
+        <div className="space-y-2">
           <input
             type="text"
             value={treeQuery}
             onChange={(e) => setTreeQuery(e.target.value)}
             placeholder="Filter pages…"
             aria-label="Filter pages"
-            className="w-full rounded-[6px] border px-2 py-1 text-xs"
+            className="w-full rounded-xl border px-3 py-2 text-sm"
             style={{ backgroundColor: 'var(--surface-2)', borderColor: 'var(--border)', color: 'var(--text-primary)' }}
           />
           <select
             aria-label="Sort pages"
             value={treeSort}
             onChange={(e) => setTreeSort(e.target.value as 'tree' | 'title' | 'updated' | 'status')}
-            className="w-full rounded-[6px] border px-2 py-1 text-xs"
+            className="w-full rounded-xl border px-3 py-2 text-sm"
             style={{ backgroundColor: 'var(--surface-2)', borderColor: 'var(--border)', color: 'var(--text-secondary)' }}
           >
             <option value="tree">Sort: Folder Tree</option>
@@ -400,7 +399,7 @@ export function WikiPageView(props: WikiPageViewProps) {
                   <button
                     type="button"
                     onClick={() => props.onSelectNodeKey(page.key)}
-                    className="w-full text-left px-2 py-1 rounded-[6px] text-xs truncate cursor-pointer flex items-center justify-between gap-1"
+                    className="w-full text-left px-3 py-2 rounded-lg text-sm truncate cursor-pointer flex items-center justify-between gap-2"
                     style={{
                       backgroundColor: page.key === currentPage?.key ? 'var(--surface-2)' : 'transparent',
                       color: page.key === currentPage?.key ? 'var(--accent)' : 'var(--text-primary)'
@@ -408,7 +407,7 @@ export function WikiPageView(props: WikiPageViewProps) {
                   >
                     <span className="truncate">{page.title || page.key}</span>
                     {treeSort === 'status' && (
-                      <span className="text-[10px] shrink-0" style={{ color: 'var(--text-disabled)' }}>
+                      <span className="text-xs shrink-0" style={{ color: 'var(--text-disabled)' }}>
                         {page.status}
                       </span>
                     )}
@@ -444,9 +443,8 @@ export function WikiPageView(props: WikiPageViewProps) {
         </div>
       ) : (
         <div
-          className="space-y-4 rounded-[10px] border p-5"
+          className="space-y-5 rounded-2xl border p-6 sm:p-7 swarm-card"
           style={{
-            backgroundColor: 'var(--surface-1)',
             borderColor: dropActive ? 'var(--accent)' : 'var(--border)'
           }}
           onDragOver={(e) => {
@@ -707,7 +705,7 @@ export function WikiPageView(props: WikiPageViewProps) {
                 value={title}
                 onChange={(e) => setTitle(e.target.value)}
                 aria-label="Page title"
-                className="w-full bg-transparent text-2xl font-semibold outline-none"
+                className="w-full bg-transparent text-2xl sm:text-3xl font-bold py-2 outline-none tracking-tight"
                 style={{ color: 'var(--text-primary)' }}
               />
               <BlockMarkdownEditor
@@ -875,7 +873,7 @@ export function WikiPageView(props: WikiPageViewProps) {
                       <div className="flex flex-wrap items-center justify-between gap-2">
                         <div className="flex flex-wrap items-center gap-1.5 text-xs">
                           <span
-                            className="px-1.5 py-0.5 rounded text-[11px] font-medium"
+                            className="px-1.5 py-0.5 rounded text-xs font-medium"
                             style={{
                               backgroundColor: 'var(--surface-1)',
                               color: isResolved ? 'var(--success)' : 'var(--warning)'
@@ -884,7 +882,7 @@ export function WikiPageView(props: WikiPageViewProps) {
                             {isResolved ? 'Resolved' : 'Open'}
                           </span>
                           {lineLabel && (
-                            <span className="font-mono text-[11px]" style={{ color: 'var(--text-secondary)' }}>
+                            <span className="font-mono text-xs" style={{ color: 'var(--text-secondary)' }}>
                               {lineLabel}
                             </span>
                           )}

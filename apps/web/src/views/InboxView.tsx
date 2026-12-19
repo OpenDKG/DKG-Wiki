@@ -145,11 +145,11 @@ export function InboxView(props: InboxViewProps) {
   }
 
   return (
-    <section className="w-full p-5 space-y-5">
-      <div className="flex flex-wrap items-center justify-between gap-3">
+    <section className="w-full p-6 space-y-5">
+      <div className="flex flex-wrap items-center justify-between gap-4">
         <div>
-          <h1 className="text-xl font-semibold">{props.simpleMode ? 'Messages & Requests' : 'Handoff & Approval Inbox'}</h1>
-          <p className="text-xs mt-0.5" style={{ color: 'var(--text-secondary)' }}>
+          <h1 className="text-2xl font-bold tracking-tight">{props.simpleMode ? 'Messages & Requests' : 'Handoff & Approval Inbox'}</h1>
+          <p className="text-sm mt-0.5" style={{ color: 'var(--text-secondary)' }}>
             {props.simpleMode
               ? 'Messages, tasks, and approvals waiting for you from your team and AI helpers.'
               : 'Messages, tasks, and approval requests waiting for you from teammates and AI.'}
@@ -249,7 +249,7 @@ export function InboxView(props: InboxViewProps) {
                 <div className="flex flex-wrap items-center justify-between gap-2">
                   <div className="flex flex-wrap items-center gap-2">
                     <span
-                      className="px-1.5 py-0.5 rounded text-[10px] uppercase font-semibold"
+                      className="px-1.5 py-0.5 rounded text-xs uppercase font-semibold"
                       style={{
                         backgroundColor: fromAgent ? 'rgba(139, 92, 246, 0.18)' : 'rgba(16, 185, 129, 0.14)',
                         color: fromAgent ? '#a78bfa' : '#34d399'

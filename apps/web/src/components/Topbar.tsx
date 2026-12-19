@@ -81,18 +81,18 @@ export function Topbar(props: TopbarProps) {
 
   return (
     <header
-      className="h-14 border-b px-3.5 flex items-center justify-between gap-3 shrink-0 swarm-topbar"
+      className="h-16 border-b px-4 sm:px-5 flex items-center justify-between gap-3 shrink-0 swarm-topbar"
       style={{ borderColor: 'var(--border)' }}
     >
-      <div className="flex items-center gap-2.5 min-w-0">
+      <div className="flex items-center gap-3 min-w-0">
         <button
           type="button"
           onClick={props.onToggleSidebar}
           aria-label="Toggle navigation sidebar"
-          className="p-1.5 rounded-lg border cursor-pointer hover:opacity-85"
+          className="p-2 rounded-xl border cursor-pointer hover:opacity-85"
           style={{ borderColor: 'var(--border)', color: 'var(--text-secondary)', backgroundColor: 'var(--surface-2)' }}
         >
-          <SidebarToggleIcon size={15} />
+          <SidebarToggleIcon size={17} />
         </button>
 
         {props.onGoBack && props.onGoForward && (
@@ -103,7 +103,7 @@ export function Topbar(props: TopbarProps) {
               disabled={!props.canGoBack}
               aria-label="Go back"
               title="Go back (previous view)"
-              className="px-2 py-1 rounded-[6px] border text-xs font-semibold cursor-pointer hover:opacity-80 disabled:opacity-35 disabled:cursor-default"
+              className="px-2.5 py-1.5 rounded-lg border text-sm font-semibold cursor-pointer hover:opacity-80 disabled:opacity-35 disabled:cursor-default"
               style={{ borderColor: 'var(--border)', color: 'var(--text-secondary)' }}
             >
               ←
@@ -114,7 +114,7 @@ export function Topbar(props: TopbarProps) {
               disabled={!props.canGoForward}
               aria-label="Go forward"
               title="Go forward (next view)"
-              className="px-2 py-1 rounded-[6px] border text-xs font-semibold cursor-pointer hover:opacity-80 disabled:opacity-35 disabled:cursor-default"
+              className="px-2.5 py-1.5 rounded-lg border text-sm font-semibold cursor-pointer hover:opacity-80 disabled:opacity-35 disabled:cursor-default"
               style={{ borderColor: 'var(--border)', color: 'var(--text-secondary)' }}
             >
               →
@@ -122,18 +122,18 @@ export function Topbar(props: TopbarProps) {
           </div>
         )}
 
-        <nav aria-label="Breadcrumb" className="flex items-center gap-2 text-sm truncate">
-          <svg width="20" height="20" viewBox="0 0 32 32" fill="none" aria-hidden="true" className="shrink-0">
-            <rect width="32" height="32" rx="8" fill="#111827" stroke="#3B82F6" strokeOpacity="0.55" />
+        <nav aria-label="Breadcrumb" className="flex items-center gap-2.5 text-base truncate">
+          <svg width="24" height="24" viewBox="0 0 32 32" fill="none" aria-hidden="true" className="shrink-0">
+            <rect width="32" height="32" rx="8" fill="#111827" stroke="#3B82F6" strokeOpacity="0.6" />
             <circle cx="16" cy="9" r="3" fill="#22D3EE" />
             <circle cx="9.5" cy="21" r="3" fill="#3B82F6" />
             <circle cx="22.5" cy="21" r="3" fill="#3B82F6" />
             <path d="M16 12L10.9 18.5M16 12L21.1 18.5M12.5 21H19.5" stroke="#93C5FD" strokeWidth="1.8" strokeLinecap="round" />
           </svg>
-          <span className="font-semibold tracking-tight truncate">{props.workspaceName}</span>
+          <span className="font-bold tracking-tight truncate">{props.workspaceName}</span>
           {props.workspaceVisibility && (
             <span
-              className="px-1.5 py-0.5 rounded-full border text-[10px] font-semibold shrink-0"
+              className="px-2.5 py-0.5 rounded-full border text-xs font-semibold shrink-0"
               style={{
                 borderColor: props.workspaceVisibility === 'public' ? 'var(--success)' : 'var(--border)',
                 color: props.workspaceVisibility === 'public' ? 'var(--success)' : 'var(--text-secondary)',
@@ -181,18 +181,18 @@ export function Topbar(props: TopbarProps) {
           type="button"
           onClick={props.onOpenPalette}
           aria-label="Open command palette"
-          className="flex items-center gap-3 px-2.5 py-1 rounded-[6px] border text-xs cursor-pointer whitespace-nowrap shrink-0"
+          className="flex items-center gap-3 px-3.5 py-2 rounded-xl border text-sm cursor-pointer whitespace-nowrap shrink-0"
           style={{
             backgroundColor: 'var(--surface-2)',
             borderColor: 'var(--border)',
             color: 'var(--text-secondary)'
           }}
         >
-          <SearchIcon size={13} />
+          <SearchIcon size={15} />
           <span className="hidden sm:inline">{props.simpleMode ? 'Search anything…' : 'Search or jump…'}</span>
           {!props.simpleMode && (
             <kbd
-              className="px-1.5 py-0.5 rounded text-[11px] font-mono border shrink-0"
+              className="px-1.5 py-0.5 rounded text-xs font-mono border shrink-0"
               style={{ borderColor: 'var(--border)', color: 'var(--text-primary)' }}
             >
               ⌘K
@@ -208,7 +208,7 @@ export function Topbar(props: TopbarProps) {
                 setPresenceOpen(false)
                 setInviteOpen((v) => !v)
               }}
-              className="flex items-center gap-1.5 px-2.5 py-1 rounded-[6px] border text-xs font-medium cursor-pointer whitespace-nowrap"
+              className="flex items-center gap-1.5 px-3.5 py-2 rounded-xl border text-sm font-semibold cursor-pointer whitespace-nowrap"
               style={{
                 borderColor: 'var(--accent)',
                 backgroundColor: inviteOpen ? 'var(--accent)' : 'var(--surface-2)',
@@ -221,20 +221,20 @@ export function Topbar(props: TopbarProps) {
 
             {inviteOpen && (
               <div
-                className="absolute right-0 mt-1.5 w-80 rounded-[10px] border shadow-xl p-3.5 space-y-3 z-50 text-xs"
-                style={{ backgroundColor: 'var(--surface-1)', borderColor: 'var(--border)' }}
+                className="absolute right-0 mt-2 w-96 max-w-[92vw] rounded-2xl border shadow-2xl p-5 space-y-4 z-50 text-sm"
+                style={{ backgroundColor: 'var(--surface-1)', borderColor: 'var(--border-strong)' }}
               >
-                <div className="flex items-center justify-between gap-2 border-b pb-2" style={{ borderColor: 'var(--border)' }}>
+                <div className="flex items-center justify-between gap-2 border-b pb-3" style={{ borderColor: 'var(--border)' }}>
                   <div>
-                    <div className="font-semibold">Invite Team &amp; Connect AI Agents</div>
-                    <div className="text-[11px]" style={{ color: 'var(--text-secondary)' }}>
+                    <div className="font-bold">Invite Team &amp; Connect AI Agents</div>
+                    <div className="text-xs mt-0.5" style={{ color: 'var(--text-secondary)' }}>
                       1-click invite link for humans or 1-URL MCP for AI agents.
                     </div>
                   </div>
                   <button
                     type="button"
                     onClick={() => setInviteOpen(false)}
-                    className="px-1.5 py-0.5 rounded border text-[11px] cursor-pointer"
+                    className="px-2 py-1 rounded-lg border text-xs cursor-pointer"
                     style={{ borderColor: 'var(--border)', color: 'var(--text-secondary)' }}
                   >
                     ✕
@@ -243,7 +243,7 @@ export function Topbar(props: TopbarProps) {
 
                 {/* Clean 2-Tab Switcher: Humans vs AI Agents */}
                 <div
-                  className="grid grid-cols-2 rounded-[6px] border p-0.5"
+                  className="grid grid-cols-2 rounded-xl border p-1"
                   style={{ backgroundColor: 'var(--surface-2)', borderColor: 'var(--border)' }}
                 >
                   <button
@@ -252,7 +252,7 @@ export function Topbar(props: TopbarProps) {
                       setInviteTab('human')
                       setInviteError(null)
                     }}
-                    className="py-1 rounded-[5px] text-[11px] font-medium cursor-pointer"
+                    className="py-1.5 rounded-lg text-xs font-semibold cursor-pointer"
                     style={{
                       backgroundColor: inviteTab === 'human' ? 'var(--accent)' : 'transparent',
                       color: inviteTab === 'human' ? '#fff' : 'var(--text-secondary)'
@@ -266,7 +266,7 @@ export function Topbar(props: TopbarProps) {
                       setInviteTab('agent')
                       setInviteError(null)
                     }}
-                    className="py-1 rounded-[5px] text-[11px] font-medium cursor-pointer"
+                    className="py-1.5 rounded-lg text-xs font-semibold cursor-pointer"
                     style={{
                       backgroundColor: inviteTab === 'agent' ? 'var(--success)' : 'transparent',
                       color: inviteTab === 'agent' ? '#fff' : 'var(--text-secondary)'
@@ -323,7 +323,7 @@ export function Topbar(props: TopbarProps) {
                         </button>
                       </div>
                     ) : (
-                      <div className="text-[11px]" style={{ color: 'var(--text-secondary)' }}>
+                      <div className="text-xs" style={{ color: 'var(--text-secondary)' }}>
                         Ask a Workspace Owner or Admin to generate invite links for new members.
                       </div>
                     )}
@@ -335,17 +335,17 @@ export function Topbar(props: TopbarProps) {
                           className="rounded-[8px] border p-2.5 space-y-2"
                           style={{ borderColor: 'var(--success)', backgroundColor: 'var(--surface-2)' }}
                         >
-                          <div className="text-[11px] font-semibold" style={{ color: 'var(--success)' }}>
+                          <div className="text-xs font-semibold" style={{ color: 'var(--success)' }}>
                             🎟️ Reusable link (valid 7 days for whole team):
                           </div>
-                          <div className="font-mono text-[10px] break-all p-1.5 rounded border" style={{ borderColor: 'var(--border)', backgroundColor: 'var(--surface-1)' }}>
+                          <div className="font-mono text-xs break-all p-1.5 rounded border" style={{ borderColor: 'var(--border)', backgroundColor: 'var(--surface-1)' }}>
                             {inviteLink}
                           </div>
                           <div className="flex gap-1.5">
                             <button
                               type="button"
                               onClick={() => void copyQuick('top-link', inviteLink)}
-                              className="flex-1 py-1 rounded-[6px] text-[11px] font-medium text-white cursor-pointer"
+                              className="flex-1 py-1 rounded-[6px] text-xs font-medium text-white cursor-pointer"
                               style={{ backgroundColor: 'var(--accent)' }}
                             >
                               {copiedId === 'top-link' ? '✓ Copied!' : '🔗 Copy Link'}
@@ -353,7 +353,7 @@ export function Topbar(props: TopbarProps) {
                             <button
                               type="button"
                               onClick={() => void copyQuick('top-code', issuedCode)}
-                              className="flex-1 py-1 rounded-[6px] border text-[11px] cursor-pointer"
+                              className="flex-1 py-1 rounded-[6px] border text-xs cursor-pointer"
                               style={{ borderColor: 'var(--border)', backgroundColor: 'var(--surface-1)', color: 'var(--text-primary)' }}
                             >
                               {copiedId === 'top-code' ? '✓ Copied!' : '📋 Copy Code'}
@@ -365,7 +365,7 @@ export function Topbar(props: TopbarProps) {
                   </>
                 ) : (
                   <div className="space-y-2">
-                    <p className="text-[11px]" style={{ color: 'var(--text-secondary)' }}>
+                    <p className="text-xs" style={{ color: 'var(--text-secondary)' }}>
                       Zero scripts! Create an agent below and paste its <strong>1-Click MCP URL</strong> directly into Gemini Connectors, Antigravity, Cursor, Claude, or OpenCode.
                     </p>
                     {props.onCreateAgent && (
@@ -421,17 +421,17 @@ export function Topbar(props: TopbarProps) {
                           className="rounded-[8px] border p-2.5 space-y-2"
                           style={{ borderColor: 'var(--success)', backgroundColor: 'var(--surface-2)' }}
                         >
-                          <div className="text-[11px] font-semibold" style={{ color: 'var(--success)' }}>
+                          <div className="text-xs font-semibold" style={{ color: 'var(--success)' }}>
                             🤖 {issuedAgent.displayName} is ready!
                           </div>
-                          <div className="font-mono text-[10px] break-all p-1.5 rounded border" style={{ borderColor: 'var(--border)', backgroundColor: 'var(--surface-1)' }}>
+                          <div className="font-mono text-xs break-all p-1.5 rounded border" style={{ borderColor: 'var(--border)', backgroundColor: 'var(--surface-1)' }}>
                             {oneClickMcpUrl}
                           </div>
                           <div className="grid grid-cols-1 gap-1.5">
                             <button
                               type="button"
                               onClick={() => void copyQuick('ag-url', oneClickMcpUrl)}
-                              className="w-full py-1 rounded-[6px] text-[11px] font-medium text-white cursor-pointer"
+                              className="w-full py-1 rounded-[6px] text-xs font-medium text-white cursor-pointer"
                               style={{ backgroundColor: 'var(--success)' }}
                             >
                               {copiedId === 'ag-url' ? '✓ Copied 1-Click MCP URL!' : '🔗 Copy 1-Click MCP URL (Zero Setup)'}
@@ -439,7 +439,7 @@ export function Topbar(props: TopbarProps) {
                             <button
                               type="button"
                               onClick={() => void copyQuick('ag-json', mcpJson)}
-                              className="w-full py-1 rounded-[6px] border text-[11px] cursor-pointer"
+                              className="w-full py-1 rounded-[6px] border text-xs cursor-pointer"
                               style={{ borderColor: 'var(--border)', backgroundColor: 'var(--surface-1)', color: 'var(--text-primary)' }}
                             >
                               {copiedId === 'ag-json' ? '✓ Copied MCP JSON!' : '📋 Copy mcp_config.json Snippet'}
@@ -452,21 +452,21 @@ export function Topbar(props: TopbarProps) {
                 )}
 
                 {inviteError && (
-                  <div className="text-[11px]" style={{ color: 'var(--danger)' }}>
+                  <div className="text-xs" style={{ color: 'var(--danger)' }}>
                     {inviteError}
                   </div>
                 )}
 
                 {props.activeToken && (
                   <div className="border-t pt-2 space-y-1.5" style={{ borderColor: 'var(--border)' }}>
-                    <div className="text-[10px] uppercase tracking-wider font-semibold" style={{ color: 'var(--text-secondary)' }}>
+                    <div className="text-xs uppercase tracking-wider font-semibold" style={{ color: 'var(--text-secondary)' }}>
                       Quick Connect Your Own Agent / Sidekick
                     </div>
                     <div className="flex gap-1.5">
                       <button
                         type="button"
                         onClick={() => void copyQuick('top-mcp', `${window.location.origin}/mcp`)}
-                        className="flex-1 py-1 rounded-[6px] border text-[11px] cursor-pointer"
+                        className="flex-1 py-1 rounded-[6px] border text-xs cursor-pointer"
                         style={{ borderColor: 'var(--border)', backgroundColor: 'var(--surface-2)', color: 'var(--text-primary)' }}
                       >
                         {copiedId === 'top-mcp' ? '✓ MCP URL' : 'Copy MCP URL'}
@@ -474,7 +474,7 @@ export function Topbar(props: TopbarProps) {
                       <button
                         type="button"
                         onClick={() => void copyQuick('top-tok', props.activeToken!)}
-                        className="flex-1 py-1 rounded-[6px] border text-[11px] cursor-pointer"
+                        className="flex-1 py-1 rounded-[6px] border text-xs cursor-pointer"
                         style={{ borderColor: 'var(--border)', backgroundColor: 'var(--surface-2)', color: 'var(--text-primary)' }}
                       >
                         {copiedId === 'top-tok' ? '✓ Token' : '🔑 Copy My Token'}
@@ -507,7 +507,7 @@ export function Topbar(props: TopbarProps) {
               <span className="font-medium">
                 {onlineCollaborators.length} online
               </span>
-              <span className="hidden xl:inline text-[11px]" style={{ color: 'var(--text-secondary)' }}>
+              <span className="hidden xl:inline text-xs" style={{ color: 'var(--text-secondary)' }}>
                 / {allCollaborators.length}
               </span>
             </button>
@@ -520,7 +520,7 @@ export function Topbar(props: TopbarProps) {
                 <div className="flex items-center justify-between gap-2 border-b pb-2" style={{ borderColor: 'var(--border)' }}>
                   <div>
                     <div className="text-xs font-semibold">Connected People &amp; Agents</div>
-                    <div className="text-[11px]" style={{ color: 'var(--text-secondary)' }}>
+                    <div className="text-xs" style={{ color: 'var(--text-secondary)' }}>
                       {onlineCollaborators.length} online · {allCollaborators.length} total members
                     </div>
                   </div>
@@ -529,7 +529,7 @@ export function Topbar(props: TopbarProps) {
                       <button
                         type="button"
                         onClick={() => props.onRefreshPresence?.()}
-                        className="px-2 py-0.5 rounded border text-[11px] cursor-pointer"
+                        className="px-2 py-0.5 rounded border text-xs cursor-pointer"
                         style={{ borderColor: 'var(--border)', color: 'var(--text-secondary)' }}
                         title="Refresh online list"
                       >
@@ -539,7 +539,7 @@ export function Topbar(props: TopbarProps) {
                     <button
                       type="button"
                       onClick={() => setPresenceOpen(false)}
-                      className="px-1.5 py-0.5 rounded border text-[11px] cursor-pointer"
+                      className="px-1.5 py-0.5 rounded border text-xs cursor-pointer"
                       style={{ borderColor: 'var(--border)', color: 'var(--text-secondary)' }}
                     >
                       ✕
@@ -549,7 +549,7 @@ export function Topbar(props: TopbarProps) {
 
                 {onlineCollaborators.length > 0 && (
                   <div className="space-y-1">
-                    <div className="text-[10px] font-semibold uppercase tracking-wider" style={{ color: 'var(--success)' }}>
+                    <div className="text-xs font-semibold uppercase tracking-wider" style={{ color: 'var(--success)' }}>
                       Online now ({onlineCollaborators.length})
                     </div>
                     <ul className="space-y-1 max-h-40 overflow-y-auto">
@@ -567,7 +567,7 @@ export function Topbar(props: TopbarProps) {
                             </span>
                           </span>
                           {c.role && (
-                            <span className="text-[10px] shrink-0" style={{ color: 'var(--text-secondary)' }}>
+                            <span className="text-xs shrink-0" style={{ color: 'var(--text-secondary)' }}>
                               {c.role === 'owner' ? '👑 Owner' : c.role === 'admin' ? '🛡️ Admin' : c.role}
                             </span>
                           )}
@@ -579,7 +579,7 @@ export function Topbar(props: TopbarProps) {
 
                 {offlineCollaborators.length > 0 && (
                   <div className="space-y-1">
-                    <div className="text-[10px] font-semibold uppercase tracking-wider" style={{ color: 'var(--text-disabled)' }}>
+                    <div className="text-xs font-semibold uppercase tracking-wider" style={{ color: 'var(--text-disabled)' }}>
                       Offline ({offlineCollaborators.length})
                     </div>
                     <ul className="space-y-1 max-h-36 overflow-y-auto">
@@ -595,7 +595,7 @@ export function Topbar(props: TopbarProps) {
                               {c.name}
                             </span>
                           </span>
-                          <span className="text-[10px] shrink-0" style={{ color: 'var(--text-disabled)' }}>
+                          <span className="text-xs shrink-0" style={{ color: 'var(--text-disabled)' }}>
                             {c.lastSeenAt ? new Date(c.lastSeenAt).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }) : 'offline'}
                           </span>
                         </li>
@@ -651,7 +651,7 @@ export function Topbar(props: TopbarProps) {
             <span>{draftDragOver ? '⬇ Drop' : '📥 Drafts'}</span>
             {(props.draftCount ?? 0) > 0 && (
               <span
-                className="px-1.5 py-0.2 rounded-full text-[10px] font-bold"
+                className="px-1.5 py-0.2 rounded-full text-xs font-bold"
                 style={{
                   backgroundColor: draftDragOver || props.draftTrayOpen ? '#fff' : 'var(--accent)',
                   color: draftDragOver || props.draftTrayOpen ? 'var(--accent)' : '#fff'
@@ -672,7 +672,7 @@ export function Topbar(props: TopbarProps) {
                 ? 'Simple Mode is ON — easy everyday view with all features. Click for Advanced Mode.'
                 : 'Advanced Mode is ON — full power-user view. Click for Simple Mode.'
             }
-            className="px-2.5 py-1 rounded-[6px] border text-xs font-medium cursor-pointer whitespace-nowrap"
+            className="px-3 py-2 rounded-xl border text-sm font-medium cursor-pointer whitespace-nowrap"
             style={{
               backgroundColor: props.simpleMode ? 'rgba(16, 185, 129, 0.14)' : 'var(--surface-2)',
               borderColor: props.simpleMode ? 'var(--success)' : 'var(--border)',
@@ -687,11 +687,11 @@ export function Topbar(props: TopbarProps) {
           type="button"
           onClick={props.onToggleTheme}
           aria-label={`Switch to ${props.theme === 'dark' ? 'light' : 'dark'} theme`}
-          className="p-1.5 rounded-lg border cursor-pointer hover:opacity-85"
+          className="p-2 rounded-xl border cursor-pointer hover:opacity-85"
           style={{ borderColor: 'var(--border)', color: 'var(--text-secondary)', backgroundColor: 'var(--surface-2)' }}
           title={`Theme: ${props.theme}`}
         >
-          <SunMoonIcon size={15} />
+          <SunMoonIcon size={17} />
         </button>
 
         {!props.simpleMode && (
@@ -699,7 +699,7 @@ export function Topbar(props: TopbarProps) {
             type="button"
             onClick={props.onToggleShortcuts}
             aria-label="Keyboard shortcuts"
-            className="px-2 py-1 rounded-[6px] border text-xs font-mono cursor-pointer"
+            className="px-2.5 py-2 rounded-xl border text-sm font-mono cursor-pointer"
             style={{ borderColor: 'var(--border)', color: 'var(--text-secondary)' }}
           >
             ?
@@ -708,7 +708,7 @@ export function Topbar(props: TopbarProps) {
 
         <div className="flex items-center gap-2 pl-1">
           <span
-            className="px-2.5 py-1 rounded-lg text-xs font-medium border"
+            className="px-3 py-1.5 rounded-xl text-sm font-medium border"
             style={{
               backgroundColor: 'var(--surface-2)',
               borderColor: 'var(--border)',
@@ -721,7 +721,7 @@ export function Topbar(props: TopbarProps) {
           <button
             type="button"
             onClick={props.onSignOut}
-            className="text-xs px-2.5 py-1 rounded-lg border cursor-pointer hover:opacity-85"
+            className="text-sm px-3 py-1.5 rounded-xl border cursor-pointer hover:opacity-85"
             style={{ borderColor: 'var(--border)', color: 'var(--text-secondary)', backgroundColor: 'transparent' }}
           >
             Sign out
