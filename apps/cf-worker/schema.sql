@@ -290,3 +290,58 @@ CREATE TABLE IF NOT EXISTS principal_presence (
   workspace_id TEXT NOT NULL,
   last_seen_at TEXT NOT NULL
 );
+
+-- Unified DKG Swarm Remote MCP OAuth 2.1 tables (zero-form auto-reader PKCE + DCR)
+CREATE TABLE IF NOT EXISTS oauth_clients (
+  client_id TEXT PRIMARY KEY,
+  client_name TEXT NOT NULL,
+  redirect_uris_json TEXT NOT NULL,
+  token_endpoint_auth_method TEXT NOT NULL DEFAULT 'none',
+  grant_types_json TEXT NOT NULL,
+  response_types_json TEXT NOT NULL,
+  scope TEXT NOT NULL,
+  created_at TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS oauth_codes (
+  code_hash TEXT PRIMARY KEY,
+  client_id TEXT NOT NULL,
+  redirect_uri TEXT NOT NULL,
+  code_challenge TEXT NOT NULL,
+  resource TEXT NOT NULL,
+  scopes_json TEXT NOT NULL,
+  expires_at INTEGER NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS oauth_tokens (
+  token_hash TEXT PRIMARY KEY,
+  token_kind TEXT NOT NULL CHECK(token_kind IN ('access', 'refresh')),
+  token_family_id TEXT NOT NULL,
+  principal_id TEXT NOT NULL,
+  client_id TEXT NOT NULL,
+  resource TEXT NOT NULL,
+  scopes_json TEXT NOT NULL,
+  expires_at INTEGER NOT NULL,
+  created_at TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_oauth_tokens_family ON oauth_tokens(token_family_id);
+
+INSERT OR IGNORE INTO oauth_clients (
+  client_id,
+  client_name,
+  redirect_uris_json,
+  token_endpoint_auth_method,
+  grant_types_json,
+  response_types_json,
+  scope,
+  created_at
+) VALUES (
+  'grok',
+  'Grok',
+  '["https://grok.com/auth/mcp/callback","https://grok.com/connectors/oauth/callback","https://grok.com/api/mcp/oauth/callback","https://grok.com/connectors-oauth-exchange-code/","https://x.ai/oauth/callback","https://www.cursor.com/agents/mcp/oauth/callback","https://cursor.com/agents/mcp/oauth/callback","http://localhost:8787/callback"]',
+  'none',
+  '["authorization_code","refresh_token"]',
+  '["code"]',
+  'dkg:read dkg:write',
+  '2026-12-19T00:00:00.000Z'
+);

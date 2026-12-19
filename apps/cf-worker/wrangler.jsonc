@@ -1,32 +1,37 @@
 {
   "$schema": "https://raw.githubusercontent.com/cloudflare/workers-sdk/main/packages/wrangler/config-schema.json",
-  "name": "opendkg-workspace",
+  "name": "dkg-swarm-workspace",
   "main": "src/index.ts",
+  "workers_dev": true,
   "compatibility_date": "2026-10-15",
-  "routes": [
-    {
-      "pattern": "workspace.opendkg.org",
-      "custom_domain": true
-    }
-  ],
   "assets": {
-    "directory": "../web/dist",
+    "directory": "./public-dist",
     "binding": "ASSETS",
     "not_found_handling": "single-page-application",
-    "run_worker_first": ["/api/*", "/mcp", "/healthz", "/readyz"]
+    "run_worker_first": [
+      "/api/*",
+      "/mcp",
+      "/authorize",
+      "/token",
+      "/register",
+      "/.well-known/*",
+      "/healthz",
+      "/readyz"
+    ]
   },
   "d1_databases": [
     {
       "binding": "DB",
-      "database_name": "opendkg-workspace-db",
-      "database_id": "ebb5529d-e4bb-4cf7-a4fe-36d5ee439aa3"
+      "database_name": "dkg-swarm-workspace",
+      "database_id": "f7ad3019-908c-4a51-9ee5-ff23c1391ce6"
     }
   ],
   "vars": {
-    "WORKSPACE_VERSION": "1.1.1",
+    "WORKSPACE_VERSION": "1.2.0",
     "ALLOW_PUBLIC_REGISTER": "false",
-    "RELAY_URL": "https://relay.opendkg.org",
+    "RELAY_URL": "https://dkg-swarm-relay.dkgswarm.workers.dev",
     "AUTH_REGISTRY_URL": "https://auth.opendkg.org",
+    "PUBLIC_INVITE_URL": "https://dkg-swarm-workspace.dkgswarm.workers.dev/?invite=inv_t5xcGx_s-Zl5uMl3tBuVLdbxyiaLifvO",
     "MCP_GITHUB_ALLOWED_REPOS": "OpenDKG/IronShroud,OpenDKG/DKG-Wiki,OpenDKG/DKG-Sidekick,OpenDKG/dkgswarm,OpenDKG/Websites,OpenDKG/Axiom"
   }
 }
