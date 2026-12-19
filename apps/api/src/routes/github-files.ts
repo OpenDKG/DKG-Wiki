@@ -420,7 +420,7 @@ export async function handleGithubFileRoutes(ctx: GithubFileRouteContext): Promi
           title: message,
           head: targetBranch,
           base: baseBranch,
-          body: `Automated PR opened via OpenDKG Workspace for \`${filePath}\`.`
+          body: `Automated PR opened via DKG Swarm for \`${filePath}\`.`
         })
       })
       if (prRes.ok) {

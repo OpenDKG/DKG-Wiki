@@ -916,7 +916,7 @@ export async function handleSidekickRoutes(ctx: SidekickRouteContext): Promise<b
             mode: 'note',
             prompt,
             context: contextSummary
-              ? `OpenDKG Workspace Context:\n${contextSummary}\n\nExecuted Wiki Tools:\n${executedActions.map((a) => `- ${a.label}`).join('\n')}`
+              ? `DKG Swarm Context:\n${contextSummary}\n\nExecuted DKG Swarm Tools:\n${executedActions.map((a) => `- ${a.label}`).join('\n')}`
               : undefined
           })
         },

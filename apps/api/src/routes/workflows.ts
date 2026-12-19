@@ -368,7 +368,7 @@ export function buildN8nExport(wf: WorkflowRecord, baseUrl = 'http://127.0.0.1:3
     nodes: n8nNodes,
     connections,
     meta: {
-      exportedFrom: 'OpenDKG Workspace',
+      exportedFrom: 'DKG Swarm',
       compatiblePackage: 'n8n-nodes-origintrail-dkg@0.1.2',
       workspaceId: wf.workspaceId
     }

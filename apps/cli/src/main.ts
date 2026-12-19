@@ -16,7 +16,7 @@ function hasFlag(name: string): boolean {
   return process.argv.includes(`--${name}`)
 }
 
-const help = `opendkg — DKG Swarm (formerly OpenDKG Workspace / DKG-Wiki)
+const help = `opendkg — DKG Swarm (https://opendkg.org/dkgswarm/)
 
 Usage:
   opendkg init    [--database <url>] [--workspace <name>] [--slug <slug>] [--admin <name>]

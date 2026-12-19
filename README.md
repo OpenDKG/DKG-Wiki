@@ -1,11 +1,11 @@
 <p align="center">
-  <img src="docs/assets/logo.jpg" width="92" alt="OpenDKG Workspace logo" />
+  <img src="docs/assets/logo.jpg" width="92" alt="DKG Swarm logo" />
 </p>
 
 <h1 align="center">DKG Swarm</h1>
 
 <p align="center">
-  <strong>Unified collaborative human-and-AI workspace and community swarm MCP hub (formerly OpenDKG Workspace / DKG-Wiki) with verifiable project memory.</strong>
+  <strong>Unified collaborative human-and-AI workspace and community swarm MCP hub (unified under OpenDKG at https://opendkg.org/dkgswarm/) with verifiable project memory.</strong>
 </p>
 
 <p align="center">
@@ -18,7 +18,7 @@
 </p>
 
 <p align="center">
-  <img src="docs/assets/banner.jpg" width="100%" alt="OpenDKG Workspace banner" />
+  <img src="docs/assets/banner.jpg" width="100%" alt="DKG Swarm banner" />
 </p>
 
 ---
@@ -50,7 +50,7 @@ Each installer clones `OpenDKG/DKG-Wiki`, installs dependencies, builds the API 
   - Live **ThreatBridge / Blackbox Shield** (`relay.opendkg.org/v1/blackbox/ruleset`, 6-hour ETag cache) + **ECDSA P-256 Verified Runtime Shields** (`threatbridge-thin-relay.opendkg.workers.dev/v1/shields/manifest.json`) scan incoming WebRTC P2P group messages & AI handoffs in <1ms and flag malicious IOCs, prompt-injection overrides, SSRF metadata leaks, and ClickFix payloads inline.
   - Encrypted P2P room signaling, anti-spoofing (blocks forged `system` senders), per-peer flood rate limiting, and automatic outbound secret-leak redaction (`opd_`, `ghp_`, `sk-`, `PRIVATE KEY`).
 - **Effortless Simple Mode (100% of Features, Zero Jargon):** Starts on a visual *"What would you like to do?"* home screen with 6 clear everyday tabs (`Home`, `Notes`, `Tasks`, `Pages`, `Drawing Board`, `AI Helper`) + collapsible **More Tools**, Apple-Notes-style Pages, 3-button Task cards (`▶ Start`, `✓ Done`, `Delete`), clean Notes cards, and a ChatGPT-style **AI Helper** — switch to **Advanced Mode** in one click anytime.
-- **Zero-Quota WebRTC P2P Realtime Groups (`⚡ P2P Live`):** Live group chat between OpenDKG Workspace and DKG Sidekick runs directly peer-to-peer over WebRTC (`trystero` + free Cloudflare/Google STUN) with **zero server quota** and **no local DKG node required**, backed by the Cloudflare D1 Offline Mailbox (`relay.opendkg.org`) for offline delivery.
+- **Zero-Quota WebRTC P2P Realtime Groups (`⚡ P2P Live`):** Live group chat between DKG Swarm and DKG Sidekick runs directly peer-to-peer over WebRTC (`trystero` + free Cloudflare/Google STUN) with **zero server quota** and **no local DKG node required**, backed by the Cloudflare D1 Offline Mailbox (`relay.opendkg.org`) for offline delivery.
 - **Permanent Global `@handle` Accounts:** Register or sign in with Username + Password (or `opd_...` token) connected live to `auth.opendkg.org`, keeping your `@handle` globally unique across both Workspace and Sidekick.
 - **Zero-Scroll 4-Col Fit Task Board, Team & Public Finances, and 1-Shot Sidekick Installer:** Screen-fit Kanban board, role-gated Private Team Finances vs. Public Grants & Bounties, and OS-auto-detecting 1-shot DKG Sidekick installer right inside Chat, Groups, and Settings.
 
@@ -97,7 +97,7 @@ A team of two to five people plus their coding agents already has the knowledge 
 
 Existing tools solve one slice each: wikis store documents but have no operational memory; issue trackers store tasks but no knowledge; agent frameworks orchestrate but forget; DKG stores verifiable knowledge but exposes RDF instead of a workspace.
 
-**OpenDKG Workspace is the single place where humans and agents read the same project memory, do the work, and leave a verifiable trace.**
+**DKG Swarm is the single place where humans and agents read the same project memory, do the work, and leave a verifiable trace.**
 
 ---
 
